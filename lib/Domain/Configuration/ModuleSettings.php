@@ -17,6 +17,11 @@ use OCA\LibreFinanceCooperativeProduction\Domain\Settlement\SettlementPolicy;
  */
 final readonly class ModuleSettings {
 	public const MAX_IDS = 50;
+	/** Production of the month = next month's receipts distributed by worked hours (the LibreCode model). */
+	public const REVENUE_DISTRIBUTION = 'revenue_distribution';
+	/** Production of the month = valued production entries posted by a source app (see docs/PRODUCTION-ENTRIES.md). */
+	public const VALUED_ENTRIES = 'valued_entries';
+	public const PRODUCTION_MODELS = [self::REVENUE_DISTRIBUTION, self::VALUED_ENTRIES];
 
 	/** Canonical decimal strings (see Decimal::canonical()). */
 	public string $referencePercent;
@@ -27,6 +32,7 @@ final readonly class ModuleSettings {
 	 * @param list<int> $internalContactIds LibreFinance contacts that are the cooperative itself
 	 * @param list<int> $productionCategoryIds LibreFinance categories of the production
 	 * @param ?int $paymentDay Day of month of the member payment, 1..31, or null when not set
+	 * @param string $productionModel How the members' production is obtained (PRODUCTION_MODELS)
 	 * @throws DomainException with a stable error code
 	 */
 	public function __construct(
@@ -38,6 +44,7 @@ final readonly class ModuleSettings {
 		public array $internalContactIds = [],
 		public array $productionCategoryIds = [],
 		public ?int $paymentDay = null,
+		public string $productionModel = self::REVENUE_DISTRIBUTION,
 	) {
 		$this->referencePercent = self::decimal($referencePercent, '100', 'invalid_reference_percent');
 		$this->capMultiplier = self::decimal($capMultiplier, '100', 'invalid_cap_multiplier');
@@ -56,6 +63,13 @@ final readonly class ModuleSettings {
 		if ($paymentDay !== null && ($paymentDay < 1 || $paymentDay > 31)) {
 			throw new DomainException('invalid_payment_day');
 		}
+		if (!in_array($productionModel, self::PRODUCTION_MODELS, true)) {
+			throw new DomainException('invalid_production_model');
+		}
+	}
+
+	public function valuedEntries(): bool {
+		return $this->productionModel === self::VALUED_ENTRIES;
 	}
 
 	/** Withdrawal policy of the settlement kernel for these settings. */
@@ -65,7 +79,8 @@ final readonly class ModuleSettings {
 
 	/**
 	 * @return array{referencePercent: string, capMultiplier: string, hoursPerDay: int, frraDivisor: int,
-	 *     allowancePercent: string, internalContactIds: list<int>, productionCategoryIds: list<int>, paymentDay: ?int}
+	 *     allowancePercent: string, internalContactIds: list<int>, productionCategoryIds: list<int>, paymentDay: ?int,
+	 *     productionModel: string}
 	 */
 	public function toArray(): array {
 		return [
@@ -77,6 +92,7 @@ final readonly class ModuleSettings {
 			'internalContactIds' => $this->internalContactIds,
 			'productionCategoryIds' => $this->productionCategoryIds,
 			'paymentDay' => $this->paymentDay,
+			'productionModel' => $this->productionModel,
 		];
 	}
 

@@ -13,6 +13,7 @@ use DomainException;
 use OCA\LibreFinance\PublicAPI\FinanceApi;
 use OCA\LibreFinanceCooperativeProduction\AppInfo\Application;
 use OCA\LibreFinanceCooperativeProduction\Domain\Calculation\CompetenceInput;
+use OCA\LibreFinanceCooperativeProduction\Domain\Configuration\ModuleSettings;
 use OCA\LibreFinanceCooperativeProduction\Domain\Member\Competence;
 use OCA\LibreFinanceCooperativeProduction\Domain\Member\TaxId;
 use OCA\LibreFinanceCooperativeProduction\Domain\Production\Formulas;
@@ -60,20 +61,30 @@ final class InputAssembler {
 		private MemberService $members,
 		private HoursService $hours,
 		private RunRepository $runs,
+		private ProductionEntryService $entries,
 		private InputClassifier $classifier = new InputClassifier(),
 	) {
 	}
 
 	/**
-	 * @return array{competence: string, revenueCompetence: string, input: ?CompetenceInput,
+	 * With the production model valued_entries the competence is assembled
+	 * from its valued production entries instead ({@see assembleValued()}).
+	 * 'model' names the model; 'valued' (member → cents) and 'entriesDigest'
+	 * are set in that model only, 'overrides' in the revenue model only.
+	 *
+	 * @return array{competence: string, revenueCompetence: string, input: ?CompetenceInput, model: string,
+	 *     valued: ?array<int, int>, entriesDigest: ?string,
 	 *     lines: list<array<string, mixed>>, blockers: list<array{code: string, reference: string}>,
 	 *     warnings: list<array{code: string, reference: string}>,
 	 *     members: array<int, array{taxId: string, dependents: int, weight: string, capitalDeductionMinor: int}>,
 	 *     policy: array{frraDivisor: int, allowancePercent: string}, hash: string,
-	 *     overrides: array<string, array{competence: ?string, discountPercent: ?string, treatment: ?string, customerContactId: ?int}>}
+	 *     overrides: ?array<string, array{competence: ?string, discountPercent: ?string, treatment: ?string, customerContactId: ?int}>}
 	 */
 	public function assemble(int $spaceId, string $competence): array {
 		$competence = Competence::parse($competence);
+		if ($this->settings->settings($spaceId)->valuedEntries()) {
+			return $this->assembleValued($spaceId, $competence);
+		}
 		if (!method_exists($this->finance, 'cashEvents')) {
 			throw new DomainException('core_read_api_unavailable');
 		}
@@ -249,7 +260,8 @@ final class InputAssembler {
 			'impostos' => self::impostosReference(),
 			'competence' => $competence,
 			'revenueCompetence' => $revenue,
-			'settings' => $settings->toArray(),
+			// The model is implied by the kernel: runs calculated before it existed keep their hash.
+			'settings' => array_diff_key($settings->toArray(), ['productionModel' => true]),
 			'roles' => $roles->toArray(),
 			'receipts' => $classified['receipts'],
 			'customerCosts' => $classified['customerCosts'],
@@ -267,6 +279,9 @@ final class InputAssembler {
 			'competence' => $competence,
 			'revenueCompetence' => $revenue,
 			'input' => $input,
+			'model' => ModuleSettings::REVENUE_DISTRIBUTION,
+			'valued' => null,
+			'entriesDigest' => null,
 			'lines' => $lines,
 			'blockers' => $blockers,
 			'warnings' => $warnings,
@@ -275,6 +290,122 @@ final class InputAssembler {
 			'hash' => $hash,
 			'overrides' => $overrides,
 		];
+	}
+
+	/**
+	 * Valued production entries model: each member's production is the sum
+	 * of the competence's valued entries (all sources). No receipt, cost or
+	 * override is read and no distribution kernel runs. One line per entry
+	 * (kind valued_entry, amount = the entry's value); the imported hours are
+	 * shown as work_info lines (amount 0), information only. Blockers: no
+	 * entry (no_valued_entries), an entry's member unknown
+	 * (entry_member_not_found), without terms valid in the competence
+	 * (member_terms_missing) or inactive (member_inactive), an entry's
+	 * contact unknown to LibreFinance (entry_contact_not_found).
+	 *
+	 * @return array<string, mixed> same shape as assemble()
+	 */
+	private function assembleValued(int $spaceId, string $competence): array {
+		$revenue = self::shift($competence, 1);
+		$settings = $this->settings->settings($spaceId);
+		$entries = $this->entries->forCompetence($spaceId, $competence);
+		$blockers = [];
+		$warnings = [];
+		if ($entries === []) {
+			$blockers[] = ['code' => 'no_valued_entries', 'reference' => $competence];
+		}
+		$terms = [];
+		foreach ($this->members->list($spaceId, $competence)['members'] as $entry) {
+			$terms[$entry['member']['id']] = $entry;
+		}
+		$memberIds = array_values(array_unique(array_column($entries, 'memberId')));
+		sort($memberIds);
+		$members = [];
+		foreach ($memberIds as $memberId) {
+			$entry = $terms[$memberId] ?? null;
+			if ($entry === null) {
+				$blockers[] = ['code' => 'entry_member_not_found', 'reference' => (string)$memberId];
+				continue;
+			}
+			if ($entry['version'] === null) {
+				$blockers[] = ['code' => 'member_terms_missing', 'reference' => (string)$memberId];
+				continue;
+			}
+			if (!$entry['active']) {
+				$blockers[] = ['code' => 'member_inactive', 'reference' => (string)$memberId];
+			}
+			$members[$memberId] = ['taxId' => TaxId::parse($entry['member']['taxId'])->digits,
+				'dependents' => $entry['version']['dependents'], 'weight' => $entry['version']['weight'],
+				'capitalDeductionMinor' => $entry['version']['capitalDeductionMinor']];
+		}
+		$contactIds = array_values(array_unique(array_column($entries, 'contactId')));
+		sort($contactIds);
+		$known = $contactIds === [] ? [] : $this->entries->existingContacts($spaceId, $contactIds);
+		foreach ($contactIds as $contactId) {
+			if (!isset($known[$contactId])) {
+				$blockers[] = ['code' => 'entry_contact_not_found', 'reference' => (string)$contactId];
+			}
+		}
+
+		$lines = [];
+		$valued = [];
+		foreach ($entries as $e) {
+			$valued[$e['memberId']] = ($valued[$e['memberId']] ?? 0) + $e['amountCents'];
+			$lines[] = ['kind' => 'valued_entry', 'key' => 'entry:' . sha1($e['source'] . "\0" . $e['externalKey']),
+				'identity' => null, 'eventKeys' => [], 'documentId' => null, 'journalId' => null, 'categoryId' => null,
+				'contactId' => $e['contactId'], 'memberId' => $e['memberId'], 'bookedOn' => null,
+				'amountCents' => $e['amountCents'], 'fixedDiscountPercent' => null, 'reason' => null,
+				'detail' => array_filter(['source' => $e['source'], 'externalKey' => $e['externalKey'],
+					'contractRef' => $e['contractRef'], 'units' => $e['units'], 'unitsKind' => $e['unitsKind'],
+					'evidenceRef' => $e['evidenceRef']], static fn (?string $v): bool => $v !== null)];
+		}
+		ksort($valued);
+		foreach ($this->hours->kernelWork($spaceId, $competence) as $row) {
+			$lines[] = ['kind' => 'work_info', 'key' => 'work:' . $row['customer'] . ':' . $row['member'], 'identity' => null,
+				'eventKeys' => [], 'documentId' => null, 'journalId' => null, 'categoryId' => null,
+				'contactId' => (int)$row['customer'], 'memberId' => (int)$row['member'], 'bookedOn' => null,
+				'amountCents' => 0, 'fixedDiscountPercent' => null, 'reason' => null,
+				'detail' => ['seconds' => $row['seconds'], 'informational' => true]];
+		}
+
+		$natural = array_filter($members, static fn (array $m): bool => strlen($m['taxId']) === 11);
+		if ($natural !== [] && substr(self::shift($competence, 2), 0, 4) !== substr($competence, 0, 4)) {
+			$warnings[] = ['code' => 'tax_year_boundary', 'reference' => self::shift($competence, 2)];
+		}
+		$digest = ProductionEntryService::digestOf($entries);
+		$hash = hash('sha256', json_encode([
+			'kernel' => Formulas::VALUED_KERNEL_VERSION,
+			'impostos' => self::impostosReference(),
+			'competence' => $competence,
+			'revenueCompetence' => $revenue,
+			'settings' => $settings->toArray(),
+			'entries' => $digest,
+			'members' => $members,
+			'lines' => $lines,
+			'blockers' => $blockers,
+			'warnings' => $warnings,
+		], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+
+		return [
+			'competence' => $competence,
+			'revenueCompetence' => $revenue,
+			'input' => null,
+			'model' => ModuleSettings::VALUED_ENTRIES,
+			'valued' => $blockers === [] ? $valued : null,
+			'entriesDigest' => $digest,
+			'lines' => $lines,
+			'blockers' => $blockers,
+			'warnings' => $warnings,
+			'members' => $members,
+			'policy' => ['frraDivisor' => $settings->frraDivisor, 'allowancePercent' => $settings->allowancePercent],
+			'hash' => $hash,
+			'overrides' => null,
+		];
+	}
+
+	/** Digest of the competence's valued entries, read again by the approval under its lock. */
+	public function entriesDigest(int $spaceId, string $competence): string {
+		return $this->entries->digest($spaceId, $competence);
 	}
 
 	/**

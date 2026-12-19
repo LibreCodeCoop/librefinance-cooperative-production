@@ -120,4 +120,17 @@ final class SettingsServiceTest extends DatabaseTestCase {
 		}
 		self::assertSame(11, $service->publication(self::SPACE)->frraPaymentMonth);
 	}
+
+	public function testProductionModelIsStoredAndOlderRowsKeepTheRevenueModel(): void {
+		$saved = $this->service()->save(self::SPACE, new ModuleSettings(productionModel: ModuleSettings::VALUED_ENTRIES),
+			'synthetic-manager');
+		self::assertSame('valued_entries', $saved['productionModel']);
+		self::assertSame('valued_entries', $this->tables['lfcp_settings'][0]['production_model']);
+		self::assertTrue($this->service()->settings(self::SPACE)->valuedEntries());
+		// A row saved before 0.7.0 has no model column value: the revenue distribution.
+		$this->tables['lfcp_settings'][0]['production_model'] = null;
+		self::assertSame('revenue_distribution', $this->service()->get(self::SPACE)['productionModel']);
+		unset($this->tables['lfcp_settings'][0]['production_model']);
+		self::assertFalse($this->service()->settings(self::SPACE)->valuedEntries());
+	}
 }

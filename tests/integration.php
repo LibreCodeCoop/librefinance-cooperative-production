@@ -881,4 +881,160 @@ $t->checkModule('a custom field changed after the approval only makes a new run'
 $t->checkModule('the approved run never changes', $a, $app, 'GET', $runs . '/' . $cfRunId, null, 200,
 	static fn (array $v): bool => ($v['run']['status'] ?? null) === 'approved' && ($v['lines'] ?? null) === ($cfRun['lines'] ?? false)
 		&& ($v['run']['inputHash'] ?? null) === ($cfRun['run']['inputHash'] ?? null));
+// Slice 9: valued production entries posted by a source app (production model valued_entries), in a workspace of
+// its own; the settlement, publication and capital retention of the run are the usual ones (synthetic data only).
+$veSpace = $t->check('create synthetic valued-production workspace', $a, 'POST', '/spaces',
+	['name' => 'Synthetic valued production', 'kind' => 'organization', 'currency' => 'BRL'], 201);
+$veBase = '/spaces/' . (int)$veSpace['id'];
+$veChart = [];
+foreach ($t->check('read the valued workspace chart', $a, 'GET', $veBase . '/accounts', null, 200)['accounts'] ?? [] as $acc) {
+	$veChart[(string)$acc['code']] = (int)$acc['id'];
+}
+$veContact = static fn (string $name, string $kind): int => (int)($t->check('valued workspace contact ' . $name, $a, 'POST',
+	$veBase . '/contacts', ['name' => 'Synthetic ' . $name . ' ' . $tag, 'kind' => $kind], 201)['id'] ?? 0);
+$veClientA = $veContact('client A', 'customer');
+$veClientB = $veContact('client B', 'customer');
+$vePerson = $veContact('valued member', 'vendor');
+$veCompany = $veContact('valued member company', 'vendor');
+$veSeed = (string)random_int(10000000, 99999999);
+$veCpf = $checkDigits('7' . $veSeed);
+$veCnpj = $checkDigits($veSeed . '0003');
+$veMember = (int)($t->checkModule('valued workspace member (CPF)', $a, $app, 'POST', $veBase . '/members',
+	['contactId' => $vePerson, 'taxId' => $veCpf, 'weight' => '1', 'contractedHours' => 160, 'activeFrom' => '2026-01',
+		'dependents' => 1, 'capitalDeductionMinor' => 5000], 201)['member']['id'] ?? 0);
+$veCnpjMember = (int)($t->checkModule('valued workspace member (CNPJ)', $a, $app, 'POST', $veBase . '/members',
+	['contactId' => $veCompany, 'taxId' => $veCnpj, 'weight' => '1', 'contractedHours' => 160, 'activeFrom' => '2026-01',
+		'dependents' => 0, 'capitalDeductionMinor' => 0], 201)['member']['id'] ?? 0);
+$veEntries = $veBase . '/competences/2026-08/production-entries';
+$veEntry = static fn (string $key, int $member, int $contact, int $cents, array $extra = []): array => $extra + [
+	'externalKey' => $key, 'memberId' => $member, 'contactId' => $contact, 'units' => '1', 'unitsKind' => 'shifts',
+	'amountCents' => $cents];
+$veBatch = [
+	$veEntry('shift-0001', $veMember, $veClientA, 900000, ['contractRef' => 'contract-A', 'evidenceRef' => 'check:0001']),
+	$veEntry('shift-0002', $veMember, $veClientA, 250050, ['contractRef' => 'contract-A']),
+	$veEntry('shift-0003', $veMember, $veClientB, 90000, ['units' => '6.00', 'unitsKind' => 'hours']),
+	$veEntry('shift-0004', $veCnpjMember, $veClientB, 400000),
+];
+$t->checkModule('entries are refused while the model is the revenue distribution', $a, $app, 'POST', $veEntries,
+	['source' => 'source-app', 'entries' => $veBatch], 422,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'valued_entries_disabled');
+$t->checkModule('settings default to the revenue distribution model', $a, $app, 'GET', $veBase . '/settings', null, 200,
+	static fn (array $v): bool => ($v['productionModel'] ?? null) === 'revenue_distribution');
+$t->checkModule('unknown production model refused', $a, $app, 'PUT', $veBase . '/settings', ['productionModel' => 'hours'], 422,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'invalid_production_model');
+$t->checkModule('choose the valued entries model', $a, $app, 'PUT', $veBase . '/settings', ['productionModel' => 'valued_entries'],
+	200, static fn (array $v): bool => ($v['productionModel'] ?? null) === 'valued_entries');
+$t->checkModule('an invalid entry refuses the whole post', $a, $app, 'POST', $veEntries,
+	['source' => 'source-app', 'entries' => [$veBatch[0], $veEntry('bad key', $veMember, $veClientA, -1)]], 422,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'invalid_import'
+		&& array_map(static fn (array $e): string => $e['row'] . ':' . $e['column'] . ':' . $e['code'], $v['errors'] ?? [])
+			=== ['2:externalKey:invalid_external_key', '2:amountCents:invalid_amount']);
+$t->checkModule('an unknown client contact refuses the post', $a, $app, 'POST', $veEntries,
+	['source' => 'source-app', 'entries' => [$veEntry('x-1', $veMember, 99999999, 100)]], 422,
+	static fn (array $v): bool => ($v['errors'][0]['code'] ?? null) === 'contact_not_found');
+$t->checkModule('a member of another workspace is refused', $a, $app, 'POST', $veEntries,
+	['source' => 'source-app', 'entries' => [$veEntry('x-2', $memberId, $veClientA, 100)]], 422,
+	static fn (array $v): bool => ($v['errors'][0]['code'] ?? null) === 'member_not_found');
+$t->checkModule('nothing was stored by the refused posts', $a, $app, 'GET', $veEntries, null, 200,
+	static fn (array $v): bool => ($v['entryCount'] ?? null) === 0 && ($v['closed'] ?? null) === false);
+$vePosted = $t->checkModule('post the valued entries of August', $a, $app, 'POST', $veEntries,
+	['source' => 'source-app', 'entries' => $veBatch], 201,
+	static fn (array $v): bool => ($v['inserted'] ?? null) === 4 && ($v['entryCount'] ?? null) === 4
+		&& ($v['totalCents'] ?? null) === 1640050 && strlen((string)($v['batchHash'] ?? '')) === 64);
+$t->checkModule('an identical replay changes nothing', $a, $app, 'POST', $veEntries,
+	['source' => 'source-app', 'entries' => $veBatch], 200,
+	static fn (array $v): bool => ($v['inserted'] ?? null) === 0 && ($v['unchanged'] ?? null) === 4
+		&& ($v['batchHash'] ?? null) === ($vePosted['batchHash'] ?? false));
+$veChanged = $veBatch;
+$veChanged[1]['amountCents'] = 250051;
+$t->checkModule('a different content for a stored key conflicts', $a, $app, 'POST', $veEntries,
+	['source' => 'source-app', 'entries' => $veChanged], 409,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'entry_conflict'
+		&& ($v['errors'] ?? null) === [['row' => 2, 'column' => 'externalKey', 'code' => 'entry_conflict', 'reference' => 'shift-0002']]);
+$t->checkModule('a stored key cannot move to another competence', $a, $app, 'POST', $veBase . '/competences/2026-09/production-entries',
+	['source' => 'source-app', 'entries' => [$veBatch[0]], 'replace' => true], 409,
+	static fn (array $v): bool => ($v['errors'][0]['code'] ?? null) === 'entry_in_other_competence');
+$t->checkModule('another source adds its own entries', $a, $app, 'POST', $veEntries,
+	['source' => 'other-app', 'entries' => [$veEntry('shift-0001', $veMember, $veClientA, 1)]], 201);
+$t->checkModule('remove the other source', $a, $app, 'DELETE', $veEntries . '?source=other-app', null, 200,
+	static fn (array $v): bool => ($v['removed'] ?? null) === 1);
+$veList = $t->checkModule('the list totals per member and source', $a, $app, 'GET', $veEntries, null, 200,
+	static fn (array $v): bool => ($v['entryCount'] ?? null) === 4 && ($v['totalCents'] ?? null) === 1640050
+		&& array_column($v['members'] ?? [], 'amountCents', 'memberId') === [$veMember => 1240050, $veCnpjMember => 400000]
+		&& array_column($v['sources'] ?? [], 'source') === ['source-app']);
+$t->record('the listed entries are ordered by key, units canonical and references kept',
+	array_column($veList['entries'] ?? [], 'externalKey') === ['shift-0001', 'shift-0002', 'shift-0003', 'shift-0004']
+	&& ($veList['entries'][2]['units'] ?? null) === '6' && ($veList['entries'][0]['evidenceRef'] ?? null) === 'check:0001',
+	'entries', ['entries' => $veList['entries'] ?? null]);
+$t->checkModule('informational hours of the month', $a, $app, 'POST', $veBase . '/hours/2026-08/csv',
+	['csv' => "member_id,customer_contact_id,competence,seconds\n$veMember,$veClientA,2026-08,36000\n"], 201);
+$veRuns = $veBase . '/runs';
+$veRun = $t->checkModule('calculate August from the valued entries', $a, $app, 'POST', $veBase . '/competences/2026-08/runs', [], 201,
+	static function (array $v) use ($veMember, $veCnpjMember): bool {
+		$ind = array_column($v['indicators'] ?? [], 'value', 'key');
+		$members = array_column($v['members'] ?? [], null, 'memberId');
+		$kinds = array_count_values(array_column($v['lines'] ?? [], 'kind'));
+		return ($v['run']['status'] ?? null) === 'calculated' && ($v['run']['kernelVersion'] ?? null) === 'lfcp-valued-1'
+			&& ($v['run']['revenueCompetence'] ?? null) === '2026-09'
+			&& ($ind['valued_production_total'] ?? null) === '1640050' && ($ind['valued_entry_count'] ?? null) === '4'
+			&& ($ind['valued_source_total:source-app'] ?? null) === '1640050' && ($ind['worked_seconds'] ?? null) === '36000'
+			&& !isset($ind['administrative_fee']) && $kinds === ['valued_entry' => 4, 'work_info' => 1]
+			&& ($members[$veMember]['productionCents'] ?? null) === 1240050
+			&& ($members[$veMember]['inssCents'] ?? 0) > 0 && ($members[$veMember]['irpfCents'] ?? 0) > 0
+			&& ($members[$veMember]['capitalCents'] ?? null) === 5000 && ($members[$veMember]['seconds'] ?? null) === 36000
+			&& ($members[$veMember]['netCents'] ?? null) === $members[$veMember]['grossCents'] - $members[$veMember]['inssCents']
+				- $members[$veMember]['irpfCents'] + $members[$veMember]['allowanceCents'] - 5000
+			&& ($members[$veCnpjMember]['productionCents'] ?? null) === 400000
+			&& ($members[$veCnpjMember]['netCents'] ?? null) === 400000;
+	});
+$veRunId = (int)($veRun['run']['id'] ?? 0);
+$t->checkModule('the member statement sums the entries per client and contract', $a, $app, 'GET',
+	$veRuns . '/' . $veRunId . '/members/' . $veMember, null, 200,
+	static fn (array $v): bool => array_map(static fn (array $g): string => $g['contactId'] . ':' . ($g['contractRef'] ?? '-') . ':'
+		. $g['unitsKind'] . ':' . $g['units'] . ':' . $g['amountCents'], $v['valued'] ?? [])
+		=== [$veClientA . ':contract-A:shifts:2:1150050', $veClientB . ':-:hours:6:90000']);
+$t->checkModule('same entries return the same run', $a, $app, 'POST', $veBase . '/competences/2026-08/runs', [], 200,
+	static fn (array $v): bool => ($v['run']['id'] ?? null) === $veRunId);
+$t->checkModule('an entry posted after the calculation', $a, $app, 'POST', $veEntries,
+	['source' => 'source-app', 'entries' => [$veEntry('shift-0005', $veCnpjMember, $veClientA, 1000)]], 201);
+$t->checkModule('changed entries refuse the approval', $a, $app, 'POST', $veRuns . '/' . $veRunId . '/approve', [], 409,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'inputs_changed');
+$t->checkModule('withdraw the late entry by replacing the batch', $a, $app, 'POST', $veEntries,
+	['source' => 'source-app', 'entries' => $veBatch, 'replace' => true], 201,
+	static fn (array $v): bool => ($v['removed'] ?? null) === 1 && ($v['unchanged'] ?? null) === 4);
+$t->checkModule('approve the valued run', $a, $app, 'POST', $veRuns . '/' . $veRunId . '/approve', [], 200,
+	static fn (array $v): bool => ($v['run']['status'] ?? null) === 'approved');
+$t->checkModule('the approved competence refuses new entries', $a, $app, 'POST', $veEntries,
+	['source' => 'source-app', 'entries' => [$veEntry('shift-0006', $veMember, $veClientA, 1)]], 409,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'competence_closed');
+$t->checkModule('the approved competence refuses deletions', $a, $app, 'DELETE', $veEntries . '?source=source-app', null, 409,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'competence_closed');
+$t->checkModule('an identical replay after the approval is answered', $a, $app, 'POST', $veEntries,
+	['source' => 'source-app', 'entries' => $veBatch], 200, static fn (array $v): bool => ($v['unchanged'] ?? null) === 4);
+// Publication and capital retention are unchanged on a valued run.
+$veBillRoot = (int)($t->check('valued workspace bill parent category', $a, 'POST', $veBase . '/categories',
+	['code' => 'LFVB' . strtoupper($tag), 'name' => 'Synthetic valued payables ' . $tag, 'kind' => 'expense',
+		'accountId' => $veChart['5000']], 201)['id'] ?? 0);
+$veLeaf = static fn (string $code, string $name): int => (int)($t->check('valued workspace ' . $name . ' category', $a, 'POST',
+	$veBase . '/categories', ['code' => $code . strtoupper($tag), 'name' => 'Synthetic valued ' . $name . ' ' . $tag,
+		'kind' => 'expense', 'parentId' => $veBillRoot], 201)['id'] ?? 0);
+$t->checkModule('valued workspace publication settings', $a, $app, 'PUT', $veBase . '/settings/publication',
+	['inssContactId' => $veContact('INSS authority', 'vendor'), 'irpfContactId' => $veContact('IRPF authority', 'vendor'),
+		'productionCategoryId' => $veLeaf('LFVP', 'production'), 'frraCategoryId' => $veLeaf('LFVF', 'reserve'),
+		'taxCategoryId' => $veLeaf('LFVT', 'tax')], 200);
+$t->checkModule('publish the valued run as bills', $a, $app, 'POST', $veRuns . '/' . $veRunId . '/publish', [], 201,
+	static fn (array $v): bool => ($v['status'] ?? null) === 'published'
+		&& in_array('PDC_' . $veCpf . '-2026-09', array_column($v['bills'] ?? [], 'number'), true)
+		&& in_array('PDC_' . $veCnpj . '-2026-09', array_column($v['bills'] ?? [], 'number'), true)
+		&& in_array('inss', array_column($v['bills'] ?? [], 'kind'), true));
+$veCapAccount = static fn (string $code, string $name, string $class): int => (int)($t->check('valued workspace account ' . $code,
+	$a, 'POST', $veBase . '/accounts', ['code' => $code . substr($tag, 0, 4), 'name' => $name . ' ' . $tag, 'class' => $class,
+		'isBank' => false], 201)['id'] ?? 0);
+$t->checkModule('valued workspace retention accounts', $a, $app, 'PUT', $veBase . '/settings/capital-retention',
+	['debitAccountId' => $veCapAccount('2820', 'Synthetic valued payroll to regularise', 'liability'),
+		'creditAccountId' => $veCapAccount('3820', 'Synthetic valued retained capital', 'equity')], 200);
+$t->checkModule('retain the capital of the valued run', $a, $app, 'POST', $veRuns . '/' . $veRunId . '/capital-retention', [], 201,
+	static fn (array $v): bool => ($v['status'] ?? null) === 'posted' && ($v['totalCents'] ?? null) === 5000
+		&& array_column($v['entries'] ?? [], 'capitalCents', 'memberId') === [$veMember => 5000]
+		&& ($v['entries'][0]['date'] ?? null) === '2026-08-31');
 $t->finish();

@@ -111,6 +111,7 @@ final class SettingsService {
 			'surplus_category_ids' => [json_encode($roles->surplusCategoryIds, JSON_THROW_ON_ERROR), IQueryBuilder::PARAM_STR],
 			'capital_category_ids' => [json_encode($roles->capitalCategoryIds, JSON_THROW_ON_ERROR), IQueryBuilder::PARAM_STR],
 			'payment_day' => [$settings->paymentDay, $settings->paymentDay === null ? IQueryBuilder::PARAM_NULL : IQueryBuilder::PARAM_INT],
+			'production_model' => [$settings->productionModel, IQueryBuilder::PARAM_STR],
 			'updated_by' => [$uid, IQueryBuilder::PARAM_STR],
 			'updated_at' => [$this->time->getTime(), IQueryBuilder::PARAM_INT],
 		];
@@ -362,6 +363,9 @@ final class SettingsService {
 			array_map('intval', json_decode((string)$row['internal_contact_ids'], true, 4, JSON_THROW_ON_ERROR)),
 			array_map('intval', json_decode((string)$row['production_category_ids'], true, 4, JSON_THROW_ON_ERROR)),
 			$row['payment_day'] === null ? null : (int)$row['payment_day'],
+			// Rows saved before 0.7.0 have no model: the revenue distribution.
+			($row['production_model'] ?? null) === null || $row['production_model'] === ''
+				? ModuleSettings::REVENUE_DISTRIBUTION : (string)$row['production_model'],
 		);
 	}
 

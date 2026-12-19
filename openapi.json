@@ -328,6 +328,240 @@
                     }
                 }
             },
+            "Entry": {
+                "type": "object",
+                "required": [
+                    "source",
+                    "externalKey",
+                    "memberId",
+                    "contactId",
+                    "contractRef",
+                    "units",
+                    "unitsKind",
+                    "amountCents",
+                    "evidenceRef",
+                    "batchHash",
+                    "createdBy",
+                    "createdAt"
+                ],
+                "properties": {
+                    "source": {
+                        "type": "string"
+                    },
+                    "externalKey": {
+                        "type": "string"
+                    },
+                    "memberId": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "contactId": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "contractRef": {
+                        "type": "string",
+                        "nullable": true
+                    },
+                    "units": {
+                        "type": "string"
+                    },
+                    "unitsKind": {
+                        "type": "string",
+                        "enum": [
+                            "hours",
+                            "shifts",
+                            "units"
+                        ]
+                    },
+                    "amountCents": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "evidenceRef": {
+                        "type": "string",
+                        "nullable": true
+                    },
+                    "batchHash": {
+                        "type": "string"
+                    },
+                    "createdBy": {
+                        "type": "string"
+                    },
+                    "createdAt": {
+                        "type": "integer",
+                        "format": "int64"
+                    }
+                }
+            },
+            "EntryDelete": {
+                "type": "object",
+                "required": [
+                    "competence",
+                    "source",
+                    "removed"
+                ],
+                "properties": {
+                    "competence": {
+                        "type": "string"
+                    },
+                    "source": {
+                        "type": "string"
+                    },
+                    "removed": {
+                        "type": "integer",
+                        "format": "int64"
+                    }
+                }
+            },
+            "EntryList": {
+                "type": "object",
+                "required": [
+                    "competence",
+                    "source",
+                    "closed",
+                    "entryCount",
+                    "totalCents",
+                    "members",
+                    "sources",
+                    "entries"
+                ],
+                "properties": {
+                    "competence": {
+                        "type": "string"
+                    },
+                    "source": {
+                        "type": "string",
+                        "nullable": true
+                    },
+                    "closed": {
+                        "type": "boolean"
+                    },
+                    "entryCount": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "totalCents": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "members": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/EntryMemberTotal"
+                        }
+                    },
+                    "sources": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/EntrySourceTotal"
+                        }
+                    },
+                    "entries": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/Entry"
+                        }
+                    }
+                }
+            },
+            "EntryMemberTotal": {
+                "type": "object",
+                "required": [
+                    "memberId",
+                    "entryCount",
+                    "amountCents"
+                ],
+                "properties": {
+                    "memberId": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "entryCount": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "amountCents": {
+                        "type": "integer",
+                        "format": "int64"
+                    }
+                }
+            },
+            "EntryPost": {
+                "type": "object",
+                "required": [
+                    "competence",
+                    "source",
+                    "batchHash",
+                    "received",
+                    "inserted",
+                    "replaced",
+                    "removed",
+                    "unchanged",
+                    "entryCount",
+                    "totalCents"
+                ],
+                "properties": {
+                    "competence": {
+                        "type": "string"
+                    },
+                    "source": {
+                        "type": "string"
+                    },
+                    "batchHash": {
+                        "type": "string"
+                    },
+                    "received": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "inserted": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "replaced": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "removed": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "unchanged": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "entryCount": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "totalCents": {
+                        "type": "integer",
+                        "format": "int64"
+                    }
+                }
+            },
+            "EntrySourceTotal": {
+                "type": "object",
+                "required": [
+                    "source",
+                    "entryCount",
+                    "amountCents"
+                ],
+                "properties": {
+                    "source": {
+                        "type": "string"
+                    },
+                    "entryCount": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "amountCents": {
+                        "type": "integer",
+                        "format": "int64"
+                    }
+                }
+            },
             "Error": {
                 "type": "object",
                 "required": [
@@ -1649,6 +1883,47 @@
                         "additionalProperties": {
                             "type": "string"
                         }
+                    },
+                    "valued": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/RunValuedGroup"
+                        }
+                    }
+                }
+            },
+            "RunValuedGroup": {
+                "type": "object",
+                "required": [
+                    "contactId",
+                    "contractRef",
+                    "unitsKind",
+                    "units",
+                    "entryCount",
+                    "amountCents"
+                ],
+                "properties": {
+                    "contactId": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "contractRef": {
+                        "type": "string",
+                        "nullable": true
+                    },
+                    "unitsKind": {
+                        "type": "string"
+                    },
+                    "units": {
+                        "type": "string"
+                    },
+                    "entryCount": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "amountCents": {
+                        "type": "integer",
+                        "format": "int64"
                     }
                 }
             },
@@ -1679,6 +1954,7 @@
                     "internalContactIds",
                     "productionCategoryIds",
                     "paymentDay",
+                    "productionModel",
                     "customerCostCategoryIds",
                     "internalExpenseCategoryIds",
                     "surplusCategoryIds",
@@ -1725,6 +2001,13 @@
                         "type": "integer",
                         "format": "int64",
                         "nullable": true
+                    },
+                    "productionModel": {
+                        "type": "string",
+                        "enum": [
+                            "revenue_distribution",
+                            "valued_entries"
+                        ]
                     },
                     "customerCostCategoryIds": {
                         "type": "array",
@@ -5090,6 +5373,479 @@
                 }
             }
         },
+        "/index.php/apps/librefinance_coop_production/api/spaces/{spaceId}/competences/{competence}/production-entries": {
+            "post": {
+                "operationId": "production_entry-create",
+                "summary": "Post valued production entries of a worked competence",
+                "description": "For workspaces whose production model is valued_entries: a source app posts the valued result of the month (for example validated shifts priced by a contract table). All or nothing; idempotent per (source, externalKey): an identical entry is left as it is, a new one is added; a different content for a stored key is refused (409 entry_conflict) unless replace is true, which replaces every entry of the competence and source by this list. Refused once a run of the competence is approved (competence_closed), except an identical replay, which changes nothing. See docs/PRODUCTION-ENTRIES.md.",
+                "tags": [
+                    "production_entry"
+                ],
+                "security": [
+                    {
+                        "bearer_auth": []
+                    },
+                    {
+                        "basic_auth": []
+                    }
+                ],
+                "requestBody": {
+                    "required": false,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "source": {
+                                        "type": "string",
+                                        "default": "",
+                                        "description": "Source app, lowercase letters, digits, '.', '_' or '-', 1..32 characters"
+                                    },
+                                    "entries": {
+                                        "type": "array",
+                                        "default": [],
+                                        "description": "1..20000 entries: externalKey (1..128 printable ASCII, unique per source), member, LibreFinance contact of the client, optional contract reference (≤ 80 characters), units (decimal string), units kind, amount in cents (≥ 0), optional evidence reference (≤ 120 characters, no personal data)",
+                                        "items": {
+                                            "type": "object",
+                                            "required": [
+                                                "externalKey",
+                                                "memberId",
+                                                "contactId",
+                                                "units",
+                                                "unitsKind",
+                                                "amountCents"
+                                            ],
+                                            "properties": {
+                                                "externalKey": {
+                                                    "type": "string"
+                                                },
+                                                "memberId": {
+                                                    "type": "integer",
+                                                    "format": "int64"
+                                                },
+                                                "contactId": {
+                                                    "type": "integer",
+                                                    "format": "int64"
+                                                },
+                                                "contractRef": {
+                                                    "type": "string"
+                                                },
+                                                "units": {
+                                                    "type": "string"
+                                                },
+                                                "unitsKind": {
+                                                    "type": "string",
+                                                    "enum": [
+                                                        "hours",
+                                                        "shifts",
+                                                        "units"
+                                                    ]
+                                                },
+                                                "amountCents": {
+                                                    "type": "integer",
+                                                    "format": "int64"
+                                                },
+                                                "evidenceRef": {
+                                                    "type": "string"
+                                                }
+                                            }
+                                        }
+                                    },
+                                    "replace": {
+                                        "type": "boolean",
+                                        "default": false,
+                                        "description": "Replace every entry of the competence and source by this list"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "spaceId",
+                        "in": "path",
+                        "description": "Workspace identifier",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    {
+                        "name": "competence",
+                        "in": "path",
+                        "description": "Worked competence YYYY-MM",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "OCS-APIRequest",
+                        "in": "header",
+                        "description": "Required to be true for the API request to pass",
+                        "required": true,
+                        "schema": {
+                            "type": "boolean",
+                            "default": true
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Nothing changed (identical replay)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/EntryPost"
+                                }
+                            }
+                        }
+                    },
+                    "201": {
+                        "description": "Entries stored",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/EntryPost"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Authentication required",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "anyOf": [
+                                        {
+                                            "$ref": "#/components/schemas/Error"
+                                        },
+                                        {
+                                            "type": "object",
+                                            "required": [
+                                                "message"
+                                            ],
+                                            "properties": {
+                                                "message": {
+                                                    "type": "string"
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Manager role required or module disabled",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Workspace or module not found",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "413": {
+                        "description": "Entries above 5 MiB of JSON (payload_too_large)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "Competence closed, concurrent change, or entries conflicting with stored ones (entry_conflict; errors lists each entry with code entry_conflict or entry_in_other_competence)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ImportError"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Invalid competence, source or entries (invalid_import with errors per entry: row = position from 1, column = field), unknown member or contact, or production model not valued_entries (valued_entries_disabled)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ImportError"
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "get": {
+                "operationId": "production_entry-index",
+                "summary": "List the valued production entries of a worked competence, with totals per member and per source",
+                "tags": [
+                    "production_entry"
+                ],
+                "security": [
+                    {
+                        "bearer_auth": []
+                    },
+                    {
+                        "basic_auth": []
+                    }
+                ],
+                "parameters": [
+                    {
+                        "name": "spaceId",
+                        "in": "path",
+                        "description": "Workspace identifier",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    {
+                        "name": "competence",
+                        "in": "path",
+                        "description": "Worked competence YYYY-MM",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "source",
+                        "in": "query",
+                        "description": "Only the entries of this source",
+                        "schema": {
+                            "type": "string",
+                            "nullable": true,
+                            "default": null
+                        }
+                    },
+                    {
+                        "name": "OCS-APIRequest",
+                        "in": "header",
+                        "description": "Required to be true for the API request to pass",
+                        "required": true,
+                        "schema": {
+                            "type": "boolean",
+                            "default": true
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Entries ordered by source and external key, totals per member and source, and whether the competence is closed",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/EntryList"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Authentication required",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "anyOf": [
+                                        {
+                                            "$ref": "#/components/schemas/Error"
+                                        },
+                                        {
+                                            "type": "object",
+                                            "required": [
+                                                "message"
+                                            ],
+                                            "properties": {
+                                                "message": {
+                                                    "type": "string"
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Manager role required or module disabled",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Workspace or module not found",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Invalid competence",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "delete": {
+                "operationId": "production_entry-destroy",
+                "summary": "Remove every valued production entry of a source in an open competence",
+                "tags": [
+                    "production_entry"
+                ],
+                "security": [
+                    {
+                        "bearer_auth": []
+                    },
+                    {
+                        "basic_auth": []
+                    }
+                ],
+                "parameters": [
+                    {
+                        "name": "spaceId",
+                        "in": "path",
+                        "description": "Workspace identifier",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    {
+                        "name": "competence",
+                        "in": "path",
+                        "description": "Worked competence YYYY-MM",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "source",
+                        "in": "query",
+                        "description": "Source whose entries are removed",
+                        "schema": {
+                            "type": "string",
+                            "default": ""
+                        }
+                    },
+                    {
+                        "name": "OCS-APIRequest",
+                        "in": "header",
+                        "description": "Required to be true for the API request to pass",
+                        "required": true,
+                        "schema": {
+                            "type": "boolean",
+                            "default": true
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Entries removed (removed may be 0)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/EntryDelete"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Authentication required",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "anyOf": [
+                                        {
+                                            "$ref": "#/components/schemas/Error"
+                                        },
+                                        {
+                                            "type": "object",
+                                            "required": [
+                                                "message"
+                                            ],
+                                            "properties": {
+                                                "message": {
+                                                    "type": "string"
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Manager role required or module disabled",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Workspace or module not found",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "Competence closed or concurrent change",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Invalid competence or source",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
         "/index.php/apps/librefinance_coop_production/api/spaces/{spaceId}/settings/publication": {
             "get": {
                 "operationId": "publication-show-settings",
@@ -6584,6 +7340,14 @@
                                             "type": "integer",
                                             "format": "int64"
                                         }
+                                    },
+                                    "productionModel": {
+                                        "type": "string",
+                                        "enum": [
+                                            "revenue_distribution",
+                                            "valued_entries"
+                                        ],
+                                        "description": "How the members' production is obtained: revenue_distribution (default; the next month's receipts distributed by worked hours) or valued_entries (the valued production entries posted for the month, see docs/PRODUCTION-ENTRIES.md)"
                                     }
                                 }
                             }

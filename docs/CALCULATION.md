@@ -379,6 +379,64 @@ publication publishes what the runs hold, see
 `ProducaoCooperativista.php:513-543`) and the annual FRRA payment
 (`applyAnnualFrra`), which the legacy reads from Akaunting documents.
 
+## Valued production entries model
+
+With the workspace setting `productionModel = valued_entries`
+([PRODUCTION-ENTRIES.md](PRODUCTION-ENTRIES.md)) a run does not distribute
+revenue. For the worked competence:
+
+- production of a member = Σ `amountCents` of the member's valued entries
+  of the competence, all sources;
+- that production is settled exactly as a distributed base is (see "Member
+  withdrawal" and "Member statements in runs"): FRRA and allowance per the
+  settings, gross, INSS and IRPF of the worked year and month, the capital
+  deduction of the member terms valid in the month, net;
+- no receipt, cost, custom field or override is read; no administrative
+  fee, reserve, surplus or distribution kernel; `surplus` is 0;
+- the imported hours (CSV or Kimai) are shown as information only: lines
+  `work_info` (amount 0) and the statement's `seconds`; they never change
+  money. `shifts` of a statement is the sum of the member's entry units of
+  kind `shifts` when it is whole, null otherwise.
+
+The run's kernel is `lfcp-valued-1`; its revenue competence is still the
+month after the worked one, so the payment calendar and the bill numbers of
+the publication are the same as in the revenue model.
+
+Blockers (blocked run, no results): `no_valued_entries` (reference: the
+competence), `entry_member_not_found` (a member no longer in the module),
+`member_terms_missing` and `member_inactive` (no terms valid, or inactive,
+in the worked month), `entry_contact_not_found` (a client contact no longer
+in LibreFinance). The warning `tax_year_boundary` is the same as in the
+revenue model.
+
+Calculation memory:
+
+| Indicator | Unit | Formula |
+| --- | --- | --- |
+| `valued_production_total` | cents | `sum(lines[valued_entry].amount)` |
+| `valued_entry_count` | count | `count(lines[valued_entry])` |
+| `valued_member_count` | count | members with entries |
+| `valued_source_total:<source>` | cents | `sum(lines[valued_entry of the source].amount)` |
+| `worked_seconds` | seconds | `sum(lines[work_info].seconds)`, information only |
+| `distributed_total` | cents | `sum(members.production)` |
+| `capital_total` | cents | `sum(members.capital)` |
+
+Lines: one `valued_entry` per entry (key `entry:<sha1(source NUL
+externalKey)>`, member, contact, amount; detail `source`, `externalKey`,
+`contractRef`, `units`, `unitsKind`, `evidenceRef`), then the `work_info`
+lines. The member formula `production` reads
+`sum(lines[valued_entry of the member].amount)`. A member statement
+(`GET /runs/{runId}/members/{memberId}`) adds `valued`: the member's entries
+summed per client contact, contract reference and units kind (`units`,
+`entryCount`, `amountCents`).
+
+The input hash covers the kernel, the `librecodecoop/impostos` reference,
+the competences, the settings (with the model), a digest of the entries,
+the member terms, every line, the blockers and the warnings. The approval
+reads the entries again under the competence's lock (`inputs_changed` when
+they changed). Runs of the revenue model keep their earlier hash: the model
+is not part of it.
+
 ## Not covered by the kernel
 
 Eligibility of each receipt, reading LibreFinance data and approvals are the

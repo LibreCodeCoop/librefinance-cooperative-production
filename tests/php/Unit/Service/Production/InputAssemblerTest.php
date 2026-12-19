@@ -16,6 +16,7 @@ use OCA\LibreFinanceCooperativeProduction\Service\KimaiSettingsService;
 use OCA\LibreFinanceCooperativeProduction\Service\MemberService;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\InputAssembler;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\OverrideService;
+use OCA\LibreFinanceCooperativeProduction\Service\Production\ProductionEntryService;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\RunRepository;
 use OCA\LibreFinanceCooperativeProduction\Service\SettingsService;
 use OCA\LibreFinanceCooperativeProduction\Tests\Unit\Domain\Production\InputClassifierTest as C;
@@ -129,7 +130,7 @@ final class InputAssemblerTest extends DatabaseTestCase {
 			new KimaiSettingsService($db, $this->createStub(ICredentialsManager::class), $time),
 			new KimaiClient($this->createStub(IClientService::class)), $settings, $runs);
 		return (new InputAssembler($finance, $settings, new OverrideService($db, $finance, $time, $runs), $members,
-			$hours, $runs))->assemble(self::SPACE, $competence);
+			$hours, $runs, new ProductionEntryService($db, $finance, $time, $settings, $runs)))->assemble(self::SPACE, $competence);
 	}
 
 	/** @param array<string, mixed> $assembled @return list<string> */
