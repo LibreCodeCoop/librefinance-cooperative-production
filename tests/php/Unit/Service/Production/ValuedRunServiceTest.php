@@ -243,6 +243,36 @@ final class ValuedRunServiceTest extends DatabaseTestCase {
 		}
 	}
 
+	/**
+	 * Input hashes and stored results pinned from the module before the
+	 * valued model became a provider: runs calculated by earlier versions
+	 * keep matching their inputs (no spurious inputs_changed) and the
+	 * provider stores the same memory, lines and statements.
+	 */
+	public function testHashesAndResultsMatchTheRunsOfEarlierVersions(): void {
+		$service = $this->service();
+		$fingerprint = static fn (array $detail): array => [$detail['run']['inputHash'], $detail['run']['kernelVersion'],
+			hash('sha256', json_encode([$detail['run']['status'], $detail['run']['blockers'], $detail['run']['warnings'],
+				$detail['indicators'], $detail['lines'], $detail['members']], JSON_THROW_ON_ERROR))];
+		$pins = [];
+		$pins['blocked'] = $fingerprint($service->calculate(self::SPACE, self::WORKED, 'x')['run']);
+		$this->post(self::batch());
+		$pins['calculated'] = $fingerprint($service->calculate(self::SPACE, self::WORKED, 'x')['run']);
+		// The FRRA settlement month (worked October, payment month December).
+		$this->entries->post(self::SPACE, '2026-10', 'settlement-app', self::batch(), false, 'synthetic-manager');
+		$pins['settlement'] = $fingerprint($service->calculate(self::SPACE, '2026-10', 'x')['run']);
+		self::assertSame(self::PINS, $pins);
+	}
+
+	private const PINS = [
+		'blocked' => ['70fcd1c3d25041abc66ae365be50309b5f82e483ac569b044bc0800da7169f99', 'lfcp-valued-1',
+			'e3208cfa26cb342219ec19420a962c03a6f0fdce1fb1aa7efe6f85965b9a2716'],
+		'calculated' => ['83621d1b44cbcb4243e769f699215c393afbe677f7ac8d3475f8565ca9da9e32', 'lfcp-valued-1',
+			'945519361679870a0c0998d913d4a660851dd4604c103e15700f221b3ea5c73e'],
+		'settlement' => ['37b1383cedb02b16bdad5e4758e66da1d8ae4fbba151a06959b36b562c41b0c7', 'lfcp-valued-1',
+			'9bbd2abf7337d9cc732189fe174c432c22dca25429131311806d7ab974fc0072'],
+	];
+
 	/** @param array<string, mixed> $detail @return list<string> */
 	private static function codes(array $detail): array {
 		return array_map(static fn (array $b): string => $b['code'] . ':' . $b['reference'], $detail['run']['blockers']);
