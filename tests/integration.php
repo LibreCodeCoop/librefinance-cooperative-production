@@ -4,7 +4,7 @@
  * SPDX-License-Identifier: AGPL-3.0-or-later
  */
 declare(strict_types=1);
-// Installed-Nextcloud regression suite: run from apps/librefinance_cooperative_production
+// Installed-Nextcloud regression suite: run from apps/librefinance_coop_production
 // with LibreFinance core installed next to it. Synthetic data only.
 if (!defined('OC_CONSOLE')) {
 	define('OC_CONSOLE', 1);
@@ -16,7 +16,7 @@ use LibreFinance\Tests\Integration\TestHarness;
 
 $t = new TestHarness();
 $a = 'lfmaintestA';
-$app = 'librefinance_cooperative_production';
+$app = 'librefinance_coop_production';
 $space = $t->check('create synthetic cooperative workspace', $a, 'POST', '/spaces',
 	['name' => 'Synthetic cooperative production', 'kind' => 'organization', 'currency' => 'BRL'], 201);
 $base = '/spaces/' . (int)$space['id'];

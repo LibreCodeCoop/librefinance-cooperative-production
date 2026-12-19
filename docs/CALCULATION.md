@@ -1,0 +1,92 @@
+<!--
+SPDX-FileCopyrightText: 2026 LibreCode Coop and contributors
+SPDX-License-Identifier: AGPL-3.0-or-later
+-->
+
+# Cooperative production calculation
+
+The kernel (`lib/Domain`) is pure: no database, HTTP or financial writes. It
+receives classified inputs for one competence and returns the calculation
+memory. The rules are those of the LibreCode `producao-cooperativista` ETL and
+are checked against its golden vectors and its `Values` class.
+
+## Competences
+
+Three months are kept apart: the **worked** month (hours), the **revenue**
+month (next month: receipts, costs and expenses counted by their financial
+competence) and the **payment** month. A closing is identified by the worked
+month; its receipts come from the revenue month.
+
+## Inputs
+
+| Input | Meaning |
+| --- | --- |
+| Receipts | Eligible customer receipts and general income of the revenue month. Each has a key, customer reference, amount, gross (before taxes), optional fixed discount percent, general flag and withheld/due taxes |
+| Customer costs | Cost pool per customer reference |
+| Internal expenses (D) | Cooperative expenses of the month |
+| Work | Worked seconds per member × customer, member weight and the customer's contracted seconds |
+| Internal members | Members with hours on internal customers; they receive the surplus |
+| Surplus invoices | Amounts the cooperative decided to distribute as surplus in the month |
+| P, multiplier | Reference percent (LibreCode: 25) and fee cap multiplier (2) |
+
+## Calculation memory
+
+| Indicator | Formula |
+| --- | --- |
+| `total_receipts` (T) | sum of receipt amounts |
+| `total_fixed_receipts` (F) | receipts with a fixed discount |
+| `total_variable_receipts` (M) | T − F |
+| `customer_costs` (C) | sum of customer cost pools |
+| `variable_base_after_costs` (A) | M − C |
+| `internal_expenses` (D) | internal expenses |
+| `minimum_fee`, `maximum_fee` | D, multiplier × D |
+| `safety_value` | A × P / 100 |
+| `administrative_fee` | max(D, min(safety, maximum)); P is a reference, not a ceiling |
+| effective percent | fee × 100 / A (0 when D = 0); above 100% blocks |
+| receipt base | (amount − cost allocated to the receipt) × (1 − discount / 100), discount = fixed percent or effective percent |
+| `production_base` | sum of receipt bases |
+| `total_fixed_discount` | Σ fixed amount × percent / 100 |
+| `fixed_customers_surplus` | Σ (fixed discount − (gross − taxes − amount)) |
+| `reserve` | fee − D (management reserve, not the legal reserve fund) |
+| `month_surplus` | T − C − D − fixed discounts − production base − reserve + fixed surplus |
+| `underwork_retained` | variable pool not distributed because contracts were worked less than contracted |
+
+Customer costs are split across that customer's receipts in proportion to the
+amounts; a customer's costs above its receipts block the closing, and costs of
+customers without receipts are reported, never moved.
+
+## Distribution
+
+- A fixed-discount receipt goes to the members who worked for that customer,
+  by weighted seconds (seconds × weight).
+- Variable receipts are pooled. If the variable customers were worked less
+  than contracted, only worked ÷ contracted of the pool is distributed.
+- General income (no customer) goes to every member by weighted seconds.
+- The surplus pool (month surplus + surplus invoices) goes to the internal
+  members by their final weight.
+- Cents are assigned by the largest remainder; ties go to the lexically
+  smallest member identifier. The parts always add up to the total.
+
+## Member withdrawal
+
+For a natural person (CPF), with the LibreCode policy:
+
+| Value | Rule |
+| --- | --- |
+| FRRA | base / 12 (annual rest fund reserve) |
+| Allowance (auxílio) | base × 20% |
+| Gross | base − allowance − FRRA |
+| Taxable gross | gross + annual FRRA paid in the settlement |
+| INSS, IRPF | official tables (`librecodecoop/impostos`) of the work year, or of the payment year for an annual settlement |
+| Net | gross − liquid discounts − advances − INSS − IRPF + allowance + annual FRRA − capital deduction |
+
+A legal entity (CNPJ) receives the whole base as gross, with no FRRA,
+allowance or withholding. Every value is rounded to cents, ties away from
+zero, before it composes the next one.
+
+## Not covered by the kernel
+
+Eligibility of each receipt (paid status, partial receipts, appropriation
+across competences, "include even if unpaid", "ignore in production"),
+reading LibreFinance data, approvals and publication of payables are separate
+module layers.
