@@ -776,6 +776,255 @@
                     }
                 }
             },
+            "Publication": {
+                "type": "object",
+                "required": [
+                    "id",
+                    "runId",
+                    "competence",
+                    "revision",
+                    "idempotencyKey",
+                    "status",
+                    "createdBy",
+                    "createdAt",
+                    "publishedAt",
+                    "voidedBy",
+                    "voidedAt",
+                    "voidReason",
+                    "bills"
+                ],
+                "properties": {
+                    "id": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "runId": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "competence": {
+                        "type": "string"
+                    },
+                    "revision": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "idempotencyKey": {
+                        "type": "string"
+                    },
+                    "status": {
+                        "type": "string",
+                        "enum": [
+                            "pending",
+                            "published",
+                            "voided"
+                        ]
+                    },
+                    "createdBy": {
+                        "type": "string"
+                    },
+                    "createdAt": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "publishedAt": {
+                        "type": "integer",
+                        "format": "int64",
+                        "nullable": true
+                    },
+                    "voidedBy": {
+                        "type": "string",
+                        "nullable": true
+                    },
+                    "voidedAt": {
+                        "type": "integer",
+                        "format": "int64",
+                        "nullable": true
+                    },
+                    "voidReason": {
+                        "type": "string",
+                        "nullable": true
+                    },
+                    "bills": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/PublicationBill"
+                        }
+                    }
+                }
+            },
+            "PublicationBill": {
+                "type": "object",
+                "required": [
+                    "seq",
+                    "kind",
+                    "memberId",
+                    "number",
+                    "contactId",
+                    "categoryId",
+                    "issueOn",
+                    "dueOn",
+                    "totalCents",
+                    "withheldCents",
+                    "invoiceId",
+                    "obligationId",
+                    "status"
+                ],
+                "properties": {
+                    "seq": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "kind": {
+                        "type": "string"
+                    },
+                    "memberId": {
+                        "type": "integer",
+                        "format": "int64",
+                        "nullable": true
+                    },
+                    "number": {
+                        "type": "string"
+                    },
+                    "contactId": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "categoryId": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "issueOn": {
+                        "type": "string"
+                    },
+                    "dueOn": {
+                        "type": "string"
+                    },
+                    "totalCents": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "withheldCents": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "invoiceId": {
+                        "type": "integer",
+                        "format": "int64",
+                        "nullable": true
+                    },
+                    "obligationId": {
+                        "type": "integer",
+                        "format": "int64",
+                        "nullable": true
+                    },
+                    "status": {
+                        "type": "string",
+                        "nullable": true
+                    }
+                }
+            },
+            "PublicationList": {
+                "type": "object",
+                "required": [
+                    "runId",
+                    "publications"
+                ],
+                "properties": {
+                    "runId": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "publications": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/Publication"
+                        }
+                    }
+                }
+            },
+            "PublicationSettings": {
+                "type": "object",
+                "required": [
+                    "configured",
+                    "inssContactId",
+                    "irpfContactId",
+                    "productionCategoryId",
+                    "frraCategoryId",
+                    "taxCategoryId",
+                    "paymentBusinessDays",
+                    "frraPaymentMonth",
+                    "country",
+                    "productionPrefix",
+                    "frraPrefix",
+                    "inssPrefix",
+                    "irpfPrefix",
+                    "updatedBy",
+                    "updatedAt"
+                ],
+                "properties": {
+                    "configured": {
+                        "type": "boolean"
+                    },
+                    "inssContactId": {
+                        "type": "integer",
+                        "format": "int64",
+                        "nullable": true
+                    },
+                    "irpfContactId": {
+                        "type": "integer",
+                        "format": "int64",
+                        "nullable": true
+                    },
+                    "productionCategoryId": {
+                        "type": "integer",
+                        "format": "int64",
+                        "nullable": true
+                    },
+                    "frraCategoryId": {
+                        "type": "integer",
+                        "format": "int64",
+                        "nullable": true
+                    },
+                    "taxCategoryId": {
+                        "type": "integer",
+                        "format": "int64",
+                        "nullable": true
+                    },
+                    "paymentBusinessDays": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "frraPaymentMonth": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "country": {
+                        "type": "string"
+                    },
+                    "productionPrefix": {
+                        "type": "string"
+                    },
+                    "frraPrefix": {
+                        "type": "string"
+                    },
+                    "inssPrefix": {
+                        "type": "string"
+                    },
+                    "irpfPrefix": {
+                        "type": "string"
+                    },
+                    "updatedBy": {
+                        "type": "string",
+                        "nullable": true
+                    },
+                    "updatedAt": {
+                        "type": "integer",
+                        "format": "int64",
+                        "nullable": true
+                    }
+                }
+            },
             "Run": {
                 "type": "object",
                 "required": [
@@ -1046,6 +1295,7 @@
                     "irpfBaseCents",
                     "irpfCents",
                     "otherDiscountsCents",
+                    "capitalCents",
                     "discountsCents",
                     "netCents",
                     "transferCents",
@@ -1126,6 +1376,10 @@
                         "type": "integer",
                         "format": "int64",
                         "nullable": true
+                    },
+                    "capitalCents": {
+                        "type": "integer",
+                        "format": "int64"
                     },
                     "discountsCents": {
                         "type": "integer",
@@ -1351,7 +1605,7 @@
                                         "type": "array",
                                         "nullable": true,
                                         "default": null,
-                                        "description": "JSON closings: competence, externalKey (default the competence), members (memberId or taxId, hours, shifts, production, discounts, net, transfer, inss, irpf; numbers or strings, never booleans), optional totals and optional appropriations (documentId or eventKey with integer cents already distributed)",
+                                        "description": "JSON closings: competence, externalKey (default the competence), members (memberId or taxId, hours, shifts, production, discounts, net, transfer, inss, irpf, capital (the part of the discounts retained as capital, cota parte); numbers or strings, never booleans), optional totals and optional appropriations (documentId or eventKey with integer cents already distributed)",
                                         "items": {
                                             "type": "object",
                                             "additionalProperties": {
@@ -4013,6 +4267,678 @@
                     },
                     "422": {
                         "description": "The core read API for modules is unavailable (core_read_api_unavailable)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/index.php/apps/librefinance_coop_production/api/spaces/{spaceId}/settings/publication": {
+            "get": {
+                "operationId": "publication-show-settings",
+                "summary": "Get how approved runs are published as LibreFinance bills; defaults when none are stored",
+                "tags": [
+                    "publication"
+                ],
+                "security": [
+                    {
+                        "bearer_auth": []
+                    },
+                    {
+                        "basic_auth": []
+                    }
+                ],
+                "parameters": [
+                    {
+                        "name": "spaceId",
+                        "in": "path",
+                        "description": "Workspace identifier",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    {
+                        "name": "OCS-APIRequest",
+                        "in": "header",
+                        "description": "Required to be true for the API request to pass",
+                        "required": true,
+                        "schema": {
+                            "type": "boolean",
+                            "default": true
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Publication settings, with configured false when the defaults apply",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/PublicationSettings"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Authentication required",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "anyOf": [
+                                        {
+                                            "$ref": "#/components/schemas/Error"
+                                        },
+                                        {
+                                            "type": "object",
+                                            "required": [
+                                                "message"
+                                            ],
+                                            "properties": {
+                                                "message": {
+                                                    "type": "string"
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Manager role required or module disabled",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Workspace or module not found",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "put": {
+                "operationId": "publication-update-settings",
+                "summary": "Replace the publication settings of a workspace; omitted fields take their defaults",
+                "description": "The production settings must be saved first.",
+                "tags": [
+                    "publication"
+                ],
+                "security": [
+                    {
+                        "bearer_auth": []
+                    },
+                    {
+                        "basic_auth": []
+                    }
+                ],
+                "requestBody": {
+                    "required": false,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "inssContactId": {
+                                        "type": "integer",
+                                        "format": "int64",
+                                        "nullable": true,
+                                        "default": null,
+                                        "description": "Active contact (the tax authority) that receives the INSS withheld from members"
+                                    },
+                                    "irpfContactId": {
+                                        "type": "integer",
+                                        "format": "int64",
+                                        "nullable": true,
+                                        "default": null,
+                                        "description": "Active contact (the tax authority) that receives the IRPF withheld from members"
+                                    },
+                                    "productionCategoryId": {
+                                        "type": "integer",
+                                        "format": "int64",
+                                        "nullable": true,
+                                        "default": null,
+                                        "description": "Active leaf expense category of the members' production bills (PDC)"
+                                    },
+                                    "frraCategoryId": {
+                                        "type": "integer",
+                                        "format": "int64",
+                                        "nullable": true,
+                                        "default": null,
+                                        "description": "Active leaf expense category of the FRRA bills"
+                                    },
+                                    "taxCategoryId": {
+                                        "type": "integer",
+                                        "format": "int64",
+                                        "nullable": true,
+                                        "default": null,
+                                        "description": "Active leaf expense category of the INSS and IRPF bills"
+                                    },
+                                    "paymentBusinessDays": {
+                                        "type": "integer",
+                                        "format": "int64",
+                                        "default": 5,
+                                        "description": "Business days (Monday to Friday) after the first day of the payment month on which members are paid when no payment day is set, 0..22 (default 5)"
+                                    },
+                                    "frraPaymentMonth": {
+                                        "type": "integer",
+                                        "format": "int64",
+                                        "default": 12,
+                                        "description": "Month in which the FRRA is paid, 1..12 (default 12)"
+                                    },
+                                    "country": {
+                                        "type": "string",
+                                        "default": "BR",
+                                        "description": "ISO 3166-1 alpha-2 country of the bills (default BR)"
+                                    },
+                                    "productionPrefix": {
+                                        "type": "string",
+                                        "default": "PDC_",
+                                        "description": "Number prefix of the production bills (default PDC_)"
+                                    },
+                                    "frraPrefix": {
+                                        "type": "string",
+                                        "default": "FRRA_",
+                                        "description": "Number prefix of the FRRA bills (default FRRA_)"
+                                    },
+                                    "inssPrefix": {
+                                        "type": "string",
+                                        "default": "INSS_",
+                                        "description": "Number prefix of the INSS bills (default INSS_)"
+                                    },
+                                    "irpfPrefix": {
+                                        "type": "string",
+                                        "default": "IRRF_",
+                                        "description": "Number prefix of the IRPF bills (default IRRF_)"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "spaceId",
+                        "in": "path",
+                        "description": "Workspace identifier",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    {
+                        "name": "OCS-APIRequest",
+                        "in": "header",
+                        "description": "Required to be true for the API request to pass",
+                        "required": true,
+                        "schema": {
+                            "type": "boolean",
+                            "default": true
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Publication settings saved",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/PublicationSettings"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Authentication required",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "anyOf": [
+                                        {
+                                            "$ref": "#/components/schemas/Error"
+                                        },
+                                        {
+                                            "type": "object",
+                                            "required": [
+                                                "message"
+                                            ],
+                                            "properties": {
+                                                "message": {
+                                                    "type": "string"
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Manager role required or module disabled",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Workspace, module, contact or category not found",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Invalid setting, a category that is not an active leaf expense category, or production settings not saved yet (settings_not_configured)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/index.php/apps/librefinance_coop_production/api/spaces/{spaceId}/runs/{runId}/publish": {
+            "post": {
+                "operationId": "publication-publish",
+                "summary": "Publish an approved run as LibreFinance bills",
+                "description": "One production bill per member (gross production with the INSS and IRPF withheld recorded, allowance and discounts; total = net), one FRRA bill per member with a reserve and one bill per withheld tax to its government contact, created all or nothing and idempotently (key lfcp:run:<runId>:r<revision>). A repeated call returns the publication (200); a call after an interrupted one completes it.",
+                "tags": [
+                    "publication"
+                ],
+                "security": [
+                    {
+                        "bearer_auth": []
+                    },
+                    {
+                        "basic_auth": []
+                    }
+                ],
+                "parameters": [
+                    {
+                        "name": "spaceId",
+                        "in": "path",
+                        "description": "Workspace identifier",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    {
+                        "name": "runId",
+                        "in": "path",
+                        "description": "Run identifier",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    {
+                        "name": "OCS-APIRequest",
+                        "in": "header",
+                        "description": "Required to be true for the API request to pass",
+                        "required": true,
+                        "schema": {
+                            "type": "boolean",
+                            "default": true
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Already published; the publication",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Publication"
+                                }
+                            }
+                        }
+                    },
+                    "201": {
+                        "description": "Bills created",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Publication"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Authentication required",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "anyOf": [
+                                        {
+                                            "$ref": "#/components/schemas/Error"
+                                        },
+                                        {
+                                            "type": "object",
+                                            "required": [
+                                                "message"
+                                            ],
+                                            "properties": {
+                                                "message": {
+                                                    "type": "string"
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Manager role required, module or a LibreFinance capability disabled",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Workspace, module, run, contact or category not found",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "Run not approved or imported, competence published by another run, natural persons paid in another tax year (tax_year_boundary), natural persons paid in the annual FRRA settlement month, whose release runs do not compute yet (frra_annual_settlement), bill number already used, fiscal period closed, idempotency conflict or concurrent change",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Publication not configured, a member without a positive net, LibreFinance bill API unavailable (core_bill_api_unavailable) or a bill refused by LibreFinance",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/index.php/apps/librefinance_coop_production/api/spaces/{spaceId}/runs/{runId}/unpublish": {
+            "post": {
+                "operationId": "publication-unpublish",
+                "summary": "Withdraw the publication of a run: cancel its unpaid bills",
+                "description": "Refused by LibreFinance, and nothing changes, while any bill is paid, allocated or settled. The numbers of the cancelled bills stay reserved: a later publication of the competence uses the next revision, whose numbers end in -R<n>.",
+                "tags": [
+                    "publication"
+                ],
+                "security": [
+                    {
+                        "bearer_auth": []
+                    },
+                    {
+                        "basic_auth": []
+                    }
+                ],
+                "requestBody": {
+                    "required": false,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "reason": {
+                                        "type": "string",
+                                        "default": "",
+                                        "description": "Why the bills are cancelled, 1..255 characters"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "spaceId",
+                        "in": "path",
+                        "description": "Workspace identifier",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    {
+                        "name": "runId",
+                        "in": "path",
+                        "description": "Run identifier",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    {
+                        "name": "OCS-APIRequest",
+                        "in": "header",
+                        "description": "Required to be true for the API request to pass",
+                        "required": true,
+                        "schema": {
+                            "type": "boolean",
+                            "default": true
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Publication voided",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Publication"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Authentication required",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "anyOf": [
+                                        {
+                                            "$ref": "#/components/schemas/Error"
+                                        },
+                                        {
+                                            "type": "object",
+                                            "required": [
+                                                "message"
+                                            ],
+                                            "properties": {
+                                                "message": {
+                                                    "type": "string"
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Manager role required or module disabled",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Workspace, module, run or active publication not found",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "A bill is paid, allocated or settled (invoice_not_cancellable, invoice_has_dependents) or concurrent change",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Invalid reason or LibreFinance bill API unavailable",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/index.php/apps/librefinance_coop_production/api/spaces/{spaceId}/runs/{runId}/publication": {
+            "get": {
+                "operationId": "publication-show",
+                "summary": "List the publications of a run, newest first",
+                "tags": [
+                    "publication"
+                ],
+                "security": [
+                    {
+                        "bearer_auth": []
+                    },
+                    {
+                        "basic_auth": []
+                    }
+                ],
+                "parameters": [
+                    {
+                        "name": "spaceId",
+                        "in": "path",
+                        "description": "Workspace identifier",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    {
+                        "name": "runId",
+                        "in": "path",
+                        "description": "Run identifier",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    {
+                        "name": "OCS-APIRequest",
+                        "in": "header",
+                        "description": "Required to be true for the API request to pass",
+                        "required": true,
+                        "schema": {
+                            "type": "boolean",
+                            "default": true
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Publications with their planned and created bills",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/PublicationList"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Authentication required",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "anyOf": [
+                                        {
+                                            "$ref": "#/components/schemas/Error"
+                                        },
+                                        {
+                                            "type": "object",
+                                            "required": [
+                                                "message"
+                                            ],
+                                            "properties": {
+                                                "message": {
+                                                    "type": "string"
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Manager role required or module disabled",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Workspace, module or run not found",
                         "content": {
                             "application/json": {
                                 "schema": {

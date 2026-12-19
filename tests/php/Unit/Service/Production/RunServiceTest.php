@@ -46,6 +46,7 @@ final class RunServiceTest extends DatabaseTestCase {
 	private array $events = [];
 	/** @var list<array<string, mixed>> */
 	private array $documents = [];
+	private int $cashEventCalls = 0;
 	private HoursService $hours;
 	private RunRepository $repository;
 
@@ -105,6 +106,7 @@ final class RunServiceTest extends DatabaseTestCase {
 			return ['categories' => $categories, 'nextAfterId' => null];
 		});
 		$finance->method('cashEvents')->willReturnCallback(fn (int $space, string $module, string $from, string $through): array => [
+			'calls' => ++$this->cashEventCalls,
 			'from' => $from, 'through' => $through, 'currency' => 'BRL', 'currencyPrecision' => 2,
 			'currencyMetadataVersion' => 1, 'skippedForeignCurrency' => 0, 'skippedForeignCurrencyKeys' => [],
 			'nextCursor' => null,
@@ -182,6 +184,11 @@ final class RunServiceTest extends DatabaseTestCase {
 			$cpf['netCents']);
 		self::assertGreaterThan(0, $cpf['inssCents']);
 		self::assertSame(5000, $cpf['otherDiscountsCents']);
+		// The capital deduction of the terms is the capital part of the other discounts.
+		self::assertSame(5000, $cpf['capitalCents']);
+		self::assertSame(0, $members[2]['capitalCents']);
+		self::assertSame('5000', $ind['capital_total']);
+		self::assertSame('sum(members.capital)', array_column($run['indicators'], 'formula', 'key')['capital_total']);
 		self::assertSame($cpf['productionCents'] - $cpf['netCents'], $cpf['discountsCents']);
 		self::assertSame([2026, 3], [$cpf['taxYear'], $cpf['taxMonth']]);
 		$cnpj = $members[2];
@@ -448,8 +455,13 @@ final class RunServiceTest extends DatabaseTestCase {
 		$service->approve(self::SPACE, $run['run']['id'], false, 'synthetic-approver');
 		$this->overrideRow(3, 'event', 'journal:57', ['competence' => '2026-04']);
 		$overrides = $this->overrideService();
-		// A draft is not read: fields that do not move it are fine.
-		self::assertSame('7', $overrides->save(self::SPACE, 'document', '2', null, '7', null, null, 'x')['discountPercent']);
+		// A draft is not read, but its effective (due) month is the approved revenue month: a field that
+		// would make it count there (include_pending, a discount) is refused although its competence stays.
+		$this->expectDomain('competence_closed', fn () => $overrides->save(self::SPACE, 'document', '2', null, null,
+			'include_pending', null, 'x'));
+		$this->expectDomain('competence_closed', fn () => $overrides->save(self::SPACE, 'document', '2', null, '7',
+			null, null, 'x'));
+		self::assertSame([1, 2, 3], array_column($this->tables['lfcp_overrides'], 'id'));
 		// Its natural month is the approved revenue month: no competence may take it out.
 		$this->expectDomain('competence_closed', fn () => $overrides->save(self::SPACE, 'document', '2', '2026-06', null,
 			null, null, 'x'));
@@ -465,6 +477,40 @@ final class RunServiceTest extends DatabaseTestCase {
 		$this->expectDomain('competence_closed', fn () => $overrides->delete(self::SPACE, 3));
 		$this->expectDomain('competence_closed', fn () => $overrides->save(self::SPACE, 'event', 'journal:57', '2026-06',
 			null, null, null, 'x'));
+	}
+
+	public function testDocumentOverridesOfAnOpenMonthStayAllowed(): void {
+		// Document 3 is an unpaid invoice due in June, a month no approved run reads.
+		$this->documents[] = C::document(3, 'invoice', C::SERVICES, '2026-06-20', 10000, 0, 'issued');
+		$service = $this->service();
+		$run = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run'];
+		$service->approve(self::SPACE, $run['run']['id'], false, 'synthetic-approver');
+		$overrides = $this->overrideService();
+		self::assertSame('include_pending', $overrides->save(self::SPACE, 'document', '3', null, null, 'include_pending',
+			null, 'x')['treatment']);
+		// Moving it into the approved revenue month is refused; between open months it is fine.
+		$this->expectDomain('competence_closed', fn () => $overrides->save(self::SPACE, 'document', '3', '2026-04', null,
+			null, null, 'x'));
+		self::assertSame('2026-07', $overrides->save(self::SPACE, 'document', '3', '2026-07', null, null, null, 'x')['competence']);
+	}
+
+	public function testEventMonthScanIsBoundedAndReadsOnce(): void {
+		$service = $this->service();
+		$run = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run'];
+		$service->approve(self::SPACE, $run['run']['id'], false, 'synthetic-approver');
+		// A late entry booked in the approved revenue month April, already moved to May (before this slice's rules).
+		$this->events[] = C::event('journal:60', '2026-04-25', 'in', 10000, null, C::OTHER_INCOME);
+		$this->overrideRow(5, 'event', 'journal:60', ['competence' => '2026-05']);
+		$overrides = $this->overrideService();
+		$this->cashEventCalls = 0;
+		// May -> June scans February..September (only April is approved) in one read and finds its booking month.
+		$this->expectDomain('competence_closed', fn () => $overrides->save(self::SPACE, 'event', 'journal:60', '2026-06',
+			null, null, null, 'x'));
+		self::assertSame(1, $this->cashEventCalls);
+		// An event moved far from any approved month is not read at all.
+		$this->cashEventCalls = 0;
+		self::assertSame('2026-10', $overrides->save(self::SPACE, 'event', 'journal:61', '2026-10', null, null, null, 'x')['competence']);
+		self::assertSame(0, $this->cashEventCalls);
 	}
 
 	public function testOverrideSavedBeforeTheApprovalLockIsInputsChanged(): void {

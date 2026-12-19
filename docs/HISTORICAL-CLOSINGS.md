@@ -43,7 +43,8 @@ Manager role (module gate). Parameters:
   another key or calculated is `409 competence_already_approved`.
 - **Consistency**: `production − discounts = net` for each member (when
   `discounts` is omitted it is derived); optional `totals` must equal the
-  sums of the members.
+  sums of the members; `capital`, when given, is ≥ 0 and at most the
+  member's discounts (`negative_capital`, `capital_above_discounts`).
 - Earlier unapproved calculated runs of the competence become superseded.
 - **Appropriations** (JSON only, optional): the receipts the closing
   already distributed, `appropriations: [{"documentId": 41, "cents":
@@ -82,8 +83,9 @@ Manager role (module gate). Parameters:
 | `transfer` | `Repasse` / `transfer` | no | money: what was actually transferred |
 | `inss` | `INSS` | no | money |
 | `irpf` | `IRPF` | no | money |
+| `capital` | `Cota parte` / `Capital` | no | money, ≥ 0 and ≤ `discounts`: the part of the discounts retained as capital (cota parte) integralization. It does not change production, discounts or net; stored as the member statement's `capitalCents` (calculated runs: the capital deduction of the member terms), summed in the memory indicator `capital_total`. Absent = 0 |
 | `externalKey` | (parameter) | no | 1–64 of `A-Z a-z 0-9 . _ : / -`, default the competence |
-| `totals` | — | no | object with any of `production`, `discounts`, `net`, `transfer`, `inss`, `irpf` |
+| `totals` | — | no | object with any of `production`, `discounts`, `net`, `transfer`, `inss`, `irpf`, `capital` |
 | `appropriations` | — | no | list of `{documentId, cents}` or `{eventKey, cents}` (see Rules) |
 
 Money is in reais (BRL), never floats internally (JSON values may be
@@ -109,14 +111,15 @@ these columns, which map one to one:
 | Descontos | `discounts` |
 | Líquido | `net` |
 | Repasse | `transfer` |
+| Cota parte | `capital` (optional: the part of Descontos retained as cota parte) |
 
 Add a `Competência` column, or send one file per competence with the
 `competence` parameter. Example (synthetic):
 
 ```csv
-Competência;Cooperado;Plantões;Horas;Produção;Descontos;Líquido;Repasse
-2025-03;123.456.789-09;4;48;1.200,00;200,00;1.000,00;950,00
-2025-03;11.222.333/0001-81;;12;300,00;0,00;300,00;300,00
+Competência;Cooperado;Plantões;Horas;Produção;Descontos;Líquido;Repasse;Cota parte
+2025-03;123.456.789-09;4;48;1.200,00;200,00;1.000,00;950,00;50,00
+2025-03;11.222.333/0001-81;;12;300,00;0,00;300,00;300,00;
 ```
 
 ## JSON example (synthetic)
@@ -131,7 +134,7 @@ Competência;Cooperado;Plantões;Horas;Produção;Descontos;Líquido;Repasse
       "totals": {"production": "1500.00", "net": "1300.00"},
       "members": [
         {"taxId": "123.456.789-09", "hours": "48", "shifts": 4, "production": "1200.00",
-          "discounts": "200.00", "net": "1000.00", "transfer": "950.00"},
+          "discounts": "200.00", "net": "1000.00", "transfer": "950.00", "capital": "50.00"},
         {"memberId": 2, "hours": "12", "production": "300.00", "net": "300.00"}
       ]
     }
@@ -143,6 +146,8 @@ Response: `{source, closings: [{competence, externalKey, runId, replayed,
 status, memberCount}]}`; `status` is the run's current status (a replay of
 a closing later replaced by a calculated run approved with `supersede`
 reports `superseded`). The run memory has the indicators
-`imported_production`, `imported_discounts`, `imported_net`,
+`imported_production`, `imported_discounts`, `capital_total`, `imported_net`,
 `imported_transfer`, `imported_shifts`, `member_count`, `worked_seconds`
-and `imported_appropriated`.
+and `imported_appropriated`. Imported runs are never published as bills;
+the capital part is recorded only (posting the integralization to the
+member's equity is a follow-up, see docs/PUBLICATION.md).

@@ -58,11 +58,44 @@ final class HistoricalClosingParserTest extends TestCase {
 		self::assertSame(['2025-02', '2025-03'], array_column($closings, 'competence'));
 		self::assertSame(['2025-02', '2025-03'], array_column($closings, 'externalKey'));
 		self::assertSame(['row' => 2, 'memberId' => null, 'taxId' => self::CPF, 'seconds' => 48 * 3600, 'shifts' => 4,
-			'production' => 120000, 'discounts' => 20000, 'net' => 100000, 'transfer' => 95000, 'inss' => null, 'irpf' => null],
-			$closings[1]['members'][0]);
+			'production' => 120000, 'discounts' => 20000, 'net' => 100000, 'transfer' => 95000, 'inss' => null, 'irpf' => null,
+			'capital' => null], $closings[1]['members'][0]);
 		self::assertSame(7, $closings[1]['members'][1]['memberId']);
 		self::assertNull($closings[1]['members'][1]['shifts']);
 		self::assertNull($closings[0]['members'][0]['transfer']);
+	}
+
+	public function testCapitalIsThePartOfTheDiscountsRetainedAsCotaParte(): void {
+		foreach (['Cota parte', 'COTA-PARTE', 'Capital', ' capital '] as $header) {
+			$closings = HistoricalClosingParser::fromCsv("Cooperado;Horas;Produção;Descontos;Líquido;$header\n"
+				. "7;10;1.200,00;200,00;1.000,00;50,00\n7;10;300;0;300;\n", '2025-03', null);
+			self::assertSame([5000, null], array_column($closings[0]['members'], 'capital'), $header);
+			// Production, discounts and net are unchanged.
+			self::assertSame([120000, 20000, 100000], [$closings[0]['members'][0]['production'],
+				$closings[0]['members'][0]['discounts'], $closings[0]['members'][0]['net']]);
+		}
+		$json = HistoricalClosingParser::fromJson([['competence' => '2025-03', 'totals' => ['capital' => '50'],
+			'members' => [['memberId' => 7, 'hours' => '1', 'production' => '1200', 'net' => '1000', 'capital' => '50.00'],
+				['memberId' => 8, 'hours' => '1', 'production' => '10', 'net' => '10', 'capital' => 0]]]]);
+		self::assertSame([5000, 0], array_column($json[0]['members'], 'capital'));
+		// Equal to the discounts is accepted; above them or negative is refused.
+		self::assertSame(20000, HistoricalClosingParser::fromJson([['competence' => '2025-03', 'members' => [
+			['memberId' => 7, 'hours' => '1', 'production' => '1200', 'net' => '1000', 'capital' => '200']]]])[0]['members'][0]['capital']);
+		try {
+			HistoricalClosingParser::fromCsv("Cooperado;Horas;Produção;Descontos;Líquido;Cota parte\n"
+				. "7;1;100;10;90;10,01\n8;1;100;10;90;-1\n9;1;100;;100;1\n10;1;100;10;90;x\n", '2025-03', null);
+			self::fail('expected errors');
+		} catch (ImportErrors $e) {
+			self::assertSame(['2:capital:capital_above_discounts', '3:capital:negative_capital',
+				'4:capital:capital_above_discounts', '5:capital:invalid_amount'],
+				array_map(static fn (array $x): string => $x['row'] . ':' . $x['column'] . ':' . $x['code'], $e->errors));
+		}
+		try {
+			HistoricalClosingParser::fromCsv("Cooperado;Horas;Produção;Líquido;Capital;Cota parte\n", '2025-03', null);
+			self::fail('expected duplicate_column');
+		} catch (ImportErrors $e) {
+			self::assertSame('duplicate_column', $e->errors[0]['code']);
+		}
 	}
 
 	public function testCsvWithoutCompetenceColumnUsesTheParameter(): void {

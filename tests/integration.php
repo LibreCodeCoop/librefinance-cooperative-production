@@ -413,6 +413,8 @@ $first = $t->checkModule('calculate June from July money', $a, $app, 'POST', $ca
 			&& $members[$memberId]['netCents'] === $members[$memberId]['grossCents'] - $members[$memberId]['inssCents']
 				- $members[$memberId]['irpfCents'] + $members[$memberId]['allowanceCents']
 			&& $members[$memberId]['taxYear'] === 2026 && $members[$memberId]['taxMonth'] === 6
+			&& $members[$memberId]['capitalCents'] === 0 && $members[$cnpjMemberId]['capitalCents'] === 5000
+			&& $members[$cnpjMemberId]['otherDiscountsCents'] === 5000 && ($ind['capital_total'] ?? null) === '5000'
 			&& ($blockedCost['run']['id'] ?? 0) < ($v['run']['id'] ?? 0);
 	});
 $firstId = (int)($first['run']['id'] ?? 0);
@@ -473,8 +475,8 @@ $distinct = $t->checkModule('distinct is allowed on an entry the approved run re
 $t->checkModule('a distinct override can be removed', $a, $app, 'DELETE', $base . '/overrides/' . (int)($distinct['id'] ?? 0), null, 200);
 
 $formatted = substr($cpf, 0, 3) . '.' . substr($cpf, 3, 3) . '.' . substr($cpf, 6, 3) . '-' . substr($cpf, 9);
-$closingCsv = "Competência;Cooperado;Plantões;Horas;Produção;Descontos;Líquido;Repasse\n"
-	. "2026-01;$formatted;4;48;1.200,00;200,00;1.000,00;950,00\n2026-01;$cnpjMemberId;;12,5;300,00;0,00;300,00;300,00\n";
+$closingCsv = "Competência;Cooperado;Plantões;Horas;Produção;Descontos;Líquido;Repasse;Cota parte\n"
+	. "2026-01;$formatted;4;48;1.200,00;200,00;1.000,00;950,00;50,00\n2026-01;$cnpjMemberId;;12,5;300,00;0,00;300,00;300,00;\n";
 $imported = $t->checkModule('import a historical closing', $a, $app, 'POST', $base . '/closings/import',
 	['source' => 'coop-na-mao', 'csv' => $closingCsv], 201,
 	static fn (array $v): bool => ($v['closings'][0]['competence'] ?? null) === '2026-01'
@@ -496,11 +498,23 @@ $t->checkModule('closing with inconsistent net refused', $a, $app, 'POST', $base
 	['source' => 'coop-na-mao', 'closings' => [['competence' => '2026-02', 'members' => [
 		['memberId' => $memberId, 'hours' => '1', 'production' => '10', 'discounts' => '1', 'net' => '10']]]]], 422,
 	static fn (array $v): bool => $hasError($v, 1, 'inconsistent_net'));
+$t->checkModule('closing with capital above the discounts refused', $a, $app, 'POST', $base . '/closings/import',
+	['source' => 'coop-na-mao', 'closings' => [['competence' => '2026-02', 'members' => [
+		['memberId' => $memberId, 'hours' => '1', 'production' => '10', 'discounts' => '1', 'net' => '9',
+			'capital' => '1.01']]]]], 422,
+	static fn (array $v): bool => $hasError($v, 1, 'capital_above_discounts'));
 $t->checkModule('imported closing is an approved run', $a, $app, 'GET', $runs . '/' . (int)($imported['closings'][0]['runId'] ?? 0), null, 200,
 	static fn (array $v): bool => ($v['run']['source'] ?? null) === 'imported' && ($v['run']['status'] ?? null) === 'approved'
 		&& ($v['run']['importSource'] ?? null) === 'coop-na-mao'
 		&& (array_column($v['indicators'] ?? [], 'value', 'key')['imported_transfer'] ?? null) === '125000'
-		&& array_column($v['members'] ?? [], 'transferCents', 'memberId') === [$memberId => 95000, $cnpjMemberId => 30000]);
+		&& array_column($v['members'] ?? [], 'transferCents', 'memberId') === [$memberId => 95000, $cnpjMemberId => 30000]
+		&& array_column($v['members'] ?? [], 'capitalCents', 'memberId') === [$memberId => 5000, $cnpjMemberId => 0]
+		&& array_column($v['members'] ?? [], 'netCents', 'memberId') === [$memberId => 100000, $cnpjMemberId => 30000]
+		&& (array_column($v['indicators'] ?? [], 'value', 'key')['capital_total'] ?? null) === '5000');
+$t->checkModule('imported member statement carries the capital', $a, $app, 'GET',
+	$runs . '/' . (int)($imported['closings'][0]['runId'] ?? 0) . '/members/' . $memberId, null, 200,
+	static fn (array $v): bool => ($v['member']['capitalCents'] ?? null) === 5000 && ($v['member']['discountsCents'] ?? null) === 20000
+		&& isset($v['formulas']['capital']));
 $t->checkModule('imported competence refuses hours imports', $a, $app, 'POST', $hours . '/2026-01/csv',
 	['csv' => "member_id,customer_contact_id,competence,seconds\n$memberId,$cA,2026-01,60\n"], 409,
 	static fn (array $v): bool => ($v['error'] ?? null) === 'competence_closed');
@@ -510,4 +524,128 @@ $t->checkModule('viewer cannot calculate', $b, $app, 'POST', $calc, [], 403);
 $t->checkModule('viewer cannot import closings', $b, $app, 'POST', $base . '/closings/import',
 	['source' => 'coop-na-mao', 'csv' => $closingCsv], 403);
 $t->checkModule('runs of an unknown workspace', $a, $app, 'GET', '/spaces/99999999/runs', null, 404);
+
+// Slice 6: publication of an approved run as LibreFinance bills (synthetic contacts, categories and money).
+$pubSettings = $base . '/settings/publication';
+$t->checkModule('publication settings default to the legacy numbering', $a, $app, 'GET', $pubSettings, null, 200,
+	static fn (array $v): bool => ($v['configured'] ?? null) === false && ($v['productionPrefix'] ?? null) === 'PDC_'
+		&& ($v['frraPrefix'] ?? null) === 'FRRA_' && ($v['country'] ?? null) === 'BR'
+		&& ($v['paymentBusinessDays'] ?? null) === 5 && ($v['frraPaymentMonth'] ?? null) === 12);
+$billRoot = $t->check('create synthetic bill parent category', $a, 'POST', $base . '/categories',
+	['code' => 'LFCPB' . strtoupper($tag), 'name' => 'Synthetic production payables ' . $tag, 'kind' => 'expense',
+		'accountId' => $chart['5000']], 201);
+$leaf = static fn (string $code, string $name): int => (int)($t->check('create synthetic ' . $name . ' bill category', $a,
+	'POST', $base . '/categories', ['code' => $code . strtoupper($tag), 'name' => 'Synthetic ' . $name . ' ' . $tag,
+		'kind' => 'expense', 'parentId' => (int)$billRoot['id']], 201)['id'] ?? 0);
+$pdcCat = $leaf('LFCPP', 'member production');
+$frraCat = $leaf('LFCPF', 'reserve');
+$taxCat = $leaf('LFCPT', 'withheld tax');
+$inssGov = (int)($t->check('create synthetic INSS authority', $a, 'POST', $base . '/contacts',
+	['name' => 'Synthetic INSS authority ' . $tag, 'kind' => 'vendor'], 201)['id'] ?? 0);
+$irpfGov = (int)($t->check('create synthetic IRPF authority', $a, 'POST', $base . '/contacts',
+	['name' => 'Synthetic IRPF authority ' . $tag, 'kind' => 'vendor'], 201)['id'] ?? 0);
+$runPath = $runs . '/' . $secondId;
+$t->checkModule('publishing before the publication settings is refused', $a, $app, 'POST', $runPath . '/publish', [], 422,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'publication_not_configured');
+$pub = ['inssContactId' => $inssGov, 'irpfContactId' => $irpfGov, 'productionCategoryId' => $pdcCat,
+	'frraCategoryId' => $frraCat, 'taxCategoryId' => $taxCat];
+$t->checkModule('a parent category cannot classify bills', $a, $app, 'PUT', $pubSettings,
+	array_replace($pub, ['productionCategoryId' => (int)$billRoot['id']]), 422,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'category_not_leaf');
+$t->checkModule('an income category cannot classify bills', $a, $app, 'PUT', $pubSettings,
+	array_replace($pub, ['taxCategoryId' => (int)$income['id']]), 422,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'category_kind_mismatch');
+$t->checkModule('an unknown government contact is refused', $a, $app, 'PUT', $pubSettings,
+	array_replace($pub, ['inssContactId' => 99999999]), 404);
+$t->checkModule('equal number prefixes are refused', $a, $app, 'PUT', $pubSettings,
+	$pub + ['frraPrefix' => 'PDC_'], 422, static fn (array $v): bool => ($v['error'] ?? null) === 'invalid_bill_prefix');
+$t->checkModule('save the publication settings', $a, $app, 'PUT', $pubSettings, $pub, 200,
+	static fn (array $v): bool => ($v['configured'] ?? null) === true && ($v['taxCategoryId'] ?? null) === $taxCat
+		&& ($v['inssContactId'] ?? null) === $inssGov && ($v['productionPrefix'] ?? null) === 'PDC_');
+$t->checkModule('production settings saves keep the publication settings', $a, $app, 'PUT', $base . '/settings',
+	$settings + $roles, 200);
+$t->checkModule('publication settings persisted', $a, $app, 'GET', $pubSettings, null, 200,
+	static fn (array $v): bool => ($v['frraCategoryId'] ?? null) === $frraCat && ($v['irpfContactId'] ?? null) === $irpfGov);
+$t->checkModule('a superseded run is not published', $a, $app, 'POST', $runs . '/' . $firstId . '/publish', [], 409,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'run_not_approved');
+$t->checkModule('an imported closing is not published', $a, $app, 'POST',
+	$runs . '/' . (int)($imported['closings'][0]['runId'] ?? 0) . '/publish', [], 409,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'run_imported');
+$runMembers = $t->checkModule('read the approved run to publish', $a, $app, 'GET', $runPath, null, 200)['members'] ?? [];
+$expected = static function (int $revision) use ($runMembers): array {
+	$suffix = $revision > 1 ? '-R' . $revision : '';
+	$out = ['numbers' => [], 'totals' => []];
+	$inss = $irpf = 0;
+	foreach ($runMembers as $m) {
+		$out['numbers'][] = 'PDC_' . $m['taxId'] . '-2026-07' . $suffix;
+		$out['totals'][] = $m['netCents'];
+		$inss += $m['inssCents'] ?? 0;
+		$irpf += $m['irpfCents'] ?? 0;
+	}
+	foreach ($runMembers as $m) {
+		if (($m['frraCents'] ?? 0) > 0) {
+			$out['numbers'][] = 'FRRA_' . $m['taxId'] . '-2026-07-M' . $suffix;
+			$out['totals'][] = $m['frraCents'];
+		}
+	}
+	foreach (['INSS_' => $inss, 'IRRF_' => $irpf] as $prefix => $cents) {
+		if ($cents > 0) {
+			$out['numbers'][] = $prefix . '2026-07' . $suffix;
+			$out['totals'][] = $cents;
+		}
+	}
+	return $out;
+};
+$first6 = $expected(1);
+$published = $t->checkModule('publish the approved June run', $a, $app, 'POST', $runPath . '/publish', [], 201,
+	static fn (array $v): bool => ($v['status'] ?? null) === 'published' && ($v['revision'] ?? null) === 1
+		&& ($v['idempotencyKey'] ?? null) === 'lfcp:run:' . $secondId . ':r1'
+		&& array_column($v['bills'] ?? [], 'number') === $first6['numbers']
+		&& array_column($v['bills'] ?? [], 'totalCents') === $first6['totals']
+		&& count(array_filter(array_column($v['bills'] ?? [], 'invoiceId'))) === count($first6['numbers'])
+		&& array_unique(array_column($v['bills'] ?? [], 'status')) === ['issued']
+		&& in_array('inss', array_column($v['bills'] ?? [], 'kind'), true));
+$pdc = $published['bills'][0] ?? [];
+$t->checkModule('publishing again returns the same bills', $a, $app, 'POST', $runPath . '/publish', [], 200,
+	static fn (array $v): bool => array_column($v['bills'] ?? [], 'invoiceId') === array_column($published['bills'] ?? [], 'invoiceId'));
+$t->checkModule('the publication is listed with the run', $a, $app, 'GET', $runPath . '/publication', null, 200,
+	static fn (array $v): bool => ($v['runId'] ?? null) === $secondId && count($v['publications'] ?? []) === 1
+		&& ($v['publications'][0]['status'] ?? null) === 'published');
+$inv = 'librefinance_invoicing';
+$t->checkModule('a published member bill is a native open bill', $a, $inv, 'GET', $base . '/invoices/' . (int)($pdc['invoiceId'] ?? 0),
+	null, 200, static fn (array $r): bool => ($r['invoice']['status'] ?? null) === 'issued'
+		&& (int)($r['invoice']['category_id'] ?? 0) === $pdcCat && (int)($r['invoice']['total_minor'] ?? 0) === ($pdc['totalCents'] ?? -1)
+		&& (int)($r['invoice']['withheld_minor'] ?? -1) === ($pdc['withheldCents'] ?? -2)
+		&& ($r['obligationId'] ?? null) === ($pdc['obligationId'] ?? -1));
+$t->checkModule('unpublish needs a reason', $a, $app, 'POST', $runPath . '/unpublish', ['reason' => ' '], 422,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'invalid_reason');
+$t->checkModule('unpublish voids every bill', $a, $app, 'POST', $runPath . '/unpublish', ['reason' => 'Synthetic recalculation'], 200,
+	static fn (array $v): bool => ($v['status'] ?? null) === 'voided' && ($v['voidReason'] ?? null) === 'Synthetic recalculation'
+		&& array_unique(array_column($v['bills'] ?? [], 'status')) === ['cancelled']);
+$t->checkModule('the voided member bill is cancelled in LibreFinance', $a, $inv, 'GET',
+	$base . '/invoices/' . (int)($pdc['invoiceId'] ?? 0), null, 200,
+	static fn (array $r): bool => ($r['invoice']['status'] ?? null) === 'cancelled');
+$t->checkModule('nothing left to unpublish', $a, $app, 'POST', $runPath . '/unpublish', ['reason' => 'again'], 404,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'publication_not_found');
+$second6 = $expected(2);
+$republished = $t->checkModule('republishing uses the next revision and new numbers', $a, $app, 'POST', $runPath . '/publish', [], 201,
+	static fn (array $v): bool => ($v['revision'] ?? null) === 2 && ($v['idempotencyKey'] ?? null) === 'lfcp:run:' . $secondId . ':r2'
+		&& array_column($v['bills'] ?? [], 'number') === $second6['numbers']
+		&& array_unique(array_column($v['bills'] ?? [], 'status')) === ['issued']);
+$paidBill = (int)($republished['bills'][0]['invoiceId'] ?? 0);
+$payment = (int)($t->check('post a synthetic partial payment', $a, 'POST', $base . '/journals', ['debitId' => $chart['5000'],
+	'creditId' => $chart['1000'], 'amountMinor' => 100, 'date' => date('Y-m-d'), 'memo' => 'Synthetic partial payment',
+	'externalKey' => 'lfcp:pay:' . $tag], 201)['id'] ?? 0);
+$t->checkModule('allocate the partial payment to the member bill', $a, $inv, 'POST', $base . '/invoices/' . $paidBill . '/allocations',
+	['journalId' => $payment, 'bankAccountId' => $chart['1000'], 'amountMinor' => 100], 201);
+$t->checkModule('a paid bill blocks the unpublish', $a, $app, 'POST', $runPath . '/unpublish', ['reason' => 'Synthetic'], 409,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'invoice_not_cancellable');
+$t->checkModule('the refused unpublish changed nothing', $a, $app, 'GET', $runPath . '/publication', null, 200,
+	static fn (array $v): bool => array_column($v['publications'] ?? [], 'status') === ['published', 'voided']
+		&& array_column($v['publications'] ?? [], 'revision') === [2, 1]);
+$t->checkModule('viewer cannot publish', $b, $app, 'POST', $runPath . '/publish', [], 403);
+$t->checkModule('viewer cannot read publications', $b, $app, 'GET', $runPath . '/publication', null, 403);
+$t->checkModule('viewer cannot change publication settings', $b, $app, 'PUT', $pubSettings, $pub, 403);
+$t->checkModule('publication of an unknown run', $a, $app, 'GET', $runs . '/99999999/publication', null, 404,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'run_not_found');
 $t->finish();

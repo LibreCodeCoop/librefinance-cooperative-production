@@ -43,7 +43,7 @@ final class ClosingController extends ModuleApiController {
 	 *
 	 * @param int $spaceId Workspace identifier
 	 * @param string $source Identifier of the other system, 1-32 of a-z 0-9 . _ - (e.g. coop-na-mao)
-	 * @param ?list<array<string, mixed>> $closings JSON closings: competence, externalKey (default the competence), members (memberId or taxId, hours, shifts, production, discounts, net, transfer, inss, irpf; numbers or strings, never booleans), optional totals and optional appropriations (documentId or eventKey with integer cents already distributed)
+	 * @param ?list<array<string, mixed>> $closings JSON closings: competence, externalKey (default the competence), members (memberId or taxId, hours, shifts, production, discounts, net, transfer, inss, irpf, capital (the part of the discounts retained as capital, cota parte); numbers or strings, never booleans), optional totals and optional appropriations (documentId or eventKey with integer cents already distributed)
 	 * @param ?string $csv CSV text instead of closings; omit both to send a multipart file
 	 * @param ?string $competence Competence YYYY-MM of every CSV row when the CSV has no competence column
 	 * @param ?string $externalKey External key of every CSV competence (default the competence)

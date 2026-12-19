@@ -11,11 +11,12 @@ use DomainException;
 use OCA\LibreFinance\PublicAPI\FinanceApi;
 use OCA\LibreFinanceCooperativeProduction\Domain\Configuration\CategoryRoles;
 use OCA\LibreFinanceCooperativeProduction\Domain\Configuration\ModuleSettings;
+use OCA\LibreFinanceCooperativeProduction\Domain\Publication\PublicationSettings;
 use OCA\LibreFinanceCooperativeProduction\Service\SettingsService;
 use OCA\LibreFinanceCooperativeProduction\Tests\Unit\Domain\Production\InputClassifierTest as C;
 use OCP\AppFramework\Utility\ITimeFactory;
 
-/** Category roles never overlap (synthetic category tree). */
+/** Category roles never overlap; publication settings (synthetic category tree and contacts). */
 final class SettingsServiceTest extends DatabaseTestCase {
 	private const SPACE = 7;
 	/** Income category under the production root. */
@@ -55,5 +56,49 @@ final class SettingsServiceTest extends DatabaseTestCase {
 			new CategoryRoles([C::COSTS], [C::INTERNAL], [C::SURPLUS], [C::CAPITAL]));
 		self::assertSame([C::INCOME_ROOT, C::SERVICES], $saved['productionCategoryIds']);
 		self::assertSame([C::CAPITAL], $saved['capitalCategoryIds']);
+	}
+
+	public function testPublicationSettingsAreStoredWithTheProductionSettings(): void {
+		$finance = $this->createMock(FinanceApi::class);
+		$checked = [];
+		$finance->method('requireActiveContact')->willReturnCallback(static function (int $space, string $module, int $id,
+			?string $kind) use (&$checked): void {
+			$checked[] = ['contact', $id, $kind];
+		});
+		$finance->method('requireDocumentCategory')->willReturnCallback(static function (int $space, string $module, int $id,
+			string $kind, bool $historical = false) use (&$checked): void {
+			if ($id === 99) {
+				throw new DomainException('category_not_leaf');
+			}
+			$checked[] = ['category', $id, $kind, $historical];
+		});
+		$time = $this->createStub(ITimeFactory::class);
+		$time->method('getTime')->willReturn(1775000000);
+		$service = new SettingsService($this->db(), $finance, $time);
+		$publication = new PublicationSettings(900, 901, 11, 33, 38, 4, 11, 'br', 'pdc_', 'frra_', 'inss_', 'irrf_');
+		self::assertFalse($service->getPublication(self::SPACE)['configured']);
+		try {
+			$service->savePublication(self::SPACE, $publication, 'synthetic-manager');
+			self::fail('expected settings_not_configured');
+		} catch (DomainException $e) {
+			self::assertSame('settings_not_configured', $e->getMessage());
+		}
+		$service->save(self::SPACE, new ModuleSettings(), 'synthetic-manager');
+		$saved = $service->savePublication(self::SPACE, $publication, 'synthetic-manager');
+		self::assertSame(['configured' => true] + $publication->toArray() + ['updatedBy' => 'synthetic-manager',
+			'updatedAt' => 1775000000], $saved);
+		self::assertSame([['contact', 900, 'bill'], ['contact', 901, 'bill'], ['category', 11, 'bill', false],
+			['category', 33, 'bill', false], ['category', 38, 'bill', false]], array_slice($checked, -5));
+		self::assertEquals($publication, $service->publication(self::SPACE));
+		// Saving the production settings again keeps the publication settings.
+		$service->save(self::SPACE, new ModuleSettings(hoursPerDay: 6), 'synthetic-manager');
+		self::assertSame('PDC_', $service->getPublication(self::SPACE)['productionPrefix']);
+		try {
+			$service->savePublication(self::SPACE, new PublicationSettings(taxCategoryId: 99), 'x');
+			self::fail('expected category_not_leaf');
+		} catch (DomainException $e) {
+			self::assertSame('category_not_leaf', $e->getMessage());
+		}
+		self::assertSame(11, $service->publication(self::SPACE)->frraPaymentMonth);
 	}
 }

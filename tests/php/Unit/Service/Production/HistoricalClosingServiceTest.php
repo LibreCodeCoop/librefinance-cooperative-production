@@ -93,6 +93,39 @@ final class HistoricalClosingServiceTest extends DatabaseTestCase {
 		self::assertCount(2, $this->tables['lfcp_runs']);
 	}
 
+	public function testCapitalIsStoredAndExposedWithoutChangingTheAmounts(): void {
+		$service = $this->service();
+		$closing = static fn (array $capital): array => [['competence' => '2025-05', 'externalKey' => 'cnm-2025-05',
+			'members' => [['memberId' => 1, 'hours' => '10', 'production' => '1200', 'net' => '1000'] + $capital,
+				['memberId' => 2, 'hours' => '1', 'production' => '300', 'net' => '300']]]];
+		$first = $service->import(self::SPACE, 'coop-na-mao', $closing(['capital' => '50,00']), null, null, null, 'x');
+		$runId = $first['result']['closings'][0]['runId'];
+		self::assertSame([[1, 5000, 20000, 100000], [2, 0, 0, 30000]], array_map(static fn (array $m): array => [
+			$m['member_id'], $m['capital_cents'], $m['discounts_cents'], $m['net_cents']], $this->tables['lfcp_run_members']));
+		$memory = array_column($this->tables['lfcp_run_memory'], 'value', 'indicator');
+		self::assertSame(['5000', '20000', '130000'], [$memory['capital_total'], $memory['imported_discounts'],
+			$memory['imported_net']]);
+		self::assertSame($runId, $service->import(self::SPACE, 'coop-na-mao', $closing(['capital' => '50']), null, null, null,
+			'x')['result']['closings'][0]['runId']);
+		// Another capital is another content under the same key.
+		try {
+			$service->import(self::SPACE, 'coop-na-mao', $closing(['capital' => '60']), null, null, null, 'x');
+			self::fail('expected import_conflict');
+		} catch (DomainException $e) {
+			self::assertSame('import_conflict', $e->getMessage());
+		}
+	}
+
+	public function testNoCapitalAndZeroCapitalAreTheSameContent(): void {
+		$service = $this->service();
+		$closing = static fn (array $capital): array => [['competence' => '2025-05',
+			'members' => [['memberId' => 1, 'hours' => '10', 'production' => '1200', 'net' => '1000'] + $capital]]];
+		$service->import(self::SPACE, 'coop-na-mao', $closing([]), null, null, null, 'x');
+		self::assertSame(0, $this->tables['lfcp_run_members'][0]['capital_cents']);
+		self::assertSame([true], array_column($service->import(self::SPACE, 'coop-na-mao', $closing(['capital' => 0]), null,
+			null, null, 'x')['result']['closings'], 'replayed'));
+	}
+
 	public function testConcurrentImportOfTheSameKeyIsAReplayAfterTheLock(): void {
 		$service = $this->service();
 		$closing = [['competence' => '2025-05', 'members' => [['memberId' => 1, 'hours' => '1', 'production' => '10',

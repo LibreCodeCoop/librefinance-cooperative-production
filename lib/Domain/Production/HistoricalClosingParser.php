@@ -23,7 +23,7 @@ final class HistoricalClosingParser {
 	public const MAX_BYTES = 5 * 1024 * 1024;
 	public const MAX_CLOSINGS = 120;
 	public const MAX_MEMBERS = 2000;
-	private const MONEY = ['production', 'discounts', 'net', 'transfer', 'inss', 'irpf'];
+	private const MONEY = ['production', 'discounts', 'net', 'transfer', 'inss', 'irpf', 'capital'];
 
 	/** Normalized CSV header (lowercase, no accents, no spaces) → field. */
 	private const COLUMNS = [
@@ -37,6 +37,7 @@ final class HistoricalClosingParser {
 		'liquido' => 'net', 'net' => 'net',
 		'repasse' => 'transfer', 'transfer' => 'transfer',
 		'inss' => 'inss', 'irpf' => 'irpf',
+		'cotaparte' => 'capital', 'cota_parte' => 'capital', 'capital' => 'capital',
 	];
 
 	/**
@@ -366,6 +367,12 @@ final class HistoricalClosingParser {
 			} elseif ($money['production'] - $money['discounts'] !== $money['net']) {
 				$error('net', 'inconsistent_net');
 			}
+		}
+		// The part of the discounts retained as capital (cota parte) integralization.
+		if ($money['capital'] !== null && $money['capital'] < 0) {
+			$error('capital', 'negative_capital');
+		} elseif ($money['capital'] !== null && $money['discounts'] !== null && $money['capital'] > $money['discounts']) {
+			$error('capital', 'capital_above_discounts');
 		}
 		return ['row' => $row, 'memberId' => $memberId, 'taxId' => $taxId, 'seconds' => $seconds ?? 0,
 			'shifts' => $shifts] + array_map(static fn (?int $v): ?int => $v, $money);

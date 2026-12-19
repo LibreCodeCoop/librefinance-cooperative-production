@@ -12,6 +12,7 @@ use OCA\LibreFinance\PublicAPI\FinanceApi;
 use OCA\LibreFinanceCooperativeProduction\AppInfo\Application;
 use OCA\LibreFinanceCooperativeProduction\Domain\Configuration\CategoryRoles;
 use OCA\LibreFinanceCooperativeProduction\Domain\Configuration\ModuleSettings;
+use OCA\LibreFinanceCooperativeProduction\Domain\Publication\PublicationSettings;
 use OCA\LibreFinanceCooperativeProduction\ResponseDefinitions;
 use OCP\AppFramework\Utility\ITimeFactory;
 use OCP\DB\Exception as DbException;
@@ -23,6 +24,7 @@ use OCP\IDBConnection;
  * module gate first; this service only validates and stores.
  *
  * @psalm-import-type LibreFinanceCooperativeProductionSettings from ResponseDefinitions
+ * @psalm-import-type LibreFinanceCooperativeProductionPublicationSettings from ResponseDefinitions
  */
 final class SettingsService {
 	private const TABLE = 'lfcp_settings';
@@ -170,6 +172,87 @@ final class SettingsService {
 				}
 			}
 		}
+	}
+
+	/** The publication settings of the workspace, the defaults when none are stored. */
+	public function publication(int $spaceId): PublicationSettings {
+		$row = $this->row($spaceId);
+		return $row === null || ($row['pub_updated_at'] ?? null) === null ? new PublicationSettings() : self::publicationFromRow($row);
+	}
+
+	/** @return LibreFinanceCooperativeProductionPublicationSettings */
+	public function getPublication(int $spaceId): array {
+		$row = $this->row($spaceId);
+		$configured = $row !== null && ($row['pub_updated_at'] ?? null) !== null;
+		return array_merge(['configured' => $configured],
+			($configured ? self::publicationFromRow($row) : new PublicationSettings())->toArray(),
+			['updatedBy' => $configured ? (string)$row['pub_updated_by'] : null,
+				'updatedAt' => $configured ? (int)$row['pub_updated_at'] : null]);
+	}
+
+	/**
+	 * Replace the publication settings of the workspace (stored with its
+	 * production settings, which must be saved first: settings_not_configured).
+	 * Government contacts must be active contacts that may receive a bill and
+	 * categories active leaf expense categories (checked through FinanceApi).
+	 *
+	 * @return LibreFinanceCooperativeProductionPublicationSettings
+	 */
+	public function savePublication(int $spaceId, PublicationSettings $settings, string $uid): array {
+		foreach ([$settings->inssContactId, $settings->irpfContactId] as $contactId) {
+			if ($contactId !== null) {
+				$this->finance->requireActiveContact($spaceId, Application::APP_ID, $contactId, 'bill');
+			}
+		}
+		foreach ([$settings->productionCategoryId, $settings->frraCategoryId, $settings->taxCategoryId] as $categoryId) {
+			if ($categoryId !== null) {
+				// Bills are classified by an active leaf expense category (category_kind_mismatch,
+				// category_not_leaf, category_not_found otherwise).
+				$this->finance->requireDocumentCategory($spaceId, Application::APP_ID, $categoryId, 'bill');
+			}
+		}
+		$int = static fn (?int $v): array => [$v, $v === null ? IQueryBuilder::PARAM_NULL : IQueryBuilder::PARAM_INT];
+		$values = [
+			'pub_inss_contact_id' => $int($settings->inssContactId),
+			'pub_irpf_contact_id' => $int($settings->irpfContactId),
+			'pub_production_category_id' => $int($settings->productionCategoryId),
+			'pub_frra_category_id' => $int($settings->frraCategoryId),
+			'pub_tax_category_id' => $int($settings->taxCategoryId),
+			'pub_payment_business_days' => [$settings->paymentBusinessDays, IQueryBuilder::PARAM_INT],
+			'pub_frra_payment_month' => [$settings->frraPaymentMonth, IQueryBuilder::PARAM_INT],
+			'pub_country' => [$settings->country, IQueryBuilder::PARAM_STR],
+			'pub_prefixes' => [json_encode([$settings->productionPrefix, $settings->frraPrefix, $settings->inssPrefix,
+				$settings->irpfPrefix], JSON_THROW_ON_ERROR), IQueryBuilder::PARAM_STR],
+			'pub_updated_by' => [$uid, IQueryBuilder::PARAM_STR],
+			'pub_updated_at' => [$this->time->getTime(), IQueryBuilder::PARAM_INT],
+		];
+		$update = $this->db->getQueryBuilder();
+		$update->update(self::TABLE);
+		foreach ($values as $column => [$value, $type]) {
+			$update->set($column, $update->createNamedParameter($value, $type));
+		}
+		$update->where($update->expr()->eq('space_id', $update->createNamedParameter($spaceId, IQueryBuilder::PARAM_INT)));
+		if ($update->executeStatement() === 0) {
+			throw new DomainException('settings_not_configured');
+		}
+		return $this->getPublication($spaceId);
+	}
+
+	/** @param array<string, mixed> $row */
+	private static function publicationFromRow(array $row): PublicationSettings {
+		$int = static fn (mixed $v): ?int => $v === null ? null : (int)$v;
+		$prefixes = json_decode((string)$row['pub_prefixes'], true, 4, JSON_THROW_ON_ERROR);
+		return new PublicationSettings(
+			$int($row['pub_inss_contact_id']),
+			$int($row['pub_irpf_contact_id']),
+			$int($row['pub_production_category_id']),
+			$int($row['pub_frra_category_id']),
+			$int($row['pub_tax_category_id']),
+			(int)$row['pub_payment_business_days'],
+			(int)$row['pub_frra_payment_month'],
+			(string)$row['pub_country'],
+			...array_map('strval', $prefixes),
+		);
 	}
 
 	/** @return array<string, mixed>|null */

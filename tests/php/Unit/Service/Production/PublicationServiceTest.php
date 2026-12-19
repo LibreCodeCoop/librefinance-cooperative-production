@@ -1,0 +1,321 @@
+<?php
+/**
+ * SPDX-FileCopyrightText: 2026 LibreCode Coop and contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+declare(strict_types=1);
+
+namespace OCA\LibreFinanceCooperativeProduction\Tests\Unit\Service\Production;
+
+use DateTime;
+use DomainException;
+use OCA\LibreFinance\PublicAPI\FinanceApi;
+use OCA\LibreFinanceCooperativeProduction\Service\Production\PublicationService;
+use OCA\LibreFinanceCooperativeProduction\Service\Production\RunRepository;
+use OCA\LibreFinanceCooperativeProduction\Service\SettingsService;
+use OCA\LibreFinanceCooperativeProduction\Tests\Unit\Domain\Publication\BillPlannerTest;
+use OCA\LibreFinanceCooperativeProduction\Tests\Unit\Service\DatabaseTestCase;
+use OCP\AppFramework\Utility\ITimeFactory;
+
+/**
+ * Publication against an in-memory database and a fake LibreFinance bill
+ * API that behaves like the core: all or nothing, an exact retry of a key
+ * replays, another payload conflicts, voiding refuses paid bills. Synthetic
+ * workspace, members and money only.
+ */
+final class PublicationServiceTest extends DatabaseTestCase {
+	private const SPACE = 7;
+	private const RUN = 10;
+
+	/** @var array<string, array{hash: string, bills: list<array<string, mixed>>}> core state by key */
+	private array $core = [];
+	/** @var list<array{0: string, 1: string}> calls (method, key) */
+	private array $calls = [];
+	private ?string $refuse = null;
+	private bool $paid = false;
+	private int $nextInvoice = 1000;
+	/** @var (callable(): void)|null runs inside createModuleBills, before the core commits the bills */
+	private $duringCreate = null;
+	/** @var (callable(): void)|null runs inside voidModuleBills, after it read the key */
+	private $duringVoid = null;
+
+	protected function setUp(): void {
+		$this->tables = [
+			'lfcp_settings' => [['space_id' => self::SPACE, 'reference_percent' => '25', 'cap_multiplier' => '2',
+				'hours_per_day' => 8, 'frra_divisor' => 12, 'allowance_percent' => '20', 'internal_contact_ids' => '[]',
+				'production_category_ids' => '[]', 'payment_day' => null, 'updated_by' => 'synthetic-manager',
+				'updated_at' => 1767225600, 'pub_inss_contact_id' => 900, 'pub_irpf_contact_id' => 901,
+				'pub_production_category_id' => 11, 'pub_frra_category_id' => 33, 'pub_tax_category_id' => 38,
+				'pub_payment_business_days' => 5, 'pub_frra_payment_month' => 12, 'pub_country' => 'BR',
+				'pub_prefixes' => '["PDC_","FRRA_","INSS_","IRRF_"]', 'pub_updated_by' => 'synthetic-manager',
+				'pub_updated_at' => 1767225600]],
+			'lfcp_members' => [
+				['id' => 1, 'space_id' => self::SPACE, 'contact_id' => 500, 'tax_id' => '12345678909'],
+				['id' => 2, 'space_id' => self::SPACE, 'contact_id' => 501, 'tax_id' => '11222333000181'],
+			],
+			'lfcp_runs' => [self::runRow(self::RUN, 'approved'), self::runRow(11, 'calculated'),
+				self::runRow(12, 'approved', ['source' => 'imported', 'competence' => '2026-01'])],
+			'lfcp_run_members' => array_map(static fn (array $m): array => $m + ['run_id' => self::RUN, 'space_id' => self::SPACE],
+				BillPlannerTest::members()),
+		];
+	}
+
+	/** @param array<string, mixed> $values */
+	private static function runRow(int $id, string $status, array $values = []): array {
+		return $values + ['id' => $id, 'space_id' => self::SPACE, 'competence' => '2026-06', 'revenue_competence' => '2026-07',
+			'source' => 'calculated', 'status' => $status, 'input_hash' => str_repeat('0', 64)];
+	}
+
+	private function finance(): FinanceApi {
+		$finance = $this->createStub(FinanceApi::class);
+		$finance->method('createModuleBills')->willReturnCallback(function (int $space, string $module, string $key,
+			array $bills): array {
+			$this->calls[] = ['create', $key];
+			$hash = hash('sha256', json_encode($bills, JSON_THROW_ON_ERROR));
+			if (isset($this->core[$key])) {
+				if ($this->core[$key]['hash'] !== $hash) {
+					throw new DomainException('idempotency_conflict');
+				}
+				return ['replayed' => true, 'currency' => 'BRL', 'bills' => $this->core[$key]['bills']];
+			}
+			if ($this->refuse !== null) {
+				throw new DomainException($this->refuse);
+			}
+			if ($this->duringCreate !== null) {
+				$during = $this->duringCreate;
+				$this->duringCreate = null;
+				$during();
+			}
+			$out = [];
+			foreach ($bills as $bill) {
+				$total = 0;
+				$withheld = 0;
+				foreach ($bill['lines'] as $line) {
+					$w = array_sum(array_column($line['withholdings'] ?? [], 'amountMinor'));
+					$withheld += $w;
+					$total += $line['amountMinor'] - $w;
+				}
+				$out[] = ['id' => ++$this->nextInvoice, 'number' => strtoupper($bill['number']), 'status' => 'issued',
+					'contactId' => $bill['contactId'], 'categoryId' => $bill['categoryId'], 'subtotalMinor' => $total + $withheld,
+					'withheldMinor' => $withheld, 'totalMinor' => $total, 'paidMinor' => 0,
+					'obligationId' => $this->nextInvoice + 5000, 'reference' => $bill['reference']];
+			}
+			$this->core[$key] = ['hash' => $hash, 'bills' => $out];
+			return ['replayed' => false, 'currency' => 'BRL', 'bills' => $out];
+		});
+		$finance->method('voidModuleBills')->willReturnCallback(function (int $space, string $module, string $key): array {
+			$this->calls[] = ['void', $key];
+			$missing = !isset($this->core[$key]);
+			if ($this->duringVoid !== null) {
+				$during = $this->duringVoid;
+				$this->duringVoid = null;
+				$during();
+			}
+			if ($missing) {
+				throw new DomainException('module_bills_not_found');
+			}
+			if ($this->paid) {
+				throw new DomainException('invoice_not_cancellable');
+			}
+			foreach ($this->core[$key]['bills'] as &$bill) {
+				$bill['status'] = 'cancelled';
+			}
+			unset($bill);
+			return ['bills' => $this->core[$key]['bills']];
+		});
+		return $finance;
+	}
+
+	private function service(?bool $billApi = null): PublicationService {
+		$db = $this->db();
+		$finance = $this->finance();
+		$time = $this->createStub(ITimeFactory::class);
+		$time->method('getTime')->willReturn(1775000000);
+		$time->method('getDateTime')->willReturn(new DateTime('2026-07-20'));
+		return new PublicationService($db, $finance, $time, new RunRepository($db), new SettingsService($db, $finance, $time),
+			billApi: $billApi);
+	}
+
+	public function testPublishesOnceAndReplaysWithoutCallingTheCore(): void {
+		$service = $this->service();
+		$first = $service->publish(self::SPACE, self::RUN, 'synthetic-manager');
+		self::assertTrue($first['created']);
+		$p = $first['publication'];
+		self::assertSame(['published', 1, 'lfcp:run:10:r1'], [$p['status'], $p['revision'], $p['idempotencyKey']]);
+		self::assertSame(['production', 'production', 'frra', 'inss', 'irpf'], array_column($p['bills'], 'kind'));
+		self::assertSame([1001, 1002, 1003, 1004, 1005], array_column($p['bills'], 'invoiceId'));
+		self::assertSame([77784, 50000, 8333, 7883, 1000], array_column($p['bills'], 'totalCents'));
+		self::assertSame(['issued'], array_values(array_unique(array_column($p['bills'], 'status'))));
+		self::assertCount(5, $this->tables['lfcp_publication_bills']);
+		// The core is called after the planning transaction committed, never inside one.
+		self::assertSame($this->transactions['begin'], $this->transactions['commit']);
+
+		$again = $service->publish(self::SPACE, self::RUN, 'synthetic-manager');
+		self::assertFalse($again['created']);
+		self::assertSame($p, $again['publication']);
+		self::assertSame([['create', 'lfcp:run:10:r1']], $this->calls);
+		self::assertSame([$p], $service->list(self::SPACE, self::RUN)['publications']);
+	}
+
+	public function testALostRecordingIsCompletedByTheCoreReplay(): void {
+		$service = $this->service();
+		$fail = true;
+		$this->onWrite = static function (array $write) use (&$fail): ?int {
+			if ($fail && $write['op'] === 'insert' && $write['table'] === 'lfcp_publication_bills') {
+				$fail = false;
+				throw new \RuntimeException('synthetic lost connection');
+			}
+			return null;
+		};
+		try {
+			$service->publish(self::SPACE, self::RUN, 'synthetic-manager');
+			self::fail('expected the recording to fail');
+		} catch (\RuntimeException $e) {
+			self::assertSame('synthetic lost connection', $e->getMessage());
+		}
+		self::assertSame('pending', $service->list(self::SPACE, self::RUN)['publications'][0]['status']);
+		self::assertSame([], $this->tables['lfcp_publication_bills'] ?? []);
+		$retry = $service->publish(self::SPACE, self::RUN, 'synthetic-manager');
+		// The core replayed the key: nothing was created by this call (200).
+		self::assertFalse($retry['created']);
+		self::assertSame('published', $retry['publication']['status']);
+		self::assertSame([1001, 1002, 1003, 1004, 1005], array_column($retry['publication']['bills'], 'invoiceId'));
+		// Same key, same request: the second call was the core's replay.
+		self::assertSame([['create', 'lfcp:run:10:r1'], ['create', 'lfcp:run:10:r1']], $this->calls);
+		self::assertCount(1, $this->tables['lfcp_publications']);
+	}
+
+	public function testACoreRefusalDropsThePlanButAGateErrorKeepsIt(): void {
+		$service = $this->service();
+		$this->refuse = 'module_disabled';
+		$this->expectDomain('module_disabled', fn () => $service->publish(self::SPACE, self::RUN, 'x'));
+		self::assertSame('pending', $this->tables['lfcp_publications'][0]['status']);
+		$this->refuse = 'category_not_leaf';
+		$this->expectDomain('category_not_leaf', fn () => $service->publish(self::SPACE, self::RUN, 'x'));
+		self::assertSame([], $this->tables['lfcp_publications']);
+		// After the fix the next attempt plans again under the same revision.
+		$this->refuse = null;
+		self::assertSame(1, $service->publish(self::SPACE, self::RUN, 'x')['publication']['revision']);
+	}
+
+	public function testATransientErrorKeepsThePlan(): void {
+		$service = $this->service();
+		$this->refuse = 'concurrent_change';
+		$this->expectDomain('concurrent_change', fn () => $service->publish(self::SPACE, self::RUN, 'x'));
+		self::assertSame('pending', $this->tables['lfcp_publications'][0]['status']);
+		$this->refuse = null;
+		$p = $service->publish(self::SPACE, self::RUN, 'x')['publication'];
+		self::assertSame(['published', 1], [$p['status'], $p['revision']]);
+		self::assertCount(1, $this->tables['lfcp_publications']);
+	}
+
+	public function testAnUnpublishDuringTheCoreCallVoidsTheBillsThePublishGets(): void {
+		$service = $this->service();
+		$voidedDuring = null;
+		// The core is still creating the bills: the unpublish finds none under the key.
+		$this->duringCreate = function () use ($service, &$voidedDuring): void {
+			$voidedDuring = $service->unpublish(self::SPACE, self::RUN, 'Wrong month', 'synthetic-manager');
+		};
+		$result = $service->publish(self::SPACE, self::RUN, 'synthetic-manager');
+		self::assertSame('voided', $voidedDuring['status']);
+		$p = $result['publication'];
+		self::assertSame(['voided', 'synthetic-manager', 'Wrong month'], [$p['status'], $p['voidedBy'], $p['voidReason']]);
+		self::assertSame([1001, 1002, 1003, 1004, 1005], array_column($p['bills'], 'invoiceId'));
+		self::assertSame(['cancelled'], array_values(array_unique(array_column($p['bills'], 'status'))));
+		self::assertSame(['cancelled'], array_values(array_unique(array_column($this->core['lfcp:run:10:r1']['bills'], 'status'))));
+		self::assertSame(['cancelled'], array_values(array_unique(array_column($this->tables['lfcp_publication_bills'], 'status'))));
+		self::assertSame([['create', 'lfcp:run:10:r1'], ['void', 'lfcp:run:10:r1'], ['void', 'lfcp:run:10:r1']], $this->calls);
+
+		// A republish takes the next revision: the payables are not doubled.
+		$second = $service->publish(self::SPACE, self::RUN, 'synthetic-manager')['publication'];
+		self::assertSame([2, 'published'], [$second['revision'], $second['status']]);
+		$open = 0;
+		foreach ($this->core as $state) {
+			$open += count(array_filter($state['bills'], static fn (array $b): bool => $b['status'] !== 'cancelled'));
+		}
+		self::assertSame(5, $open);
+	}
+
+	public function testAnUnpublishThatMissedTheBillsOfAFinishedPublishIsRetried(): void {
+		$service = $this->service();
+		$this->refuse = 'module_disabled';
+		$this->expectDomain('module_disabled', fn () => $service->publish(self::SPACE, self::RUN, 'x'));
+		$this->refuse = null;
+		// The unpublish asked the core before the retried publish created and recorded the bills.
+		$this->duringVoid = function () use ($service): void {
+			self::assertSame('published', $service->publish(self::SPACE, self::RUN, 'x')['publication']['status']);
+		};
+		$this->expectDomain('concurrent_change', fn () => $service->unpublish(self::SPACE, self::RUN, 'Wrong month', 'x'));
+		self::assertSame('published', $service->list(self::SPACE, self::RUN)['publications'][0]['status']);
+		$voided = $service->unpublish(self::SPACE, self::RUN, 'Wrong month', 'x');
+		self::assertSame('voided', $voided['status']);
+		self::assertSame(['cancelled'], array_values(array_unique(array_column($voided['bills'], 'status'))));
+	}
+
+	public function testOnlyApprovedCalculatedRunsArePublished(): void {
+		$service = $this->service();
+		$this->expectDomain('run_not_approved', fn () => $service->publish(self::SPACE, 11, 'x'));
+		$this->expectDomain('run_imported', fn () => $service->publish(self::SPACE, 12, 'x'));
+		$this->expectDomain('run_not_found', fn () => $service->publish(self::SPACE, 99, 'x'));
+		$this->expectDomain('core_bill_api_unavailable', fn () => $this->service(false)->publish(self::SPACE, self::RUN, 'x'));
+		$this->expectDomain('core_bill_api_unavailable', fn () => $this->service(false)->unpublish(self::SPACE, self::RUN, 'r', 'x'));
+		$this->tables['lfcp_settings'][0]['pub_updated_at'] = null;
+		$this->expectDomain('publication_not_configured', fn () => $service->publish(self::SPACE, self::RUN, 'x'));
+		self::assertSame([], $this->calls);
+		self::assertSame([], $this->tables['lfcp_publications'] ?? []);
+	}
+
+	public function testUnpublishThenRepublishUnderTheNextRevision(): void {
+		$service = $this->service();
+		$service->publish(self::SPACE, self::RUN, 'synthetic-manager');
+		$this->paid = true;
+		$this->expectDomain('invoice_not_cancellable', fn () => $service->unpublish(self::SPACE, self::RUN, 'Superseded', 'x'));
+		self::assertSame('published', $service->list(self::SPACE, self::RUN)['publications'][0]['status']);
+		$this->paid = false;
+		$this->expectDomain('invalid_reason', fn () => $service->unpublish(self::SPACE, self::RUN, ' ', 'x'));
+		$voided = $service->unpublish(self::SPACE, self::RUN, 'Superseded run', 'synthetic-manager');
+		self::assertSame(['voided', 'synthetic-manager', 'Superseded run'], [$voided['status'], $voided['voidedBy'],
+			$voided['voidReason']]);
+		self::assertSame(['cancelled'], array_values(array_unique(array_column($voided['bills'], 'status'))));
+		$this->expectDomain('publication_not_found', fn () => $service->unpublish(self::SPACE, self::RUN, 'again', 'x'));
+
+		$second = $service->publish(self::SPACE, self::RUN, 'synthetic-manager');
+		self::assertTrue($second['created']);
+		self::assertSame([2, 'lfcp:run:10:r2'], [$second['publication']['revision'], $second['publication']['idempotencyKey']]);
+		self::assertSame(['PDC_12345678909-2026-07-R2', 'PDC_11222333000181-2026-07-R2', 'FRRA_12345678909-2026-07-M-R2',
+			'INSS_2026-07-R2', 'IRRF_2026-07-R2'], array_column($second['publication']['bills'], 'number'));
+		self::assertSame(['published', 'voided'], array_column($service->list(self::SPACE, self::RUN)['publications'], 'status'));
+	}
+
+	public function testACompetenceHasOneActivePublication(): void {
+		$service = $this->service();
+		$service->publish(self::SPACE, self::RUN, 'x');
+		// A superseding run approved later must wait for the first publication to be withdrawn.
+		$this->tables['lfcp_runs'][0]['status'] = 'superseded';
+		$this->tables['lfcp_runs'][1]['status'] = 'approved';
+		$this->tables['lfcp_run_members'] = array_merge($this->tables['lfcp_run_members'], array_map(
+			static fn (array $m): array => $m + ['run_id' => 11, 'space_id' => self::SPACE], BillPlannerTest::members()));
+		$this->expectDomain('competence_already_published', fn () => $service->publish(self::SPACE, 11, 'x'));
+		$service->unpublish(self::SPACE, self::RUN, 'Superseded by run 11', 'x');
+		$next = $service->publish(self::SPACE, 11, 'x')['publication'];
+		self::assertSame([11, 2, 'lfcp:run:11:r2'], [$next['runId'], $next['revision'], $next['idempotencyKey']]);
+	}
+
+	public function testUnpublishOfAPlanTheCoreNeverAcceptedVoidsIt(): void {
+		$service = $this->service();
+		$this->refuse = 'permission_denied';
+		$this->expectDomain('permission_denied', fn () => $service->publish(self::SPACE, self::RUN, 'x'));
+		$voided = $service->unpublish(self::SPACE, self::RUN, 'Not needed', 'x');
+		self::assertSame('voided', $voided['status']);
+		self::assertNull($voided['bills'][0]['invoiceId']);
+	}
+
+	private function expectDomain(string $code, callable $call): void {
+		try {
+			$call();
+			self::fail('expected ' . $code);
+		} catch (DomainException $e) {
+			self::assertSame($code, $e->getMessage());
+		}
+	}
+}

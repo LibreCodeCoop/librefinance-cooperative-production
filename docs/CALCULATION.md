@@ -176,7 +176,7 @@ Deviations (intended):
 
 | Rule | Legacy | Here |
 | --- | --- | --- |
-| Appropriation ledger | separate table with reserved/confirmed states written by the publication | the lines of approved runs are the ledger (`lfcp_run_lines.identity`); publication (slice 6) does not exist yet |
+| Appropriation ledger | separate table with reserved/confirmed states written by the publication | the lines of approved runs are the ledger (`lfcp_run_lines.identity`); the publication ([PUBLICATION.md](PUBLICATION.md)) writes bills only, never the ledger |
 | Inflow on an income category that is an outflow (refund) | added to income (`getEntradas` filters by category type only) | excluded with reason `income_outflow`/`refund` |
 | Inflow on an expense category | added to the expenses | subtracted from the expenses (refund) |
 | Include pending remainder | total − the receipts of the same month only (`'invoice_forecast'`, `Movimentacao.php:235`, receipts subquery `WHERE t.transaction_of_month = :ano_mes` `:260-269`), so payments of earlier months are counted again | total − every native allocation − imported payments (`paidMinor` + `historicalPaymentsMinor`), whichever month they count in |
@@ -270,11 +270,18 @@ result comes back through `Decimal::cents` (exact shortest float decimal,
 rounded half away from zero), the only float boundary
 (`ImpostosPayrollTaxes`). When natural persons are paid in another year
 (payment = worked month + 2), the run carries the warning
-`tax_year_boundary` (legacy `docs/tax-period-boundary.md` blocks the
-publication in that case; publication is slice 6).
+`tax_year_boundary`; as in the legacy (`docs/tax-period-boundary.md`), the
+publication refuses such a run (`tax_year_boundary`, see
+[PUBLICATION.md](PUBLICATION.md#bills)).
 
-`discounts` = production − net, `transfer` = net. Not yet in runs (open for
-the publication slice): liquid discounts and advances
+`discounts` = production − net, `transfer` = net. `capital` (`capitalCents`)
+is the part of `other_discounts` retained as capital (cota parte): the
+capital deduction of the terms; imported runs carry the imported
+`capital` (see [HISTORICAL-CLOSINGS.md](HISTORICAL-CLOSINGS.md#fields)).
+The memory indicator `capital_total` sums it. It changes no other amount.
+Not yet in runs (open; the
+publication publishes what the runs hold, see
+[PUBLICATION.md](PUBLICATION.md#deviations-from-the-legacy)): liquid discounts and advances
 (`atualizaDescontosLiquido`/`atualizaAdiantamentos`,
 `ProducaoCooperativista.php:513-543`) and the annual FRRA payment
 (`applyAnnualFrra`), which the legacy reads from Akaunting documents.
@@ -282,5 +289,5 @@ the publication slice): liquid discounts and advances
 ## Not covered by the kernel
 
 Eligibility of each receipt, reading LibreFinance data and approvals are the
-run layer above (`lib/Service/Production`); publication of payables is a
-later slice.
+run layer above (`lib/Service/Production`); publication of payables is
+described in [PUBLICATION.md](PUBLICATION.md).
