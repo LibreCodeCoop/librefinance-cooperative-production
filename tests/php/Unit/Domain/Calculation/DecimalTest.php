@@ -57,4 +57,16 @@ final class DecimalTest extends TestCase {
 		self::assertSame('0', Decimal::of(-0.0));
 		self::assertSame('12', Decimal::of(12.0));
 	}
+
+	public function testFloatConversionIgnoresTheNumericLocale(): void {
+		$previous = setlocale(LC_NUMERIC, '0');
+		if (setlocale(LC_NUMERIC, 'pt_BR.UTF-8', 'pt_BR.utf8', 'de_DE.UTF-8', 'de_DE.utf8') === false) {
+			self::markTestSkipped('No comma-decimal locale installed.');
+		}
+		try {
+			self::assertSame('8856.55', Decimal::of(8856.55));
+		} finally {
+			setlocale(LC_NUMERIC, $previous);
+		}
+	}
 }

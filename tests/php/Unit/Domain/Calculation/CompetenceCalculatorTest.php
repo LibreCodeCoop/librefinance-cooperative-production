@@ -154,6 +154,30 @@ final class CompetenceCalculatorTest extends TestCase {
 		self::assertSame(1001, $result->indicators['month_surplus']);
 	}
 
+	public function testPoolTiesStayExactWhenRowBasesDoNotTerminate(): void {
+		// A=600 D=500: factor 1/6. Variable pool 300.03/6 = 50.005 -> 50.01,
+		// although each row (16.668333..., 33.336666...) does not terminate.
+		$result = (new CompetenceCalculator())->calculate(self::input([
+			'receipts' => [
+				['key' => 'a', 'customer' => 'c1', 'amount' => '100.01'],
+				['key' => 'b', 'customer' => 'c2', 'amount' => '200.02'],
+				['key' => 'g', 'general' => true, 'amount' => '299.97'],
+			],
+			'customerCosts' => [],
+			'internalExpenses' => '500.00',
+			'work' => [
+				['customer' => 'c1', 'member' => 'm1', 'seconds' => 3600, 'weight' => 1, 'contractedSeconds' => 3600],
+				['customer' => 'c2', 'member' => 'm1', 'seconds' => 3600, 'weight' => 1, 'contractedSeconds' => 3600],
+			],
+			'internalMembers' => [],
+		]));
+
+		self::assertSame(50000, $result->indicators['administrative_fee']);
+		self::assertSame(10000, $result->indicators['production_base']);
+		// 50.005 -> 5001 and general 299.97/6 = 49.995 -> 5000
+		self::assertSame(['m1' => 10001], $result->plan->amountsCents);
+	}
+
 	public function testFloatInputsDoNotLeakBinaryNoise(): void {
 		// Legacy rows arrive as floats; 21986.5 x 25% = 5496.625 must round to 5496.63.
 		$result = (new CompetenceCalculator())->calculate(self::input([

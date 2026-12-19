@@ -32,8 +32,17 @@ final class DistributionPlanner {
 	/**
 	 * @param iterable<array{customer?: mixed, base?: mixed, fixedDiscount?: mixed, general?: mixed}> $incomes
 	 * @param list<array{customer?: mixed, member?: mixed, seconds?: mixed, weight?: mixed, contractedSeconds?: mixed}> $work
+	 * @param array{0: string, 1: string}|null $variableScale optional exact ratio
+	 *        [numerator, denominator] applied once to the summed variable and general
+	 *        pools; their rows then carry net values instead of truncated bases
 	 */
-	public function plan(iterable $incomes, array $work): DistributionPlan {
+	public function plan(iterable $incomes, array $work, ?array $variableScale = null): DistributionPlan {
+		if ($variableScale !== null && (!WeightedAllocator::isDecimal($variableScale[0] ?? null)
+			|| !WeightedAllocator::isDecimal($variableScale[1] ?? null)
+			|| Decimal::isNegative(Decimal::of($variableScale[0]))
+			|| !Decimal::isPositive(Decimal::of($variableScale[1])))) {
+			throw new DomainException('Fator de base variável inválido.');
+		}
 		$fixedCustomers = [];
 		$variableCustomers = [];
 		$fixed = [];
@@ -87,6 +96,13 @@ final class DistributionPlanner {
 			}
 		}
 
+		if ($variableScale !== null) {
+			[$numerator, $denominator] = [Decimal::of($variableScale[0]), Decimal::of($variableScale[1])];
+			$variableNet = $variableAmount;
+			$variableAmount = Decimal::div(Decimal::mul($variableNet, $numerator), $denominator);
+			$generalAmount = Decimal::div(Decimal::mul($generalAmount, $numerator), $denominator);
+		}
+
 		$amounts = [];
 		foreach ($fixed as $row) {
 			$context = sprintf('Cliente %s (desconto fixo)', $row['customer']);
@@ -101,7 +117,12 @@ final class DistributionPlanner {
 		$workedSeconds = Decimal::add(...array_values($worked));
 		$toDistribute = $variableAmount;
 		if (Decimal::isPositive($contractedSeconds) && Decimal::cmp($workedSeconds, $contractedSeconds) < 0) {
-			$toDistribute = Decimal::div(Decimal::mul($variableAmount, $workedSeconds), $contractedSeconds);
+			$toDistribute = $variableScale === null
+				? Decimal::div(Decimal::mul($variableAmount, $workedSeconds), $contractedSeconds)
+				: Decimal::div(
+					Decimal::mul(Decimal::mul($variableNet, $numerator), $workedSeconds),
+					Decimal::mul($denominator, $contractedSeconds),
+				);
 		}
 		foreach ($this->allocator->allocate($toDistribute, $variableWeights, 'Produção cooperativista') as $member => $cents) {
 			$amounts[$member] = ($amounts[$member] ?? 0) + $cents;

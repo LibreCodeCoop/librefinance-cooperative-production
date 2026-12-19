@@ -43,9 +43,9 @@ final class Decimal {
 		if (!is_finite($value)) {
 			throw new InvalidArgumentException('Valor monetário não finito.');
 		}
-		$text = sprintf('%.17G', $value);
+		$text = sprintf('%.17H', $value);
 		for ($precision = 1; $precision <= 17; $precision++) {
-			$candidate = sprintf('%.' . $precision . 'G', $value);
+			$candidate = sprintf('%.' . $precision . 'H', $value);
 			if ((float)$candidate === $value) {
 				$text = $candidate;
 				break;
@@ -53,7 +53,7 @@ final class Decimal {
 		}
 		if (stripos($text, 'E') !== false) {
 			[$mantissa, $exponent] = explode('E', strtoupper($text));
-			$text = bcmul($mantissa, bcpow('10', $exponent, 40), 40);
+			$text = bcmul($mantissa, bcpow('10', $exponent, 400), 400);
 		}
 		if (str_contains($text, '.')) {
 			$text = rtrim(rtrim($text, '0'), '.');

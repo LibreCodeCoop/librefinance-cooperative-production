@@ -166,6 +166,7 @@ final class CompetenceCalculator {
 				'discountPercent' => $percent,
 				'base' => $base,
 				'baseCents' => Decimal::cents($base),
+				'net' => $net,
 			];
 		}
 		$baseTotal = Decimal::add(
@@ -175,14 +176,20 @@ final class CompetenceCalculator {
 				: Decimal::div(Decimal::mul($variableNetTotal, $variableFactor[0]), $variableFactor[1]),
 		);
 
+		// Variable and general rows go to the planner as nets, and the planner
+		// applies (A - fee) / A once per pool, so pool totals stay exact.
 		$plan = $this->planner->plan(
-			array_map(static fn (array $row): array => [
-				'customer' => $row['customer'],
-				'base' => Decimal::isNegative($row['base']) ? '0' : $row['base'],
-				'fixedDiscount' => $row['fixed'],
-				'general' => $row['general'],
-			], $bases),
+			array_map(static function (array $row) use ($variableFactor): array {
+				$value = $row['fixed'] || $variableFactor === null ? $row['base'] : $row['net'];
+				return [
+					'customer' => $row['customer'],
+					'base' => Decimal::isNegative($value) ? '0' : $value,
+					'fixedDiscount' => $row['fixed'],
+					'general' => $row['general'],
+				];
+			}, $bases),
 			$input->work,
+			$variableFactor,
 		);
 
 		$reserve = Decimal::sub(Decimal::fromCents($fee['rateCents']), Decimal::fromCents($fee['minimumCents']));
