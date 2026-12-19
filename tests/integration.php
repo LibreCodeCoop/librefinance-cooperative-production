@@ -729,4 +729,73 @@ $t->checkModule('the calculated run retains its own competence', $a, $app, 'POST
 		&& array_unique(array_column($v['entries'] ?? [], 'date')) === ['2026-06-30']);
 $t->checkModule('a superseded run cannot retain capital', $a, $app, 'POST', $runs . '/' . $firstId . '/capital-retention', [], 409,
 	static fn (array $v): bool => ($v['error'] ?? null) === 'run_not_approved');
+// 0.6.1: a workspace that only imports historical closings (no production settings) configures the
+// retention accounts, replaces an imported closing without retention, and cannot replace it once retained.
+$space2 = $t->check('create synthetic closings-only workspace', $a, 'POST', '/spaces',
+	['name' => 'Synthetic historical closings ' . $tag, 'kind' => 'organization', 'currency' => 'BRL'], 201);
+$base2 = '/spaces/' . (int)($space2['id'] ?? 0);
+$runs2 = $base2 . '/runs';
+$t->checkModule('the closings-only workspace has no production settings', $a, $app, 'GET', $base2 . '/settings', null, 200,
+	static fn (array $v): bool => ($v['configured'] ?? null) === false);
+$account2 = static fn (string $code, string $name, string $class): int => (int)($t->check('create synthetic account ' . $code
+	. ' in the closings-only workspace', $a, 'POST', $base2 . '/accounts', ['code' => $code . substr($tag, 0, 4),
+		'name' => $name . ' ' . $tag, 'class' => $class, 'isBank' => false], 201)['id'] ?? 0);
+$debit2 = $account2('2820', 'Synthetic imported payroll to regularise', 'liability');
+$credit2 = $account2('3820', 'Synthetic retained capital to regularise', 'equity');
+$t->checkModule('retention accounts are saved without production settings', $a, $app, 'PUT', $base2 . '/settings/capital-retention',
+	['debitAccountId' => $debit2, 'creditAccountId' => $credit2], 200,
+	static fn (array $v): bool => ($v['configured'] ?? null) === true && ($v['debitAccountId'] ?? null) === $debit2
+		&& ($v['creditAccountId'] ?? null) === $credit2);
+$t->checkModule('the retention accounts are read back', $a, $app, 'GET', $base2 . '/settings/capital-retention', null, 200,
+	static fn (array $v): bool => ($v['configured'] ?? null) === true && ($v['creditAccountId'] ?? null) === $credit2);
+$t->checkModule('the production settings stay unconfigured', $a, $app, 'GET', $base2 . '/settings', null, 200,
+	static fn (array $v): bool => ($v['configured'] ?? null) === false);
+$person2 = $t->check('create synthetic member contact in the closings-only workspace', $a, 'POST', $base2 . '/contacts',
+	['name' => 'Synthetic historical member ' . $tag, 'kind' => 'vendor'], 201);
+$cpf2 = $checkDigits('8' . $seed);
+$member2 = (int)($t->checkModule('register a member in the closings-only workspace', $a, $app, 'POST', $base2 . '/members',
+	['contactId' => (int)($person2['id'] ?? 0), 'taxId' => $cpf2, 'weight' => '1', 'contractedHours' => 160,
+		'activeFrom' => '2026-01', 'dependents' => 0, 'capitalDeductionMinor' => 0], 201)['member']['id'] ?? 0);
+$historical = static fn (string $capital): array => ['source' => 'coop-na-mao', 'closings' => [['competence' => '2026-02',
+	'externalKey' => 'cnm-2026-02', 'members' => [['memberId' => $member2, 'hours' => '40', 'production' => '1000',
+		'discounts' => '100', 'net' => '900', 'capital' => $capital]]]]];
+$closing0 = $t->checkModule('import a historical closing without capital', $a, $app, 'POST', $base2 . '/closings/import',
+	$historical('0'), 201, static fn (array $v): bool => ($v['closings'][0]['replayed'] ?? null) === false
+		&& array_key_exists('replacedRunId', $v['closings'][0] ?? []) && $v['closings'][0]['replacedRunId'] === null);
+$oldRun = (int)($closing0['closings'][0]['runId'] ?? 0);
+$t->checkModule('nothing to retain while the closing has no capital', $a, $app, 'POST', $runs2 . '/' . $oldRun . '/capital-retention',
+	[], 422, static fn (array $v): bool => ($v['error'] ?? null) === 'nothing_to_retain');
+$t->checkModule('a corrected closing without replace still conflicts', $a, $app, 'POST', $base2 . '/closings/import',
+	$historical('40'), 409, static fn (array $v): bool => ($v['error'] ?? null) === 'import_conflict');
+$closing40 = $t->checkModule('replace the imported closing with the capital', $a, $app, 'POST', $base2 . '/closings/import',
+	$historical('40') + ['replace' => true], 201,
+	static fn (array $v): bool => ($v['closings'][0]['replayed'] ?? null) === false && ($v['closings'][0]['status'] ?? null) === 'approved'
+		&& ($v['closings'][0]['replacedRunId'] ?? null) === $oldRun && ($v['closings'][0]['runId'] ?? $oldRun) !== $oldRun);
+$newRun = (int)($closing40['closings'][0]['runId'] ?? 0);
+$t->checkModule('the replaced closing is superseded by the new one', $a, $app, 'GET', $runs2 . '/' . $oldRun, null, 200,
+	static fn (array $v): bool => ($v['run']['status'] ?? null) === 'superseded' && ($v['run']['supersededBy'] ?? null) === $newRun);
+$t->checkModule('the new closing carries the capital', $a, $app, 'GET', $runs2 . '/' . $newRun, null, 200,
+	static fn (array $v): bool => ($v['run']['status'] ?? null) === 'approved' && ($v['run']['source'] ?? null) === 'imported'
+		&& array_column($v['members'] ?? [], 'capitalCents', 'memberId') === [$member2 => 4000]);
+$t->checkModule('the identical replacement is a replay', $a, $app, 'POST', $base2 . '/closings/import',
+	$historical('40') + ['replace' => true], 200,
+	static fn (array $v): bool => ($v['closings'][0]['replayed'] ?? null) === true && ($v['closings'][0]['runId'] ?? null) === $newRun
+		&& array_key_exists('replacedRunId', $v['closings'][0] ?? []) && $v['closings'][0]['replacedRunId'] === null);
+$t->checkModule('retain the capital of the replacing closing without production settings', $a, $app, 'POST',
+	$runs2 . '/' . $newRun . '/capital-retention', [], 201,
+	static fn (array $v): bool => ($v['status'] ?? null) === 'posted' && ($v['totalCents'] ?? null) === 4000
+		&& ($v['debitAccountId'] ?? null) === $debit2 && ($v['entries'][0]['date'] ?? null) === '2026-02-28'
+		&& ($v['entries'][0]['journalId'] ?? 0) > 0);
+$t->checkModule('a retained closing cannot be replaced', $a, $app, 'POST', $base2 . '/closings/import',
+	$historical('45') + ['replace' => true], 409, static fn (array $v): bool => ($v['error'] ?? null) === 'closing_has_retention');
+$t->checkModule('the refused replacement changed nothing', $a, $app, 'GET', $runs2 . '/' . $newRun, null, 200,
+	static fn (array $v): bool => ($v['run']['status'] ?? null) === 'approved'
+		&& array_column($v['members'] ?? [], 'capitalCents', 'memberId') === [$member2 => 4000]);
+$t->checkModule('the superseded closing cannot retain capital', $a, $app, 'POST', $runs2 . '/' . $oldRun . '/capital-retention',
+	[], 409, static fn (array $v): bool => ($v['error'] ?? null) === 'run_not_approved');
+$t->check('grant B viewer in the closings-only workspace', $a, 'POST', $base2 . '/members', ['uid' => $b, 'role' => 'viewer'], 200);
+$t->checkModule('viewer cannot replace a closing', $b, $app, 'POST', $base2 . '/closings/import',
+	$historical('45') + ['replace' => true], 403);
+$t->checkModule('viewer cannot change the retention accounts', $b, $app, 'PUT', $base2 . '/settings/capital-retention',
+	['debitAccountId' => $credit2, 'creditAccountId' => $debit2], 403);
 $t->finish();

@@ -8,7 +8,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
   <name>LibreFinance Cooperative Production</name>
   <summary>Cooperative production calculation and member withdrawals for LibreFinance.</summary>
   <description>Optional LibreFinance extension that calculates a worker cooperative's monthly production from paid receipts, costs and worked hours, keeps a versioned calculation memory and prepares each member's withdrawal. Approved runs are published as LibreFinance bills (members, FRRA and withheld taxes). Development preview.</description>
-  <version>0.6.0</version>
+  <version>0.6.1</version>
   <licence>AGPL-3.0-or-later</licence>
   <author>LibreCode Coop</author>
   <namespace>LibreFinanceCooperativeProduction</namespace>

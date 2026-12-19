@@ -234,7 +234,8 @@
                     "runId",
                     "replayed",
                     "status",
-                    "memberCount"
+                    "memberCount",
+                    "replacedRunId"
                 ],
                 "properties": {
                     "competence": {
@@ -262,6 +263,11 @@
                     "memberCount": {
                         "type": "integer",
                         "format": "int64"
+                    },
+                    "replacedRunId": {
+                        "type": "integer",
+                        "format": "int64",
+                        "nullable": true
                     }
                 }
             },
@@ -1860,7 +1866,7 @@
             "put": {
                 "operationId": "capital_retention-update-settings",
                 "summary": "Replace the accounts of the capital retention entry",
-                "description": "Each member's retained capital is debited to the clearing account and credited to the account of the capital retained to be regularized. LibreFinance checks the accounts when posting: active leaf accounts of the book currency, never a bank account. The production settings must be saved first.",
+                "description": "Each member's retained capital is debited to the clearing account and credited to the account of the capital retained to be regularized. LibreFinance checks the accounts when posting: active leaf accounts of the book currency, never a bank account. Independent of the production settings: a workspace that only imports historical closings configures them too.",
                 "tags": [
                     "capital_retention"
                 ],
@@ -1975,7 +1981,7 @@
                         }
                     },
                     "422": {
-                        "description": "Missing, equal or invalid accounts (invalid_retention_accounts), or production settings not saved yet (settings_not_configured)",
+                        "description": "Missing, equal or invalid accounts (invalid_retention_accounts)",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -2376,7 +2382,7 @@
             "post": {
                 "operationId": "closing-import",
                 "summary": "Import competences already closed in another system as read-only approved runs",
-                "description": "Format in docs/HISTORICAL-CLOSINGS.md: JSON closings, or a CSV (text or multipart file) with the columns Competência (or the competence parameter), Cooperado (member id or CPF/CNPJ), Horas, Produção, Líquido and optionally Plantões, Descontos, Repasse, INSS, IRPF. Idempotent by competence, source and external key: the same content again is a replay (200, with the run's current status), different content a conflict. Any error refuses the whole request.",
+                "description": "Format in docs/HISTORICAL-CLOSINGS.md: JSON closings, or a CSV (text or multipart file) with the columns Competência (or the competence parameter), Cooperado (member id or CPF/CNPJ), Horas, Produção, Líquido and optionally Plantões, Descontos, Repasse, INSS, IRPF. Idempotent by competence, source and external key: the same content again is a replay (200, with the run's current status), different content a conflict. With replace true, a closing whose competence is closed by an imported closing (any key) replaces it: the new run is approved, the old one superseded (replacedRunId); only while the old closing has no active capital retention and no active publication. Any error refuses the whole request.",
                 "tags": [
                     "closing"
                 ],
@@ -2431,6 +2437,11 @@
                                         "nullable": true,
                                         "default": null,
                                         "description": "External key of every CSV competence (default the competence)"
+                                    },
+                                    "replace": {
+                                        "type": "boolean",
+                                        "default": false,
+                                        "description": "Replace the imported closing of each competence whose content differs (the old run becomes superseded)"
                                     }
                                 }
                             }
@@ -2526,7 +2537,7 @@
                         }
                     },
                     "409": {
-                        "description": "Same key with different content (import_conflict), competence already approved, or concurrent import",
+                        "description": "Same key with different content without replace (import_conflict), competence already approved without replace (competence_already_approved), replace of a calculated run (closing_not_imported), of a closing with an active capital retention (closing_has_retention) or publication (closing_published), or concurrent import",
                         "content": {
                             "application/json": {
                                 "schema": {

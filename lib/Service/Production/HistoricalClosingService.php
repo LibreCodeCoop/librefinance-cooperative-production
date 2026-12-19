@@ -20,10 +20,16 @@ use Throwable;
  * Import of competences already closed in another system as read-only
  * approved runs (source imported), format in docs/HISTORICAL-CLOSINGS.md.
  * Idempotent by (workspace, competence, import source, external key): the
- * same content again is a replay, different content a conflict. Every
- * closing of the request is validated and checked before anything is
- * written, and all are written in one transaction (all-or-nothing). Callers
- * pass the FinanceApi module gate first.
+ * same content again is a replay, different content a conflict. With
+ * $replace, a closing whose competence is closed by an imported run (any
+ * key) replaces it: the new run is approved and the old one superseded
+ * (superseded_by), as an approval with supersede does; refused when the old
+ * run is not imported (closing_not_imported), has an active capital
+ * retention (closing_has_retention) or an active publication
+ * (closing_published). Every closing of the request is validated and
+ * checked before anything is written, and all are written in one
+ * transaction (all-or-nothing). Callers pass the FinanceApi module gate
+ * first.
  *
  * @psalm-import-type LibreFinanceCooperativeProductionClosingImport from ResponseDefinitions
  * @psalm-import-type LibreFinanceCooperativeProductionClosingResult from ResponseDefinitions
@@ -42,14 +48,20 @@ final class HistoricalClosingService {
 	/**
 	 * The result of an already imported closing with the same key, with its
 	 * current status (a later approved calculation may have superseded it);
-	 * null when the key is new, import_conflict when its content differs.
+	 * null when the key is new (or, with $replace, when the closing must be
+	 * replaced), import_conflict when its content differs.
 	 *
 	 * @param array<string, mixed> $plan
 	 * @return ?LibreFinanceCooperativeProductionClosingResult
 	 */
-	private function replay(int $spaceId, string $source, array $plan): ?array {
+	private function replay(int $spaceId, string $source, array $plan, bool $replace): ?array {
 		$existing = $this->runs->byExternalKey($spaceId, $plan['competence'], $source, $plan['externalKey']);
 		if ($existing === null) {
+			return null;
+		}
+		// A replacement imports content that differs from, or no longer closes, the key's latest run.
+		if ($replace && (!hash_equals((string)$existing['input_hash'], $plan['hash'])
+			|| $existing['status'] !== RunRepository::APPROVED)) {
 			return null;
 		}
 		if (!hash_equals((string)$existing['input_hash'], $plan['hash'])) {
@@ -57,7 +69,24 @@ final class HistoricalClosingService {
 		}
 		return ['competence' => $plan['competence'], 'externalKey' => $plan['externalKey'],
 			'runId' => (int)$existing['id'], 'replayed' => true, 'status' => RunService::header($existing)['status'],
-			'memberCount' => count($plan['rows'])];
+			'memberCount' => count($plan['rows']), 'replacedRunId' => null];
+	}
+
+	/**
+	 * The approved run a replacement supersedes must be an imported closing
+	 * with no active capital retention and no active publication.
+	 */
+	private function requireReplaceable(int $spaceId, int $runId): void {
+		$run = $this->runs->run($spaceId, $runId);
+		if ($run['source'] !== RunRepository::SOURCE_IMPORTED || $run['status'] !== RunRepository::APPROVED) {
+			throw new DomainException('closing_not_imported');
+		}
+		if ($this->runs->hasActive('lfcp_capital_retentions', $spaceId, $runId, CapitalRetentionService::VOIDED)) {
+			throw new DomainException('closing_has_retention');
+		}
+		if ($this->runs->hasActive('lfcp_publications', $spaceId, $runId, PublicationService::VOIDED)) {
+			throw new DomainException('closing_published');
+		}
 	}
 
 	/**
@@ -65,7 +94,7 @@ final class HistoricalClosingService {
 	 * @return array{created: bool, result: LibreFinanceCooperativeProductionClosingImport}
 	 */
 	public function import(int $spaceId, string $source, ?array $closings, ?string $csv, ?string $competence,
-		?string $externalKey, string $uid): array {
+		?string $externalKey, string $uid, bool $replace = false): array {
 		if (!preg_match('/^[a-z0-9][a-z0-9._-]{0,31}$/D', $source)) {
 			throw new DomainException('invalid_import_source');
 		}
@@ -119,13 +148,16 @@ final class HistoricalClosingService {
 		$result = [];
 		$new = [];
 		foreach ($plans as $plan) {
-			$existing = $this->replay($spaceId, $source, $plan);
+			$existing = $this->replay($spaceId, $source, $plan, $replace);
 			if ($existing !== null) {
 				$result[] = $existing;
 				continue;
 			}
-			if ($this->runs->isApproved($spaceId, $plan['competence'])) {
-				throw new DomainException('competence_already_approved');
+			foreach ($this->runs->runs($spaceId, $plan['competence'], RunRepository::APPROVED) as $approved) {
+				if (!$replace) {
+					throw new DomainException('competence_already_approved');
+				}
+				$this->requireReplaceable($spaceId, (int)$approved['id']);
 			}
 			$new[] = $plan;
 		}
@@ -143,13 +175,18 @@ final class HistoricalClosingService {
 			foreach ($new as $plan) {
 				$closing = $this->runs->lock($spaceId, $plan['competence']);
 				// A concurrent import of the same key may have committed before the lock.
-				$existing = $this->replay($spaceId, $source, $plan);
+				$existing = $this->replay($spaceId, $source, $plan, $replace);
 				if ($existing !== null) {
 					$result[] = $existing;
 					continue;
 				}
-				if ($closing['approvedRunId'] !== null) {
-					throw new DomainException('competence_already_approved');
+				$replaced = $closing['approvedRunId'];
+				if ($replaced !== null) {
+					if (!$replace) {
+						throw new DomainException('competence_already_approved');
+					}
+					// Checked again under the guard row: retain and publish lock it too.
+					$this->requireReplaceable($spaceId, $replaced);
 				}
 				$runId = $this->runs->insertRun($spaceId, [
 					'competence' => $plan['competence'],
@@ -168,6 +205,10 @@ final class HistoricalClosingService {
 					'approved_at' => $now,
 				]);
 				$this->runs->close($spaceId, $plan['competence'], $closing['version'], $runId);
+				if ($replaced !== null && $this->runs->updateRun($spaceId, $replaced, RunRepository::APPROVED,
+					['status' => RunRepository::SUPERSEDED, 'superseded_by' => $runId, 'superseded_at' => $now]) !== 1) {
+					throw new DomainException('concurrent_change');
+				}
 				foreach ($this->runs->runs($spaceId, $plan['competence']) as $run) {
 					if ((int)$run['id'] !== $runId
 						&& in_array($run['status'], [RunRepository::CALCULATED, RunRepository::BLOCKED], true)) {
@@ -218,7 +259,8 @@ final class HistoricalClosingService {
 				];
 				$this->runs->insertRows('lfcp_run_memory', $spaceId, $runId, $memory);
 				$result[] = ['competence' => $plan['competence'], 'externalKey' => $plan['externalKey'],
-					'runId' => $runId, 'replayed' => false, 'status' => 'approved', 'memberCount' => count($plan['rows'])];
+					'runId' => $runId, 'replayed' => false, 'status' => 'approved', 'memberCount' => count($plan['rows']),
+					'replacedRunId' => $replaced];
 				$created = true;
 			}
 			$this->db->commit();

@@ -218,7 +218,12 @@ final class RunRepository {
 		return $row;
 	}
 
-	/** @return array<string, mixed>|null the imported run of an external key */
+	/**
+	 * The latest imported run of an external key (a replaced closing keeps
+	 * its key on the superseded run).
+	 *
+	 * @return array<string, mixed>|null
+	 */
 	public function byExternalKey(int $spaceId, string $competence, string $importSource, string $externalKey): ?array {
 		$q = $this->db->getQueryBuilder();
 		$q->select('*')->from(self::RUNS)
@@ -226,8 +231,33 @@ final class RunRepository {
 			->andWhere($q->expr()->eq('competence', $q->createNamedParameter($competence)))
 			->andWhere($q->expr()->eq('import_source', $q->createNamedParameter($importSource)))
 			->andWhere($q->expr()->eq('external_key', $q->createNamedParameter($externalKey)));
-		$row = $q->executeQuery()->fetchAssociative();
-		return $row === false ? null : $row;
+		$latest = null;
+		foreach ($q->executeQuery()->fetchAllAssociative() as $row) {
+			if ($latest === null || (int)$row['id'] > (int)$latest['id']) {
+				$latest = $row;
+			}
+		}
+		return $latest;
+	}
+
+	/**
+	 * Whether a module table holds an active (not voided) row of the run:
+	 * a capital retention (pending, posted) or a publication (pending, published).
+	 */
+	public function hasActive(string $table, int $spaceId, int $runId, string $voided): bool {
+		if (!in_array($table, ['lfcp_capital_retentions', 'lfcp_publications'], true)) {
+			throw new DomainException('invalid_table');
+		}
+		$q = $this->db->getQueryBuilder();
+		$q->select('status')->from($table)
+			->where($q->expr()->eq('space_id', $q->createNamedParameter($spaceId, IQueryBuilder::PARAM_INT)))
+			->andWhere($q->expr()->eq('run_id', $q->createNamedParameter($runId, IQueryBuilder::PARAM_INT)));
+		foreach ($q->executeQuery()->fetchAllAssociative() as $row) {
+			if ((string)$row['status'] !== $voided) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	/**

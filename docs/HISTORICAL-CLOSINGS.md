@@ -10,7 +10,8 @@ spreadsheet, another cooperative's tool) are imported as read-only
 **approved runs** with `source: imported`. They close the competence (hours
 can no longer be imported for it), appear in `GET /runs` with their member
 statements and are never recalculated. Replacing one needs a calculated run
-approved with `supersede: true`.
+approved with `supersede: true`, or a corrected import with `replace: true`
+(see [Replacing an imported closing](#replacing-an-imported-closing)).
 
 ```
 POST /apps/librefinance_coop_production/api/spaces/{spaceId}/closings/import
@@ -25,6 +26,7 @@ Manager role (module gate). Parameters:
 | `csv` | CSV text (below); without `closings` and `csv`, a multipart `file` |
 | `competence` | For a CSV without a competence column: the competence of every row |
 | `externalKey` | For a CSV: the external key of every competence (default: the competence) |
+| `replace` | `true` to replace the imported closing of each competence whose content differs (default `false`) |
 
 ## Rules
 
@@ -40,7 +42,8 @@ Manager role (module gate). Parameters:
   same content again is a replay (`replayed: true`, `200` when nothing new
   was written); different content with the same key is `409
   import_conflict`. A competence that already has an approved run under
-  another key or calculated is `409 competence_already_approved`.
+  another key or calculated is `409 competence_already_approved`. Both are
+  accepted as a replacement with `replace: true` (below).
 - **Consistency**: `production − discounts = net` for each member (when
   `discounts` is omitted it is derived); optional `totals` must equal the
   sums of the members; `capital`, when given, is ≥ 0 and at most the
@@ -68,6 +71,33 @@ Manager role (module gate). Parameters:
   (`409 concurrent_change` when a concurrent writer won, a deadlock or a
   lock wait timeout); the replay check runs again under the competence's
   lock, so a concurrent import of the same key is reported as a replay.
+
+## Replacing an imported closing
+
+A closing imported with a mistake (e.g. without the `capital` column) is
+corrected by importing it again with `replace: true`, under the same or
+another external key. For each competence of the request:
+
+- the same content as the key's approved run is still a replay
+  (`replayed: true`, nothing written), so a repeated replacement is
+  idempotent;
+- otherwise, when the competence is closed by an **imported** run, a new
+  approved imported run closes it and the old run becomes `superseded`
+  (`supersededBy` = the new run, `supersededAt`), keeping its content, key
+  and member statements as the audit trail, as an approval with
+  `supersede` does. The response lists the old run as `replacedRunId`;
+- the old run must have no active capital retention (pending or posted:
+  `409 closing_has_retention`; void it first) and no active publication
+  (`409 closing_published`; imported runs are never published, so this only
+  guards future data);
+- a competence closed by a **calculated** run is refused
+  (`409 closing_not_imported`); a competence without an approved run is
+  simply imported.
+
+The checks run before anything is written and again under the workspace
+lock and the competence's guard row (the same locks as the import, an
+approval and a retention), and the whole request is one transaction: any
+refusal writes nothing. Manager role (module gate), like the import.
 
 An imported closing's `capital` can be recorded in LibreFinance as retained capital to regularise, like a
 calculated run's: see [CAPITAL-RETENTION.md](CAPITAL-RETENTION.md).
@@ -146,9 +176,10 @@ Competência;Cooperado;Plantões;Horas;Produção;Descontos;Líquido;Repasse;Cot
 ```
 
 Response: `{source, closings: [{competence, externalKey, runId, replayed,
-status, memberCount}]}`; `status` is the run's current status (a replay of
-a closing later replaced by a calculated run approved with `supersede`
-reports `superseded`). The run memory has the indicators
+status, memberCount, replacedRunId}]}`; `status` is the run's current status
+(a replay of a closing later replaced by a calculated run approved with
+`supersede` reports `superseded`); `replacedRunId` is the imported run a
+`replace` superseded, `null` otherwise. The run memory has the indicators
 `imported_production`, `imported_discounts`, `capital_total`, `imported_net`,
 `imported_transfer`, `imported_shifts`, `member_count`, `worked_seconds`
 and `imported_appropriated`. Imported runs are never published as bills;

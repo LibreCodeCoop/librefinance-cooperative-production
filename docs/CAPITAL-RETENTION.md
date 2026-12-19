@@ -23,8 +23,9 @@ regularised. It changes **nothing else**:
 
 ## Settings
 
-`GET`, `PUT /settings/capital-retention` (stored with the production settings in `lfcp_settings`; save the
-production settings first, `422 settings_not_configured`).
+`GET`, `PUT /settings/capital-retention` (stored in `lfcp_retention_settings`, independent of the production
+settings: a workspace that only imports historical closings configures the accounts and posts retentions without
+percentages, payment day or categories; calculation runs still need the production settings).
 
 | Field | Meaning | Suggested account |
 | --- | --- | --- |
@@ -66,7 +67,14 @@ never a bank account (`bank_account_not_allowed`).
   capability: manager or owner) and moves the member attributions to the reversals. A repeated void changes
   nothing. A later retention of the competence uses the next revision.
 
+A posted (or pending) retention also keeps its imported closing from being replaced
+(`409 closing_has_retention`, see [HISTORICAL-CLOSINGS.md](HISTORICAL-CLOSINGS.md)); void it first.
+
 ## Upgrade
 
 0.6.0 adds the table `lfcp_capital_retentions` and the settings columns; nothing is posted until the accounts
 are configured and a retention is requested.
+
+0.6.1 moves the accounts to the table `lfcp_retention_settings`: accounts saved in 0.6.0 are copied by the
+migration (the `cap_*` columns of `lfcp_settings` are no longer read), and `PUT /settings/capital-retention` no
+longer answers `422 settings_not_configured`.

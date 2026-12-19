@@ -65,7 +65,7 @@ A run calculates one worked competence from the revenue month's LibreFinance dat
 | `GET /runs/{runId}/members/{memberId}` | One member's statement (hours, production, FRRA, allowance, gross, INSS, IRPF, discounts, net) |
 | `POST /runs/{runId}/approve` | Approve (inputs re-checked; `supersede: true` to replace an approved run) |
 | `GET`, `PUT /overrides`, `DELETE /overrides/{id}` | Competence, fixed discount, treatment (`include_pending`, `ignore`, `distinct`) and contract customer of a core cash event or document; refused (`competence_closed`) when it would change what an approved run read, except `distinct` |
-| `POST /closings/import` | Import closings of another system as approved runs ([docs/HISTORICAL-CLOSINGS.md](docs/HISTORICAL-CLOSINGS.md)) |
+| `POST /closings/import` | Import closings of another system as approved runs; `replace: true` replaces an imported closing without active capital retention ([docs/HISTORICAL-CLOSINGS.md](docs/HISTORICAL-CLOSINGS.md#replacing-an-imported-closing)) |
 
 ## Publication
 
@@ -82,7 +82,7 @@ See [docs/PUBLICATION.md](docs/PUBLICATION.md) for the bills, numbering, dates, 
 
 | Route | Purpose |
 | --- | --- |
-| `GET`, `PUT /settings/capital-retention` | Accounts debited (`debitAccountId`) and credited (`creditAccountId`) with each member's retained capital |
+| `GET`, `PUT /settings/capital-retention` | Accounts debited (`debitAccountId`) and credited (`creditAccountId`) with each member's retained capital; independent of `/settings`, so a workspace that only imports historical closings can configure them |
 | `POST /runs/{runId}/capital-retention` | Post one journal per member with retained capital of an approved (calculated or imported) run, idempotently (`201`, then `200`) |
 | `POST /runs/{runId}/capital-retention/void` | Reverse those journals (`reason` required) |
 | `GET /runs/{runId}/capital-retention` | The run's retentions and their journals |
@@ -92,6 +92,8 @@ See [docs/CAPITAL-RETENTION.md](docs/CAPITAL-RETENTION.md). The entry changes ne
 The runs need the LibreFinance core read API for modules (`FinanceApi::cashEvents`, `documents`, `categoryTree`); with an older core, calculation answers `422 core_read_api_unavailable`.
 
 ## Upgrade notes
+
+- 0.6.1: the capital retention accounts move to the table `lfcp_retention_settings` (accounts saved in 0.6.0 are copied by the migration) and no longer need the production settings (`PUT /settings/capital-retention` no longer answers `422 settings_not_configured`); calculation runs still use the production settings. `POST /closings/import` accepts `replace: true` to replace an imported closing (the old run becomes `superseded`; refused with `409 closing_has_retention`, `closing_published` or `closing_not_imported`); the response lists `replacedRunId`. The external key of imported runs is no longer a unique index (`lfcp_run_ext` becomes `lfcp_run_extkey`), so the superseded run keeps its key.
 
 - 0.6.0: adds the capital retention settings and the table `lfcp_capital_retentions`; nothing is posted until the accounts are configured and a retention is requested.
 

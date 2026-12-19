@@ -301,6 +301,7 @@ namespace OCA\LibreFinanceCooperativeProduction;
  *     replayed: bool,
  *     status: 'calculated'|'blocked'|'approved'|'superseded',
  *     memberCount: int,
+ *     replacedRunId: ?int,
  * }
  *
  * @psalm-type LibreFinanceCooperativeProductionClosingImport = array{
