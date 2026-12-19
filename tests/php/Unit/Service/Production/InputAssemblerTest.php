@@ -301,7 +301,8 @@ final class InputAssemblerTest extends DatabaseTestCase {
 		$this->documents[] = C::document(6, 'invoice', C::SERVICES, '2026-01-20', 300000, 0, 'paid', 300000);
 		$this->events[] = C::event('alloc:6', '2026-01-25', 'in', 300000, 6);
 		$this->customFields['invoice'] = [6 => ['transaction_of_month' => '2026-06']];
-		$expected = ['competence_out_of_window:document:6', 'competence_out_of_window:event:alloc:6'];
+		// The document's money counts only through its payment: the payment blocks, the document does not.
+		$expected = ['competence_out_of_window:event:alloc:6'];
 		foreach (['2026-03', '2025-12'] as $worked) {
 			$assembled = $this->assemble($worked);
 			self::assertSame($expected, self::codes($assembled), $worked);
@@ -315,6 +316,36 @@ final class InputAssemblerTest extends DatabaseTestCase {
 		// An explicit competence on the document settles both (its payment no longer inherits the field).
 		$this->override('6', '2026-01', null, null, 'document');
 		self::assertSame([], self::codes($this->assemble('2026-03')));
+	}
+
+	public function testADocumentCompetenceOutOfTheWindowBlocksOnlyWhereItCountsMoney(): void {
+		$this->tables['lfcp_settings'][0]['surplus_category_ids'] = json_encode([C::SURPLUS]);
+		// All due in January with the custom field competence June (5 months later), none with a payment
+		// competence of its own far from its booking month (each payment's journal says January).
+		$this->documents = [
+			// Paid at face value without any payment row: counted by its competence.
+			C::document(9, 'invoice', C::SERVICES, '2026-01-20', 100000, 0, 'paid'),
+			// Partially paid, include_pending: its unpaid remainder is counted by its competence.
+			C::document(10, 'invoice', C::SERVICES, '2026-01-21', 300000, 0, 'partially_paid', 100000),
+			// Partially paid without include_pending: only its payment counts.
+			C::document(11, 'invoice', C::SERVICES, '2026-01-22', 300000, 0, 'partially_paid', 100000),
+			// Surplus invoice with a payment: counted at face value by its competence.
+			C::document(12, 'invoice', C::SURPLUS, '2026-01-23', 50000, 0, 'paid', 50000),
+			// Unpaid internal bill: counted by its competence.
+			C::document(13, 'bill', C::INTERNAL, '2026-01-24', 8000, 0, 'issued', 0, 0, 900),
+		];
+		foreach ([10, 11, 12] as $id) {
+			$this->events[] = C::event('alloc:' . $id, '2026-01-26', 'in', $id === 12 ? 50000 : 100000, $id);
+			$this->customFields['journal'][$id] = ['transaction_of_month' => '2026-01'];
+		}
+		foreach ([9, 10, 11, 12] as $id) {
+			$this->customFields['invoice'][$id] = ['transaction_of_month' => '2026-06'];
+		}
+		$this->customFields['bill'][13] = ['transaction_of_month' => '2026-06'];
+		$this->override('10', null, 'include_pending', null, 'document');
+		self::assertSame(['competence_out_of_window:document:10', 'competence_out_of_window:document:12',
+			'competence_out_of_window:document:13', 'competence_out_of_window:document:9'],
+			self::codes($this->assemble('2026-03')));
 	}
 
 	public function testInputHashFollowsTheInputs(): void {

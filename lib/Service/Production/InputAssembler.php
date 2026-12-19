@@ -152,7 +152,8 @@ final class InputAssembler {
 			$after = $page['nextAfterId'];
 		} while ($after !== null);
 
-		$effective = $this->withCustomFields($spaceId, $overrides, $events, $documents, $due, $blockers, $warnings);
+		$effective = $this->withCustomFields($spaceId, $overrides, $events, $documents, $due,
+			InputClassifier::withRole($categories, $roles->surplusCategoryIds), $blockers, $warnings);
 
 		$classified = $this->classifier->classify($revenue, $events, $documents, $due, $categories, [
 			'production' => $settings->productionCategoryIds,
@@ -294,18 +295,21 @@ final class InputAssembler {
 	 * @param list<array<string, mixed>> $events
 	 * @param array<int, array<string, mixed>> $documents
 	 * @param list<array<string, mixed>> $due
+	 * @param array<int, true> $surplusCategories categories of the surplus role (InputClassifier::withRole)
 	 * @param list<array{code: string, reference: string}> $blockers
 	 * @param list<array{code: string, reference: string}> $warnings
 	 * @return array<string, array<string, mixed>>
 	 */
 	private function withCustomFields(int $spaceId, array $overrides, array $events, array $documents, array $due,
-		array &$blockers, array &$warnings): array {
+		array $surplusCategories, array &$blockers, array &$warnings): array {
 		$ids = ['invoice' => [], 'bill' => [], 'journal' => []];
 		$ownMonths = [];
 		$kindOf = [];
+		$byId = [];
 		foreach ([...array_values($documents), ...$due] as $document) {
 			$kind = (string)$document['kind'];
 			$kindOf[(int)$document['id']] = $kind;
+			$byId[(int)$document['id']] = $document;
 			if (isset($ids[$kind])) {
 				$ids[$kind][(int)$document['id']] = true;
 			}
@@ -331,6 +335,7 @@ final class InputAssembler {
 		if (!method_exists($this->finance, 'customFieldValues') || !method_exists($this->finance, 'contactsByTaxIds')) {
 			$warnings[] = ['code' => 'custom_fields_unavailable', 'reference' => 'core'];
 			$merged = LegacyFields::merge($overrides, [], []);
+			$ownMonths = self::withoutPaymentsOnly($ownMonths, $merged, $byId, $eventsOfDocument, $surplusCategories);
 			array_push($blockers, ...LegacyFields::outOfWindow($merged, $ownMonths, self::WINDOW_MONTHS, $documentOf));
 			return $merged;
 		}
@@ -377,8 +382,41 @@ final class InputAssembler {
 			}
 		}
 		$merged = LegacyFields::merge($overrides, $defaults, $contacts, $inherited);
+		$ownMonths = self::withoutPaymentsOnly($ownMonths, $merged, $byId, $eventsOfDocument, $surplusCategories);
 		array_push($blockers, ...LegacyFields::outOfWindow($merged, $ownMonths, self::WINDOW_MONTHS, $documentOf));
 		return $merged;
+	}
+
+	/**
+	 * The entries whose own competence can count money: a document's
+	 * competence is not checked against the window when its money counts only
+	 * through its payments (they are checked by their own months). A document
+	 * counts by its competence (InputClassifier::dueDocument) when it has no
+	 * payment read in the window, has no payment at all (paidMinor +
+	 * historicalPaymentsMinor = 0: paid at face value, an unpaid bill), is
+	 * include_pending (its unpaid remainder) or is a surplus invoice (face
+	 * value).
+	 *
+	 * @param array<string, string> $ownMonths override key → entry's own month
+	 * @param array<string, array<string, mixed>> $merged merged overrides
+	 * @param array<int, array<string, mixed>> $documents by id
+	 * @param array<int, list<string>> $eventsOfDocument document id → event keys read
+	 * @param array<int, true> $surplusCategories
+	 * @return array<string, string>
+	 */
+	private static function withoutPaymentsOnly(array $ownMonths, array $merged, array $documents,
+		array $eventsOfDocument, array $surplusCategories): array {
+		foreach ($documents as $id => $document) {
+			$byCompetence = !isset($eventsOfDocument[$id])
+				|| (int)$document['paidMinor'] + (int)$document['historicalPaymentsMinor'] === 0
+				|| ($merged['document:' . $id]['treatment'] ?? null) === 'include_pending'
+				|| ($document['kind'] === 'invoice' && $document['categoryId'] !== null
+					&& isset($surplusCategories[(int)$document['categoryId']]));
+			if (!$byCompetence) {
+				unset($ownMonths['document:' . $id]);
+			}
+		}
+		return $ownMonths;
 	}
 
 	/**

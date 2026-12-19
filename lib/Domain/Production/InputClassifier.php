@@ -648,24 +648,34 @@ final class InputClassifier {
 
 	/** Whether the category or one of its ancestors is a root of the role. */
 	private function hasRole(int $category, string $role): bool {
-		if (!isset($this->roleMemo[$role])) {
-			$this->roleMemo[$role] = [];
-			$roots = array_fill_keys($this->roots[$role] ?? [], true);
-			foreach (array_keys($this->categories) as $id) {
-				$seen = [];
-				for ($cursor = $id; $cursor !== null && !isset($seen[$cursor]); $cursor = $this->categories[$cursor]['parentId'] ?? null) {
-					$seen[$cursor] = true;
-					if (isset($roots[$cursor])) {
-						$this->roleMemo[$role][$id] = true;
-						break;
-					}
+		$this->roleMemo[$role] ??= self::withRole($this->categories, $this->roots[$role] ?? []);
+		return isset($this->roleMemo[$role][$category]);
+	}
+
+	/**
+	 * The categories carrying a role: its roots and every descendant of one.
+	 *
+	 * @param array<int, array{kind: string, parentId: ?int}> $categories category tree by id
+	 * @param list<int> $roots
+	 * @return array<int, true>
+	 */
+	public static function withRole(array $categories, array $roots): array {
+		$roots = array_fill_keys($roots, true);
+		$out = [];
+		foreach (array_keys($categories) as $id) {
+			$seen = [];
+			for ($cursor = $id; $cursor !== null && !isset($seen[$cursor]); $cursor = $categories[$cursor]['parentId'] ?? null) {
+				$seen[$cursor] = true;
+				if (isset($roots[$cursor])) {
+					$out[$id] = true;
+					break;
 				}
 			}
-			foreach (array_keys($roots) as $root) {
-				$this->roleMemo[$role][$root] = true;
-			}
 		}
-		return isset($this->roleMemo[$role][$category]);
+		foreach (array_keys($roots) as $root) {
+			$out[$root] = true;
+		}
+		return $out;
 	}
 
 	/**
