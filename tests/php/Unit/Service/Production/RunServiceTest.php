@@ -1,0 +1,578 @@
+<?php
+/**
+ * SPDX-FileCopyrightText: 2026 LibreCode Coop and contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+declare(strict_types=1);
+
+namespace OCA\LibreFinanceCooperativeProduction\Tests\Unit\Service\Production;
+
+use DateTime;
+use DomainException;
+use OCA\LibreFinance\PublicAPI\FinanceApi;
+use OCA\LibreFinanceCooperativeProduction\Service\CustomerMappingService;
+use OCA\LibreFinanceCooperativeProduction\Service\HoursService;
+use OCA\LibreFinanceCooperativeProduction\Service\Kimai\KimaiClient;
+use OCA\LibreFinanceCooperativeProduction\Service\KimaiSettingsService;
+use OCA\LibreFinanceCooperativeProduction\Service\MemberService;
+use OCA\LibreFinanceCooperativeProduction\Service\Production\HistoricalClosingService;
+use OCA\LibreFinanceCooperativeProduction\Service\Production\InputAssembler;
+use OCA\LibreFinanceCooperativeProduction\Service\Production\OverrideService;
+use OCA\LibreFinanceCooperativeProduction\Service\Production\RunRepository;
+use OCA\LibreFinanceCooperativeProduction\Service\Production\RunService;
+use OCA\LibreFinanceCooperativeProduction\Service\SettingsService;
+use OCA\LibreFinanceCooperativeProduction\Tests\Unit\Domain\Production\InputClassifierTest as C;
+use OCA\LibreFinanceCooperativeProduction\Tests\Unit\Service\DatabaseTestCase;
+use OCP\AppFramework\Utility\ITimeFactory;
+use OCP\Http\Client\IClientService;
+use OCP\Security\ICredentialsManager;
+
+/**
+ * Runs against an in-memory database and a fake LibreFinance read API:
+ * assembly (classification, revenue filter, member terms), idempotent
+ * calculation, approval with input re-check, supersession, blocking and the
+ * hours freeze. Synthetic workspace, members and money only.
+ */
+final class RunServiceTest extends DatabaseTestCase {
+	private const SPACE = 7;
+	private const WORKED = '2026-03';
+	private const H = 3600;
+	private const INTERNAL_CONTACT = 90;
+	private const NO_INCOME_CUSTOMER = 301;
+	private const CPF = '12345678909';
+	private const CNPJ = '11222333000181';
+
+	/** @var list<array<string, mixed>> */
+	private array $events = [];
+	/** @var list<array<string, mixed>> */
+	private array $documents = [];
+	private HoursService $hours;
+	private RunRepository $repository;
+
+	protected function setUp(): void {
+		$version = static fn (int $id, int $member, string $weight, int $dependents, int $capital): array => [
+			'id' => $id, 'space_id' => self::SPACE, 'member_id' => $member, 'effective_from' => '2026-01',
+			'dependents' => $dependents, 'weight' => $weight, 'contracted_hours' => 160, 'active_from' => '2026-01',
+			'active_through' => null, 'capital_deduction_minor' => $capital, 'created_by' => 'synthetic-manager',
+			'created_at' => 1767225600];
+		$hours = static fn (int $id, int $member, int $contact, int $seconds): array => ['id' => $id,
+			'space_id' => self::SPACE, 'competence' => self::WORKED, 'member_id' => $member, 'contact_id' => $contact,
+			'seconds' => $seconds, 'entry_count' => 1, 'source' => 'csv', 'batch_id' => 1];
+		$this->tables = [
+			'lfcp_settings' => [['space_id' => self::SPACE, 'reference_percent' => '25', 'cap_multiplier' => '2',
+				'hours_per_day' => 8, 'frra_divisor' => 12, 'allowance_percent' => '20',
+				'internal_contact_ids' => json_encode([self::INTERNAL_CONTACT]),
+				'production_category_ids' => json_encode([C::INCOME_ROOT]), 'payment_day' => null,
+				'customer_cost_category_ids' => json_encode([C::COSTS]),
+				'internal_expense_category_ids' => json_encode([C::INTERNAL]),
+				'surplus_category_ids' => json_encode([C::SURPLUS]),
+				'capital_category_ids' => json_encode([C::CAPITAL]),
+				'updated_by' => 'synthetic-manager', 'updated_at' => 1767225600]],
+			'lfcp_members' => [
+				['id' => 1, 'space_id' => self::SPACE, 'contact_id' => 500, 'tax_id' => self::CPF,
+					'created_by' => 'synthetic-manager', 'created_at' => 1767225600],
+				['id' => 2, 'space_id' => self::SPACE, 'contact_id' => 501, 'tax_id' => self::CNPJ,
+					'created_by' => 'synthetic-manager', 'created_at' => 1767225600],
+			],
+			'lfcp_member_versions' => [$version(1, 1, '1', 1, 5000), $version(2, 2, '1.5', 0, 0)],
+			'lfcp_work_hours' => [
+				$hours(1, 1, C::CUSTOMER, 100 * self::H),
+				$hours(2, 2, C::CUSTOMER, 50 * self::H),
+				$hours(3, 1, self::INTERNAL_CONTACT, 20 * self::H),
+				$hours(4, 2, self::NO_INCOME_CUSTOMER, 10 * self::H),
+			],
+		];
+		// Revenue month April: invoice 1 (20000.00) paid, internal expenses 3000.00, customer costs 500.00.
+		$this->documents = [C::document(1, 'invoice', C::SERVICES, '2026-04-30', 2000000, 0, 'paid', 2000000)];
+		$this->events = [
+			C::event('alloc:1', '2026-04-10', 'in', 2000000, 1),
+			C::event('journal:2', '2026-04-11', 'out', 300000, null, C::INTERNAL),
+			C::event('journal:3', '2026-04-12', 'out', 50000, null, C::COSTS),
+		];
+		$this->tables['lfcp_overrides'] = [['id' => 1, 'space_id' => self::SPACE, 'entity_kind' => 'event',
+			'entity_key' => 'journal:3', 'competence' => null, 'discount_percent' => null, 'treatment' => null,
+			'customer_contact_id' => C::CUSTOMER, 'updated_by' => 'synthetic-manager', 'updated_at' => 1767225600]];
+	}
+
+	private function finance(): FinanceApi {
+		$finance = $this->createStub(FinanceApi::class);
+		$finance->method('categoryTree')->willReturnCallback(static function (): array {
+			$categories = [];
+			foreach (C::categories() as $id => $c) {
+				$categories[] = ['id' => $id, 'code' => 'C' . $id, 'name' => 'Synthetic ' . $id, 'kind' => $c['kind'],
+					'parentId' => $c['parentId'], 'active' => true];
+			}
+			return ['categories' => $categories, 'nextAfterId' => null];
+		});
+		$finance->method('cashEvents')->willReturnCallback(fn (int $space, string $module, string $from, string $through): array => [
+			'from' => $from, 'through' => $through, 'currency' => 'BRL', 'currencyPrecision' => 2,
+			'currencyMetadataVersion' => 1, 'skippedForeignCurrency' => 0, 'skippedForeignCurrencyKeys' => [],
+			'nextCursor' => null,
+			'events' => array_values(array_filter($this->events,
+				static fn (array $e): bool => $e['bookedOn'] >= $from && $e['bookedOn'] <= $through)),
+		]);
+		$finance->method('documents')->willReturnCallback(fn (int $space, string $module, array $ids = [], ?string $kind = null,
+			?string $dueFrom = null, ?string $dueThrough = null): array => [
+				'currency' => 'BRL', 'currencyPrecision' => 2, 'currencyMetadataVersion' => 1, 'nextAfterId' => null,
+				'documents' => array_values(array_filter($this->documents, static fn (array $d): bool => $ids !== []
+					? in_array($d['id'], $ids, true) : ($d['dueOn'] >= $dueFrom && $d['dueOn'] <= $dueThrough))),
+			]);
+		return $finance;
+	}
+
+	private function service(): RunService {
+		$db = $this->db();
+		$finance = $this->finance();
+		$time = $this->createStub(ITimeFactory::class);
+		$time->method('getTime')->willReturn(1775000000);
+		$time->method('getDateTime')->willReturn(new DateTime('2026-04-15'));
+		$members = new MemberService($db, $finance, $time);
+		$settings = new SettingsService($db, $finance, $time);
+		$this->repository = new RunRepository($db);
+		$this->hours = new HoursService($db, $finance, $time, $members, new CustomerMappingService($db, $finance, $time),
+			new KimaiSettingsService($db, $this->createStub(ICredentialsManager::class), $time),
+			new KimaiClient($this->createStub(IClientService::class)), $settings, $this->repository);
+		$overrides = new OverrideService($db, $finance, $time, $this->repository);
+		$assembler = new InputAssembler($finance, $settings, $overrides, $members, $this->hours, $this->repository);
+		return new RunService($db, $time, $assembler, $this->repository, $overrides);
+	}
+
+	/** @param array<string, mixed> $detail @return array<int, array<string, mixed>> */
+	private static function members(array $detail): array {
+		return array_column($detail['members'], null, 'memberId');
+	}
+
+	/** @param array<string, mixed> $detail @return array<string, string> */
+	private static function indicators(array $detail): array {
+		return array_column($detail['indicators'], 'value', 'key');
+	}
+
+	public function testCalculatesMemoryAndMemberStatements(): void {
+		$result = $this->service()->calculate(self::SPACE, self::WORKED, 'synthetic-manager');
+		self::assertTrue($result['created']);
+		$run = $result['run'];
+		self::assertSame('calculated', $run['run']['status'], json_encode($run['run']['blockers']));
+		self::assertSame('2026-04', $run['run']['revenueCompetence']);
+		$ind = self::indicators($run);
+		self::assertSame('2000000', $ind['total_receipts']);
+		self::assertSame('50000', $ind['customer_costs']);
+		self::assertSame('300000', $ind['internal_expenses']);
+		// A = 19500.00, safety = 4875.00 between D = 3000.00 and 2D = 6000.00.
+		self::assertSame('487500', $ind['administrative_fee']);
+		self::assertSame('sum(lines[customer_cost].amount)',
+			array_column($run['indicators'], 'formula', 'key')['customer_costs']);
+
+		// Legacy revenue filter: hours on a customer without income in the month are not counted.
+		$excluded = array_values(array_filter($run['lines'], static fn (array $l): bool => $l['kind'] === 'excluded'));
+		self::assertSame(['work:301:2'], array_column($excluded, 'key'));
+		self::assertSame('no_countable_income', $excluded[0]['detail']['reason']);
+		$receipt = array_values(array_filter($run['lines'], static fn (array $l): bool => $l['kind'] === 'receipt'))[0];
+		self::assertSame(['alloc:1'], $receipt['detail']['eventKeys']);
+		self::assertSame(1, $receipt['documentId']);
+		self::assertSame(1462500, $receipt['detail']['baseCents']);
+
+		$members = self::members($run);
+		self::assertSame([1, 2], array_keys($members));
+		self::assertSame((int)$ind['distributed_total'], $members[1]['productionCents'] + $members[2]['productionCents']);
+		self::assertSame(120 * self::H, $members[1]['seconds']);
+		self::assertSame(50 * self::H, $members[2]['seconds']);
+		$cpf = $members[1];
+		self::assertSame($cpf['productionCents'] - $cpf['allowanceCents'] - $cpf['frraCents'], $cpf['grossCents']);
+		self::assertSame($cpf['grossCents'] - $cpf['inssCents'] - $cpf['irpfCents'] + $cpf['allowanceCents'] - 5000,
+			$cpf['netCents']);
+		self::assertGreaterThan(0, $cpf['inssCents']);
+		self::assertSame(5000, $cpf['otherDiscountsCents']);
+		self::assertSame($cpf['productionCents'] - $cpf['netCents'], $cpf['discountsCents']);
+		self::assertSame([2026, 3], [$cpf['taxYear'], $cpf['taxMonth']]);
+		$cnpj = $members[2];
+		self::assertSame([0, 0, $cnpj['productionCents']], [$cnpj['inssCents'], $cnpj['irpfCents'], $cnpj['netCents']]);
+		// Surplus goes to the members with hours on the internal customer only.
+		self::assertSame(0, $cnpj['surplusCents']);
+	}
+
+	public function testSameInputsReturnTheSameRun(): void {
+		$service = $this->service();
+		$first = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager');
+		$again = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager');
+		self::assertFalse($again['created']);
+		self::assertSame($first['run']['run']['id'], $again['run']['run']['id']);
+		self::assertSame($first['run']['run']['inputHash'], $again['run']['run']['inputHash']);
+		self::assertCount(1, $this->tables['lfcp_runs']);
+	}
+
+	public function testApprovalFreezesAndSupersessionIsExplicit(): void {
+		$service = $this->service();
+		$first = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run']['run']['id'];
+		self::assertFalse($this->hours->isCompetenceClosed(self::SPACE, self::WORKED));
+		$approved = $service->approve(self::SPACE, $first, false, 'synthetic-approver');
+		self::assertSame(['approved', 'synthetic-approver'], [$approved['run']['status'], $approved['run']['approvedBy']]);
+		self::assertTrue($this->hours->isCompetenceClosed(self::SPACE, self::WORKED));
+		$this->expectDomain('run_already_approved', fn () => $service->approve(self::SPACE, $first, true, 'x'));
+		// Same inputs after approval: the approved run itself.
+		self::assertSame($first, $service->calculate(self::SPACE, self::WORKED, 'x')['run']['run']['id']);
+
+		$this->events[] = C::event('journal:4', '2026-04-15', 'in', 100000, null, C::OTHER_INCOME);
+		$second = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager');
+		self::assertTrue($second['created']);
+		$secondId = $second['run']['run']['id'];
+		self::assertSame('approved', $service->get(self::SPACE, $first)['run']['status']);
+		$this->expectDomain('competence_already_approved', fn () => $service->approve(self::SPACE, $secondId, false, 'x'));
+		$service->approve(self::SPACE, $secondId, true, 'synthetic-approver');
+		$old = $service->get(self::SPACE, $first)['run'];
+		self::assertSame(['superseded', $secondId], [$old['status'], $old['supersededBy']]);
+		self::assertSame('approved', $service->get(self::SPACE, $secondId)['run']['status']);
+	}
+
+	public function testApprovalRefusesChangedInputs(): void {
+		$service = $this->service();
+		$id = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run']['run']['id'];
+		$this->events[] = C::event('journal:4', '2026-04-15', 'in', 100000, null, C::OTHER_INCOME);
+		$this->expectDomain('inputs_changed', fn () => $service->approve(self::SPACE, $id, false, 'x'));
+		// A new calculation supersedes the unapproved one.
+		$newer = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run']['run']['id'];
+		$old = $service->get(self::SPACE, $id)['run'];
+		self::assertSame(['superseded', $newer], [$old['status'], $old['supersededBy']]);
+		$this->expectDomain('run_superseded', fn () => $service->approve(self::SPACE, $id, false, 'x'));
+	}
+
+	public function testKernelRefusalBlocksWithoutResults(): void {
+		$this->events[2] = C::event('journal:3', '2026-04-12', 'out', 2500000, null, C::COSTS);
+		$service = $this->service();
+		$run = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run'];
+		self::assertSame('blocked', $run['run']['status']);
+		self::assertContains($run['run']['blockers'][0]['code'], ['customer_costs_above_receipts', 'administrative_base_unavailable']);
+		self::assertSame([], $run['members']);
+		self::assertSame([], $run['indicators']);
+		self::assertNotSame([], $run['lines']);
+		$this->expectDomain('run_blocked', fn () => $service->approve(self::SPACE, $run['run']['id'], false, 'x'));
+	}
+
+	public function testInputBlockersAreReasonCodes(): void {
+		$this->tables['lfcp_overrides'] = [];
+		$run = $this->service()->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run'];
+		self::assertSame('blocked', $run['run']['status']);
+		self::assertSame([['code' => 'customer_cost_without_customer', 'reference' => 'journal:3', 'message' => null]],
+			$run['run']['blockers']);
+	}
+
+	public function testApprovedImportedClosingClosesTheCompetence(): void {
+		$service = $this->service();
+		$draft = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run']['run']['id'];
+		$db = $this->db();
+		$time = $this->createStub(ITimeFactory::class);
+		$time->method('getTime')->willReturn(1775000000);
+		$time->method('getDateTime')->willReturn(new DateTime('2026-04-15'));
+		$import = new HistoricalClosingService($db, $time, new MemberService($db, $this->finance(), $time), $this->repository);
+		$import->import(self::SPACE, 'coop-na-mao', [['competence' => self::WORKED,
+			'members' => [['memberId' => 1, 'hours' => '10', 'production' => '100', 'net' => '90']]]], null, null, null, 'x');
+		self::assertTrue($this->hours->isCompetenceClosed(self::SPACE, self::WORKED));
+		self::assertSame('superseded', $service->get(self::SPACE, $draft)['run']['status']);
+	}
+
+	private function importer(): HistoricalClosingService {
+		$db = $this->db();
+		$time = $this->createStub(ITimeFactory::class);
+		$time->method('getTime')->willReturn(1775000000);
+		$time->method('getDateTime')->willReturn(new DateTime('2026-04-15'));
+		return new HistoricalClosingService($db, $time, new MemberService($db, $this->finance(), $time), $this->repository);
+	}
+
+	/** Run $then once, right after the guard row of $competence is locked (another writer committed first). */
+	private function whenLocked(string $competence, callable $then): void {
+		$done = false;
+		$this->onWrite = static function (array $write) use ($competence, $then, &$done): ?int {
+			if (!$done && $write['op'] === 'update' && $write['table'] === 'lfcp_closings'
+				&& ($write['where']['competence'] ?? null) === $competence && !isset($write['where']['version'])) {
+				$done = true;
+				$then();
+			}
+			return null;
+		};
+	}
+
+	/** @param array<string, mixed> $values */
+	private function concurrentRun(int $id, string $competence, string $status, array $values = []): void {
+		$this->tables['lfcp_runs'][] = $values + ['id' => $id, 'space_id' => self::SPACE, 'competence' => $competence,
+			'revenue_competence' => InputAssembler::shift($competence, 1), 'source' => 'calculated', 'status' => $status,
+			'input_hash' => str_repeat('0', 64), 'kernel_version' => 'x', 'import_source' => null, 'external_key' => null,
+			'blockers' => null, 'warnings' => null, 'created_by' => 'other', 'created_at' => 1, 'approved_by' => null,
+			'approved_at' => null, 'superseded_by' => null, 'superseded_at' => null];
+	}
+
+	public function testConcurrentApprovalOfTheCompetenceIsSeenInsideTheTransaction(): void {
+		$service = $this->service();
+		$id = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run']['run']['id'];
+		// Another approval of the competence commits between our checks and our lock.
+		$this->whenLocked(self::WORKED, function (): void {
+			$this->concurrentRun(900, self::WORKED, 'approved', ['source' => 'imported']);
+			foreach ($this->tables['lfcp_closings'] as $i => $row) {
+				if ($row['competence'] === self::WORKED) {
+					$this->tables['lfcp_closings'][$i]['approved_run_id'] = 900;
+				}
+			}
+		});
+		$this->expectDomain('competence_already_approved', fn () => $service->approve(self::SPACE, $id, false, 'x'));
+		self::assertSame('calculated', $service->get(self::SPACE, $id)['run']['status']);
+		self::assertSame(1, $this->transactions['rollBack']);
+	}
+
+	public function testGuardRowChangedMeanwhileIsConcurrentChange(): void {
+		$service = $this->service();
+		$id = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run']['run']['id'];
+		$this->onWrite = static fn (array $write): ?int => $write['table'] === 'lfcp_closings'
+			&& isset($write['where']['version']) ? 0 : null;
+		$this->expectDomain('concurrent_change', fn () => $service->approve(self::SPACE, $id, false, 'x'));
+		self::assertSame('calculated', $service->get(self::SPACE, $id)['run']['status']);
+		self::assertFalse($this->hours->isCompetenceClosed(self::SPACE, self::WORKED));
+	}
+
+	public function testConcurrentAppropriationCannotExceedTheFaceValue(): void {
+		$service = $this->service();
+		$id = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run']['run']['id'];
+		// Meanwhile another competence's approved run distributed 0.01 of invoice 1 (face 20000.00, all used here).
+		$this->whenLocked(RunRepository::SPACE_LOCK, function (): void {
+			$this->concurrentRun(900, '2026-02', 'approved');
+			$this->tables['lfcp_run_lines'][] = ['id' => 901, 'run_id' => 900, 'space_id' => self::SPACE, 'line_no' => 1,
+				'kind' => 'receipt', 'line_key' => 'document:1', 'identity' => 'document:1', 'document_id' => 1,
+				'journal_id' => null, 'category_id' => null, 'contact_id' => null, 'member_id' => null,
+				'amount_cents' => 1, 'detail' => null];
+		});
+		$this->expectDomain('over_appropriated', fn () => $service->approve(self::SPACE, $id, false, 'x'));
+		self::assertSame('calculated', $service->get(self::SPACE, $id)['run']['status']);
+	}
+
+	public function testConcurrentCalculationOfTheSameInputsReturnsItsRun(): void {
+		$service = $this->service();
+		$first = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run']['run'];
+		$this->events[] = C::event('journal:4', '2026-04-15', 'in', 100000, null, C::OTHER_INCOME);
+		$hash = null;
+		$this->onWrite = function (array $write) use (&$hash): ?int {
+			if ($write['op'] === 'insert' && $write['table'] === 'lfcp_runs') {
+				$hash = $write['values']['input_hash'];
+			}
+			return null;
+		};
+		$second = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run']['run'];
+		self::assertNotSame($first['inputHash'], $second['inputHash']);
+		// The same new inputs again, while a concurrent calculation committed them first.
+		$this->tables['lfcp_runs'] = array_values(array_filter($this->tables['lfcp_runs'],
+			static fn (array $r): bool => $r['id'] !== $second['id']));
+		$this->whenLocked(self::WORKED, function () use ($hash): void {
+			$this->concurrentRun(900, self::WORKED, 'calculated', ['input_hash' => $hash]);
+		});
+		$again = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager');
+		self::assertFalse($again['created']);
+		self::assertSame(900, $again['run']['run']['id']);
+	}
+
+	public function testOverridesOfAnApprovedRunAreRefused(): void {
+		$service = $this->service();
+		$id = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run']['run']['id'];
+		$service->approve(self::SPACE, $id, false, 'synthetic-approver');
+		$db = $this->db();
+		$time = $this->createStub(ITimeFactory::class);
+		$time->method('getTime')->willReturn(1775000000);
+		$overrides = new OverrideService($db, $this->finance(), $time, $this->repository);
+		// journal:3 and document 1 were read by the approved run; April is its revenue month.
+		foreach ([['event', 'journal:3', null], ['event', 'alloc:1', null], ['document', '1', null],
+			['event', 'journal:55', '2026-04']] as [$kind, $key, $competence]) {
+			$this->expectDomain('competence_closed', fn () => $overrides->save(self::SPACE, $kind, $key, $competence,
+				'5', null, null, 'x'));
+		}
+		// An entry no approved run read, moved to an open month, is fine.
+		self::assertSame('2026-06', $overrides->save(self::SPACE, 'event', 'journal:55', '2026-06', null, null, null, 'x')['competence']);
+	}
+
+	private function overrideService(): OverrideService {
+		$db = $this->db();
+		$time = $this->createStub(ITimeFactory::class);
+		$time->method('getTime')->willReturn(1775000000);
+		return new OverrideService($db, $this->finance(), $time, $this->repository);
+	}
+
+	/** @param array<string, mixed> $values */
+	private function overrideRow(int $id, string $kind, string $key, array $values): void {
+		$this->tables['lfcp_overrides'][] = $values + ['id' => $id, 'space_id' => self::SPACE, 'entity_kind' => $kind,
+			'entity_key' => $key, 'competence' => null, 'discount_percent' => null, 'treatment' => null,
+			'customer_contact_id' => null, 'updated_by' => 'synthetic-manager', 'updated_at' => 1767225600];
+	}
+
+	public function testDeletingAnOverrideOfAnApprovedRunIsRefused(): void {
+		$service = $this->service();
+		$id = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run']['run']['id'];
+		$service->approve(self::SPACE, $id, false, 'synthetic-approver');
+		$overrides = $this->overrideService();
+		// Override 1 (customer of journal:3) was read by the approved run: removing it would change it.
+		$this->expectDomain('competence_closed', fn () => $overrides->delete(self::SPACE, 1));
+		self::assertSame([1], array_column($this->tables['lfcp_overrides'], 'id'));
+		// An override no approved run read, outside the approved month, can be removed.
+		$open = $overrides->save(self::SPACE, 'event', 'journal:55', '2026-06', null, null, null, 'x');
+		$overrides->delete(self::SPACE, $open['id']);
+		self::assertSame([1], array_column($this->tables['lfcp_overrides'], 'id'));
+		$this->expectDomain('override_not_found', fn () => $overrides->delete(self::SPACE, $open['id']));
+		// Saves and deletes hold the workspace lock in a transaction.
+		self::assertSame($this->transactions['begin'], $this->transactions['commit'] + $this->transactions['rollBack']);
+		self::assertNotSame([], array_filter($this->writesTo('lfcp_closings'),
+			static fn (array $w): bool => ($w['where']['competence'] ?? null) === RunRepository::SPACE_LOCK));
+	}
+
+	public function testDistinctIsAllowedOnEntriesOfAnApprovedRun(): void {
+		$service = $this->service();
+		$id = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run']['run']['id'];
+		$service->approve(self::SPACE, $id, false, 'synthetic-approver');
+		$overrides = $this->overrideService();
+		// alloc:1 and document 1 were read by the approved run; 'distinct' changes no counting.
+		$event = $overrides->save(self::SPACE, 'event', 'alloc:1', null, null, 'distinct', null, 'x');
+		$document = $overrides->save(self::SPACE, 'document', '1', null, null, 'distinct', null, 'x');
+		self::assertSame(['distinct', 'distinct'], [$event['treatment'], $document['treatment']]);
+		// Replacing it with anything that counts is refused; removing it is fine.
+		$this->expectDomain('competence_closed', fn () => $overrides->save(self::SPACE, 'event', 'alloc:1', null, null,
+			'ignore', null, 'x'));
+		// Replacing a counting override (journal:3's customer) by 'distinct' would drop the customer: refused.
+		$this->expectDomain('competence_closed', fn () => $overrides->save(self::SPACE, 'event', 'journal:3', null, null,
+			'distinct', null, 'x'));
+		$overrides->delete(self::SPACE, $event['id']);
+		$overrides->delete(self::SPACE, $document['id']);
+		self::assertSame([1], array_column($this->tables['lfcp_overrides'], 'id'));
+	}
+
+	public function testCompetenceOfAnApprovedMonthCannotMove(): void {
+		// Document 2 is a draft due in April (an excluded line, not read); journal:56 is booked in April but
+		// was moved to June before the approval; journal:57 has an override into April that was not read.
+		$this->documents[] = C::document(2, 'invoice', C::SERVICES, '2026-04-20', 10000, 0, 'draft');
+		$this->events[] = C::event('journal:56', '2026-04-21', 'in', 10000, null, C::OTHER_INCOME);
+		$this->overrideRow(2, 'event', 'journal:56', ['competence' => '2026-06']);
+		$service = $this->service();
+		$run = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run'];
+		self::assertSame('calculated', $run['run']['status'], json_encode($run['run']['blockers']));
+		$service->approve(self::SPACE, $run['run']['id'], false, 'synthetic-approver');
+		$this->overrideRow(3, 'event', 'journal:57', ['competence' => '2026-04']);
+		$overrides = $this->overrideService();
+		// A draft is not read: fields that do not move it are fine.
+		self::assertSame('7', $overrides->save(self::SPACE, 'document', '2', null, '7', null, null, 'x')['discountPercent']);
+		// Its natural month is the approved revenue month: no competence may take it out.
+		$this->expectDomain('competence_closed', fn () => $overrides->save(self::SPACE, 'document', '2', '2026-06', null,
+			null, null, 'x'));
+		// journal:56 would return to April (its booking month) when cleared or moved again.
+		$this->expectDomain('competence_closed', fn () => $overrides->delete(self::SPACE, 2));
+		$this->expectDomain('competence_closed', fn () => $overrides->save(self::SPACE, 'event', 'journal:56', null, '5',
+			null, null, 'x'));
+		$this->expectDomain('competence_closed', fn () => $overrides->save(self::SPACE, 'event', 'journal:56', '2026-07',
+			null, null, null, 'x'));
+		// Unchanged competence: other fields may change.
+		self::assertSame('5', $overrides->save(self::SPACE, 'event', 'journal:56', '2026-06', '5', null, null, 'x')['discountPercent']);
+		// journal:57's old effective month is the approved one.
+		$this->expectDomain('competence_closed', fn () => $overrides->delete(self::SPACE, 3));
+		$this->expectDomain('competence_closed', fn () => $overrides->save(self::SPACE, 'event', 'journal:57', '2026-06',
+			null, null, null, 'x'));
+	}
+
+	public function testOverrideSavedBeforeTheApprovalLockIsInputsChanged(): void {
+		$service = $this->service();
+		$id = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run']['run']['id'];
+		// An override is committed between the assembly and the approval's workspace lock.
+		$this->whenLocked(RunRepository::SPACE_LOCK, function (): void {
+			$this->overrideRow(9, 'event', 'journal:2', ['discount_percent' => '5']);
+		});
+		$this->expectDomain('inputs_changed', fn () => $service->approve(self::SPACE, $id, false, 'x'));
+		self::assertSame('calculated', $service->get(self::SPACE, $id)['run']['status']);
+	}
+
+	public function testGuardRowCreatedConcurrentlyIsNotAConflict(): void {
+		$service = $this->service();
+		$id = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run']['run']['id'];
+		$this->tables['lfcp_closings'] = [];
+		// Another writer creates the guard rows right before our insert-if-missing.
+		$this->onWrite = function (array $write): ?int {
+			if ($write['op'] === 'insertIgnore') {
+				$this->tables['lfcp_closings'][] = ['space_id' => self::SPACE, 'competence' => $write['values']['competence'],
+					'approved_run_id' => null, 'version' => 3];
+			}
+			return null;
+		};
+		self::assertSame('approved', $service->approve(self::SPACE, $id, false, 'x')['run']['status']);
+		self::assertCount(2, $this->tables['lfcp_closings']);
+	}
+
+	public function testDeadlockAndLockWaitTimeoutAreConcurrentChange(): void {
+		foreach ([\OCP\DB\Exception::REASON_DEADLOCK, \OCP\DB\Exception::REASON_LOCK_WAIT_TIMEOUT] as $reason) {
+			$this->setUp();
+			$service = $this->service();
+			$id = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run']['run']['id'];
+			$this->onWrite = static function (array $write) use ($reason): ?int {
+				if ($write['table'] === 'lfcp_closings' && $write['op'] === 'update') {
+					throw new class('synthetic lock failure', $reason) extends \OCP\DB\Exception {
+						public function __construct(string $message, private int $reason) {
+							parent::__construct($message);
+						}
+
+						public function getReason(): ?int {
+							return $this->reason;
+						}
+					};
+				}
+				return null;
+			};
+			$this->expectDomain('concurrent_change', fn () => $service->approve(self::SPACE, $id, false, 'x'));
+			self::assertSame('calculated', $service->get(self::SPACE, $id)['run']['status']);
+			$this->onWrite = null;
+		}
+	}
+
+	public function testReplayOfASupersededImportReportsItsStatus(): void {
+		$service = $this->service();
+		$import = $this->importer();
+		$closings = [['competence' => self::WORKED,
+			'members' => [['memberId' => 1, 'hours' => '10', 'production' => '100', 'net' => '90']]]];
+		$imported = $import->import(self::SPACE, 'coop-na-mao', $closings, null, null, null, 'x')['result']['closings'][0];
+		self::assertSame([false, 'approved'], [$imported['replayed'], $imported['status']]);
+		$id = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run']['run']['id'];
+		$service->approve(self::SPACE, $id, true, 'synthetic-approver');
+		$replay = $import->import(self::SPACE, 'coop-na-mao', $closings, null, null, null, 'x');
+		self::assertFalse($replay['created']);
+		self::assertSame([[$imported['runId'], true, 'superseded']], array_map(static fn (array $c): array =>
+			[$c['runId'], $c['replayed'], $c['status']], $replay['result']['closings']));
+	}
+
+	public function testImportedAppropriationIsNeverDistributedAgain(): void {
+		$service = $this->service();
+		$import = $this->importer();
+		// February closed elsewhere and already distributed 15000.00 of invoice 1 (face 20000.00).
+		$import->import(self::SPACE, 'coop-na-mao', [['competence' => '2026-02',
+			'members' => [['memberId' => 1, 'hours' => '10', 'production' => '100', 'net' => '90']],
+			'appropriations' => [['documentId' => 1, 'cents' => 1500000]]]], null, null, null, 'x');
+		self::assertSame(['document:1' => 1500000], $this->repository->appropriated(self::SPACE, self::WORKED));
+		$run = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run'];
+		self::assertSame('500000', self::indicators($run)['total_receipts']);
+	}
+
+	public function testAppropriationAboveTheFaceExcludesWithAWarning(): void {
+		$service = $this->service();
+		// February's imported closing distributed more than invoice 1's face (20000.00), and a standalone journal.
+		$this->importer()->import(self::SPACE, 'coop-na-mao', [['competence' => '2026-02',
+			'members' => [['memberId' => 1, 'hours' => '10', 'production' => '100', 'net' => '90']],
+			'appropriations' => [['documentId' => 1, 'cents' => 2000001], ['eventKey' => 'journal:77', 'cents' => 100]]]],
+			null, null, null, 'x');
+		// The month's other money: a customer receipt journal of 20000.00.
+		$this->events[] = C::event('journal:4', '2026-04-15', 'in', 2000000, null, C::SERVICES);
+		$this->overrideRow(2, 'event', 'journal:4', ['customer_contact_id' => C::CUSTOMER]);
+		$run = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run'];
+		self::assertSame('calculated', $run['run']['status'], json_encode($run['run']['blockers']));
+		self::assertSame([['code' => 'over_appropriated_prior', 'reference' => 'document:1']], $run['run']['warnings']);
+		self::assertSame('2000000', self::indicators($run)['total_receipts']);
+		$line = array_values(array_filter($run['lines'], static fn (array $l): bool => $l['key'] === 'document:1'))[0];
+		self::assertSame(['excluded', 'already_appropriated'], [$line['kind'], $line['detail']['reason']]);
+		// The imported appropriation line of journal:77 is read by an approved run.
+		$this->expectDomain('competence_closed', fn () => $this->overrideService()->save(self::SPACE, 'event', 'journal:77',
+			null, '5', null, null, 'x'));
+	}
+
+	private function expectDomain(string $code, callable $call): void {
+		try {
+			$call();
+			self::fail('expected ' . $code);
+		} catch (DomainException $e) {
+			self::assertSame($code, $e->getMessage());
+		}
+	}
+}

@@ -9,7 +9,7 @@ Optional [LibreFinance](https://github.com/LibreCodeCoop/librefinance) extension
 
 It replaces the LibreCode [`producao-cooperativista`](https://github.com/LibreCodeCoop/producao-cooperativista) ETL with the same economic rules, now reading and writing LibreFinance data instead of Akaunting.
 
-**Development preview.** This version contains the exact calculation kernel, the module settings, the cooperative members and the worked hours (CSV and Kimai imports); it does not read workspace financial data or publish documents yet.
+**Development preview.** This version contains the exact calculation kernel, the module settings, the cooperative members, the worked hours (CSV and Kimai imports), the production runs with their calculation memory read from the workspace's LibreFinance data, and the import of historical closings; it does not publish documents yet.
 
 ## What is calculated
 
@@ -28,7 +28,7 @@ JSON API under `/apps/librefinance_coop_production/api/spaces/{spaceId}` ([opena
 
 | Route | Purpose |
 | --- | --- |
-| `GET`, `PUT /settings` | Reference percent (25), fee cap multiplier (2), hours per day (8), FRRA divisor (12), allowance percent (20), internal customer contacts, production categories, payment day. `PUT` replaces all settings; omitted fields take the defaults |
+| `GET`, `PUT /settings` | Reference percent (25), fee cap multiplier (2), hours per day (8), FRRA divisor (12), allowance percent (20), internal customer contacts, production categories, payment day, and the category roles (customer costs, internal expenses, surplus, capital; each the root of a subtree). `PUT` replaces all settings; omitted fields take the defaults |
 | `GET /members[?competence=YYYY-MM]` | Members with the terms valid in the competence (or the latest terms) |
 | `POST /members` | Register a member linked to an active LibreFinance contact, with CPF or numeric/alphanumeric CNPJ (check digits verified) and its first terms |
 | `GET /members/{memberId}` | Member and the full history of its terms |
@@ -52,6 +52,26 @@ Hours are stored per competence, member and customer contact in seconds, with th
 | `GET /kimai/links`, `PUT /members/{memberId}/kimai` | Link of each member to the Kimai user value of the configured field |
 
 Kimai imports follow the legacy ETL (see [docs/CALCULATION.md](docs/CALCULATION.md#worked-and-contracted-hours-kimai)): external customers' hours count only on projects with a time budget that are active in the month, internal customers' on every project; the contract of a project is the greatest of its worked time, its budget and its customer's budget, and a customer takes the contract of its first legacy row. Kimai's `budgetType` is ignored, as in the legacy.
+
+## Production runs
+
+A run calculates one worked competence from the revenue month's LibreFinance data (read-only `FinanceApi`: cash events, documents, categories), the overrides, the member terms and the hours; see [docs/CALCULATION.md](docs/CALCULATION.md#inputs-from-librefinance). Statuses: `calculated`, `blocked` (reason codes, no results), `approved` (immutable, closes the competence's hours), `superseded`.
+
+| Route | Purpose |
+| --- | --- |
+| `POST /competences/{YYYY-MM}/runs` | Calculate; same inputs as an existing run return it (`200`), otherwise a new run (`201`) |
+| `GET /runs[?competence=YYYY-MM]` | Runs, newest first |
+| `GET /runs/{runId}` | Full calculation memory: indicators with formulas, input lines with their core ids, member statements |
+| `GET /runs/{runId}/members/{memberId}` | One member's statement (hours, production, FRRA, allowance, gross, INSS, IRPF, discounts, net) |
+| `POST /runs/{runId}/approve` | Approve (inputs re-checked; `supersede: true` to replace an approved run) |
+| `GET`, `PUT /overrides`, `DELETE /overrides/{id}` | Competence, fixed discount, treatment (`include_pending`, `ignore`, `distinct`) and contract customer of a core cash event or document; refused (`competence_closed`) when it would change what an approved run read, except `distinct` |
+| `POST /closings/import` | Import closings of another system as approved runs ([docs/HISTORICAL-CLOSINGS.md](docs/HISTORICAL-CLOSINGS.md)) |
+
+The runs need the LibreFinance core read API for modules (`FinanceApi::cashEvents`, `documents`, `categoryTree`); with an older core, calculation answers `422 core_read_api_unavailable`.
+
+## Upgrade notes
+
+- Category roles may no longer overlap: saving the settings refuses a category that is given two roles, or that sits inside the subtree of another role's root (`422 overlapping_category_roles`). Settings saved before this check keep working until the next save, which has to remove the overlap first.
 
 ## Requirements
 

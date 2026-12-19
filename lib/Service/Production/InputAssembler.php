@@ -1,0 +1,316 @@
+<?php
+/**
+ * SPDX-FileCopyrightText: 2026 LibreCode Coop and contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+declare(strict_types=1);
+
+namespace OCA\LibreFinanceCooperativeProduction\Service\Production;
+
+use Composer\InstalledVersions;
+use DateTimeImmutable;
+use DomainException;
+use OCA\LibreFinance\PublicAPI\FinanceApi;
+use OCA\LibreFinanceCooperativeProduction\AppInfo\Application;
+use OCA\LibreFinanceCooperativeProduction\Domain\Calculation\CompetenceInput;
+use OCA\LibreFinanceCooperativeProduction\Domain\Member\Competence;
+use OCA\LibreFinanceCooperativeProduction\Domain\Member\TaxId;
+use OCA\LibreFinanceCooperativeProduction\Domain\Production\Formulas;
+use OCA\LibreFinanceCooperativeProduction\Domain\Production\InputClassifier;
+use OCA\LibreFinanceCooperativeProduction\Service\HoursService;
+use OCA\LibreFinanceCooperativeProduction\Service\MemberService;
+use OCA\LibreFinanceCooperativeProduction\Service\SettingsService;
+
+/**
+ * Builds the kernel input of one worked competence of a workspace from the
+ * LibreFinance core (read-only FinanceApi readers), the module overrides, the
+ * member terms valid in the competence and the imported hours, and hashes
+ * everything that can change the result. Never writes.
+ *
+ * The revenue month is the month after the worked one. Cash events are read
+ * from WINDOW_MONTHS before to WINDOW_MONTHS after it, so an override may move
+ * an entry by up to that many months; an override for the month whose entry
+ * was not read blocks the run (override_outside_window).
+ */
+final class InputAssembler {
+	public const WINDOW_MONTHS = 3;
+	/** Drafts and cancelled documents are read only to show them as excluded lines. */
+	private const DUE_STATUSES = ['draft', 'issued', 'partially_paid', 'paid', 'cancelled'];
+
+	public function __construct(
+		private FinanceApi $finance,
+		private SettingsService $settings,
+		private OverrideService $overrides,
+		private MemberService $members,
+		private HoursService $hours,
+		private RunRepository $runs,
+		private InputClassifier $classifier = new InputClassifier(),
+	) {
+	}
+
+	/**
+	 * @return array{competence: string, revenueCompetence: string, input: ?CompetenceInput,
+	 *     lines: list<array<string, mixed>>, blockers: list<array{code: string, reference: string}>,
+	 *     warnings: list<array{code: string, reference: string}>,
+	 *     members: array<int, array{taxId: string, dependents: int, weight: string, capitalDeductionMinor: int}>,
+	 *     policy: array{frraDivisor: int, allowancePercent: string}, hash: string,
+	 *     overrides: array<string, array{competence: ?string, discountPercent: ?string, treatment: ?string, customerContactId: ?int}>}
+	 */
+	public function assemble(int $spaceId, string $competence): array {
+		$competence = Competence::parse($competence);
+		if (!method_exists($this->finance, 'cashEvents')) {
+			throw new DomainException('core_read_api_unavailable');
+		}
+		$revenue = self::shift($competence, 1);
+		$from = self::shift($revenue, -self::WINDOW_MONTHS) . '-01';
+		$through = (new DateTimeImmutable(self::shift($revenue, self::WINDOW_MONTHS) . '-01'))->format('Y-m-t');
+		$settings = $this->settings->settings($spaceId);
+		$roles = $this->settings->roles($spaceId);
+		$blockers = [];
+		$warnings = [];
+
+		$categories = [];
+		$after = 0;
+		do {
+			$page = $this->finance->categoryTree($spaceId, Application::APP_ID, $after);
+			foreach ($page['categories'] as $c) {
+				$categories[(int)$c['id']] = ['kind' => (string)$c['kind'],
+					'parentId' => $c['parentId'] === null ? null : (int)$c['parentId']];
+			}
+			$after = $page['nextAfterId'];
+		} while ($after !== null);
+
+		$events = [];
+		$foreign = [];
+		$cursor = null;
+		$precisionChecked = false;
+		do {
+			$page = $this->finance->cashEvents($spaceId, Application::APP_ID, $from, $through, $cursor);
+			array_push($events, ...$page['events']);
+			foreach ($page['skippedForeignCurrencyKeys'] ?? [] as $key) {
+				$foreign[(string)$key] = true;
+			}
+			if (($page['skippedForeignCurrency'] ?? 0) > count($page['skippedForeignCurrencyKeys'] ?? [])) {
+				// More skipped rows than keys listed: some cannot be overridden.
+				$blockers[] = ['code' => 'foreign_currency_event', 'reference' => 'unlisted'];
+			}
+			if (!$precisionChecked && ($page['currencyPrecision'] ?? null) !== 2) {
+				// Money is integer cents: an unknown (null) or other precision never passes.
+				$blockers[] = ['code' => 'unsupported_currency_precision',
+					'reference' => (string)($page['currency'] ?? '')];
+				$precisionChecked = true;
+			}
+			$cursor = $page['nextCursor'];
+		} while ($cursor !== null);
+		$overrides = $this->overrides->forClassifier($spaceId);
+		foreach (array_keys($foreign) as $key) {
+			// The skipped event's date is unknown: it blocks unless an override
+			// ignores it or moves it out of the revenue month.
+			$override = $overrides['event:' . $key] ?? null;
+			if (($override['treatment'] ?? null) === 'ignore'
+				|| (($override['competence'] ?? null) !== null && $override['competence'] !== $revenue)) {
+				$warnings[] = ['code' => 'foreign_currency_event_overridden', 'reference' => (string)$key];
+				continue;
+			}
+			$blockers[] = ['code' => 'foreign_currency_event', 'reference' => (string)$key];
+		}
+
+		$documentIds = [];
+		foreach ($events as $e) {
+			if ($e['documentId'] !== null) {
+				$documentIds[(int)$e['documentId']] = true;
+			}
+		}
+		$documents = [];
+		foreach (array_chunk(array_keys($documentIds), 500) as $chunk) {
+			foreach ($this->finance->documents($spaceId, Application::APP_ID, $chunk)['documents'] as $d) {
+				$documents[(int)$d['id']] = $d;
+			}
+		}
+		$due = [];
+		$after = 0;
+		do {
+			$page = $this->finance->documents($spaceId, Application::APP_ID, [], null, $from, $through,
+				self::DUE_STATUSES, $after);
+			array_push($due, ...$page['documents']);
+			$after = $page['nextAfterId'];
+		} while ($after !== null);
+
+		$classified = $this->classifier->classify($revenue, $events, $documents, $due, $categories, [
+			'production' => $settings->productionCategoryIds,
+			'customerCost' => $roles->customerCostCategoryIds,
+			'internalExpense' => $roles->internalExpenseCategoryIds,
+			'surplus' => $roles->surplusCategoryIds,
+			'capital' => $roles->capitalCategoryIds,
+		], $overrides, $this->runs->appropriated($spaceId, $competence));
+		array_push($blockers, ...$classified['blockers']);
+		array_push($warnings, ...$classified['warnings']);
+		$lines = $classified['lines'];
+
+		// Legacy revenue filter (clientesContabilizaveis): external customers
+		// count hours only when they have a customer receipt in the month.
+		$internal = array_fill_keys($settings->internalContactIds, true);
+		$countable = [];
+		foreach ($lines as $line) {
+			if ($line['kind'] === InputClassifier::KIND_RECEIPT && $line['amountCents'] > 0) {
+				$countable[(int)$line['contactId']] = true;
+			}
+		}
+		$terms = [];
+		foreach ($this->members->list($spaceId, $competence)['members'] as $entry) {
+			$terms[$entry['member']['id']] = $entry;
+		}
+		$work = [];
+		$internalMembers = [];
+		$members = [];
+		foreach ($this->hours->kernelWork($spaceId, $competence) as $row) {
+			$contact = (int)$row['customer'];
+			$memberId = (int)$row['member'];
+			$detail = ['seconds' => $row['seconds'], 'weight' => $row['weight'],
+				'contractedSeconds' => $row['contractedSeconds'], 'internal' => isset($internal[$contact])];
+			$workLine = ['kind' => 'work', 'key' => 'work:' . $contact . ':' . $memberId, 'identity' => null,
+				'eventKeys' => [], 'documentId' => null, 'journalId' => null, 'categoryId' => null,
+				'contactId' => $contact, 'memberId' => $memberId, 'bookedOn' => null, 'amountCents' => 0,
+				'fixedDiscountPercent' => null, 'reason' => null, 'detail' => $detail];
+			if (!isset($internal[$contact]) && !isset($countable[$contact])) {
+				$workLine['kind'] = InputClassifier::KIND_EXCLUDED;
+				$workLine['reason'] = 'no_countable_income';
+				$lines[] = $workLine;
+				continue;
+			}
+			$lines[] = $workLine;
+			$work[] = $row;
+			if (isset($internal[$contact])) {
+				$internalMembers[(string)$memberId] = true;
+			}
+			$entry = $terms[$memberId] ?? null;
+			if ($entry === null || $entry['version'] === null) {
+				$blockers[] = ['code' => 'member_terms_missing', 'reference' => (string)$memberId];
+				continue;
+			}
+			if (!$entry['active']) {
+				$blockers[] = ['code' => 'member_inactive', 'reference' => (string)$memberId];
+			}
+			$members[$memberId] = ['taxId' => TaxId::parse($entry['member']['taxId'])->digits,
+				'dependents' => $entry['version']['dependents'], 'weight' => $entry['version']['weight'],
+				'capitalDeductionMinor' => $entry['version']['capitalDeductionMinor']];
+		}
+		ksort($members);
+		$internalMembers = array_keys($internalMembers);
+		sort($internalMembers, SORT_STRING);
+		$internalMembers = array_map('strval', $internalMembers);
+
+		// Tax period boundary (legacy docs/tax-period-boundary.md): the taxes use
+		// the tables of the worked month; publication must be reviewed when the
+		// expected payment (two months later) falls in another year.
+		$natural = array_filter($members, static fn (array $m): bool => strlen($m['taxId']) === 11);
+		if ($natural !== [] && substr(self::shift($competence, 2), 0, 4) !== substr($competence, 0, 4)) {
+			$warnings[] = ['code' => 'tax_year_boundary', 'reference' => self::shift($competence, 2)];
+		}
+
+		$input = null;
+		if ($blockers === []) {
+			$input = new CompetenceInput(
+				competence: $revenue,
+				receipts: $classified['receipts'],
+				customerCosts: $classified['customerCosts'],
+				internalExpenses: $classified['internalExpenses'],
+				work: $work,
+				internalMembers: $internalMembers,
+				surplusDistributed: $classified['surplus'],
+				referencePercent: $settings->referencePercent,
+				capMultiplier: $settings->capMultiplier,
+				businessDays: self::businessDays($competence),
+				hoursPerDay: $settings->hoursPerDay,
+			);
+		}
+		$policy = ['frraDivisor' => $settings->frraDivisor, 'allowancePercent' => $settings->allowancePercent];
+		$hash = hash('sha256', json_encode([
+			'kernel' => Formulas::KERNEL_VERSION,
+			'impostos' => self::impostosReference(),
+			'competence' => $competence,
+			'revenueCompetence' => $revenue,
+			'settings' => $settings->toArray(),
+			'roles' => $roles->toArray(),
+			'receipts' => $classified['receipts'],
+			'customerCosts' => $classified['customerCosts'],
+			'internalExpenses' => $classified['internalExpenses'],
+			'surplus' => $classified['surplus'],
+			'work' => $work,
+			'internalMembers' => $internalMembers,
+			'members' => $members,
+			'lines' => $lines,
+			'blockers' => $blockers,
+			'warnings' => $warnings,
+		], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+
+		return [
+			'competence' => $competence,
+			'revenueCompetence' => $revenue,
+			'input' => $input,
+			'lines' => $lines,
+			'blockers' => $blockers,
+			'warnings' => $warnings,
+			'members' => $members,
+			'policy' => $policy,
+			'hash' => $hash,
+			'overrides' => $overrides,
+		];
+	}
+
+	/**
+	 * Installed librecodecoop/impostos (commit reference, else version): the
+	 * INSS/IRPF tables live there, so another release changes the result.
+	 * Without Composer's runtime API the app's vendor/composer/installed.json,
+	 * then the package's own composer.json version, are read; 'unknown' when
+	 * none tells (never null, so the hash always carries the field).
+	 */
+	public static function impostosReference(): string {
+		$package = 'librecodecoop/impostos';
+		if (class_exists(InstalledVersions::class) && InstalledVersions::isInstalled($package)) {
+			$reference = InstalledVersions::getReference($package) ?? InstalledVersions::getPrettyVersion($package);
+			if ($reference !== null && $reference !== '') {
+				return $reference;
+			}
+		}
+		$vendor = dirname(__DIR__, 3) . '/vendor';
+		$installed = self::readJson($vendor . '/composer/installed.json');
+		foreach ($installed['packages'] ?? (array_is_list($installed) ? $installed : []) as $p) {
+			if (is_array($p) && ($p['name'] ?? null) === $package) {
+				$reference = $p['dist']['reference'] ?? $p['source']['reference'] ?? $p['version'] ?? null;
+				if (is_string($reference) && $reference !== '') {
+					return $reference;
+				}
+			}
+		}
+		$version = self::readJson($vendor . '/' . $package . '/composer.json')['version'] ?? null;
+		return is_string($version) && $version !== '' ? $version : 'unknown';
+	}
+
+	/** @return array<mixed> */
+	private static function readJson(string $path): array {
+		$raw = is_file($path) ? file_get_contents($path) : false;
+		$data = $raw === false ? null : json_decode($raw, true);
+		return is_array($data) ? $data : [];
+	}
+
+	/** YYYY-MM shifted by a number of months. */
+	public static function shift(string $competence, int $months): string {
+		[$year, $month] = array_map('intval', explode('-', $competence));
+		$index = $year * 12 + ($month - 1) + $months;
+		return sprintf('%04d-%02d', intdiv($index, 12), $index % 12 + 1);
+	}
+
+	/** Weekdays (Monday to Friday) of the month; holidays are not known here. */
+	public static function businessDays(string $competence): int {
+		$day = new DateTimeImmutable($competence . '-01');
+		$days = (int)$day->format('t');
+		$count = 0;
+		for ($i = 0; $i < $days; $i++) {
+			if ((int)$day->modify('+' . $i . ' days')->format('N') <= 5) {
+				$count++;
+			}
+		}
+		return $count;
+	}
+}

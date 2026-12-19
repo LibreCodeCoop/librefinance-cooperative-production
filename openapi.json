@@ -20,6 +20,63 @@
             }
         },
         "schemas": {
+            "ClosingImport": {
+                "type": "object",
+                "required": [
+                    "source",
+                    "closings"
+                ],
+                "properties": {
+                    "source": {
+                        "type": "string"
+                    },
+                    "closings": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/ClosingResult"
+                        }
+                    }
+                }
+            },
+            "ClosingResult": {
+                "type": "object",
+                "required": [
+                    "competence",
+                    "externalKey",
+                    "runId",
+                    "replayed",
+                    "status",
+                    "memberCount"
+                ],
+                "properties": {
+                    "competence": {
+                        "type": "string"
+                    },
+                    "externalKey": {
+                        "type": "string"
+                    },
+                    "runId": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "replayed": {
+                        "type": "boolean"
+                    },
+                    "status": {
+                        "type": "string",
+                        "enum": [
+                            "calculated",
+                            "blocked",
+                            "approved",
+                            "superseded"
+                        ]
+                    },
+                    "memberCount": {
+                        "type": "integer",
+                        "format": "int64"
+                    }
+                }
+            },
             "CustomerMapping": {
                 "type": "object",
                 "required": [
@@ -646,6 +703,519 @@
                     }
                 }
             },
+            "Override": {
+                "type": "object",
+                "required": [
+                    "id",
+                    "entityKind",
+                    "entityKey",
+                    "competence",
+                    "discountPercent",
+                    "treatment",
+                    "customerContactId",
+                    "updatedBy",
+                    "updatedAt"
+                ],
+                "properties": {
+                    "id": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "entityKind": {
+                        "type": "string",
+                        "enum": [
+                            "event",
+                            "document"
+                        ]
+                    },
+                    "entityKey": {
+                        "type": "string"
+                    },
+                    "competence": {
+                        "type": "string",
+                        "nullable": true
+                    },
+                    "discountPercent": {
+                        "type": "string",
+                        "nullable": true
+                    },
+                    "treatment": {
+                        "type": "string",
+                        "nullable": true,
+                        "enum": [
+                            "include_pending",
+                            "ignore",
+                            "distinct"
+                        ]
+                    },
+                    "customerContactId": {
+                        "type": "integer",
+                        "format": "int64",
+                        "nullable": true
+                    },
+                    "updatedBy": {
+                        "type": "string"
+                    },
+                    "updatedAt": {
+                        "type": "integer",
+                        "format": "int64"
+                    }
+                }
+            },
+            "OverrideList": {
+                "type": "object",
+                "required": [
+                    "overrides"
+                ],
+                "properties": {
+                    "overrides": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/Override"
+                        }
+                    }
+                }
+            },
+            "Run": {
+                "type": "object",
+                "required": [
+                    "id",
+                    "competence",
+                    "revenueCompetence",
+                    "source",
+                    "status",
+                    "inputHash",
+                    "kernelVersion",
+                    "importSource",
+                    "externalKey",
+                    "blockers",
+                    "warnings",
+                    "createdBy",
+                    "createdAt",
+                    "approvedBy",
+                    "approvedAt",
+                    "supersededBy",
+                    "supersededAt"
+                ],
+                "properties": {
+                    "id": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "competence": {
+                        "type": "string"
+                    },
+                    "revenueCompetence": {
+                        "type": "string"
+                    },
+                    "source": {
+                        "type": "string",
+                        "enum": [
+                            "calculated",
+                            "imported"
+                        ]
+                    },
+                    "status": {
+                        "type": "string",
+                        "enum": [
+                            "calculated",
+                            "blocked",
+                            "approved",
+                            "superseded"
+                        ]
+                    },
+                    "inputHash": {
+                        "type": "string"
+                    },
+                    "kernelVersion": {
+                        "type": "string"
+                    },
+                    "importSource": {
+                        "type": "string",
+                        "nullable": true
+                    },
+                    "externalKey": {
+                        "type": "string",
+                        "nullable": true
+                    },
+                    "blockers": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/RunReason"
+                        }
+                    },
+                    "warnings": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/RunWarning"
+                        }
+                    },
+                    "createdBy": {
+                        "type": "string"
+                    },
+                    "createdAt": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "approvedBy": {
+                        "type": "string",
+                        "nullable": true
+                    },
+                    "approvedAt": {
+                        "type": "integer",
+                        "format": "int64",
+                        "nullable": true
+                    },
+                    "supersededBy": {
+                        "type": "integer",
+                        "format": "int64",
+                        "nullable": true
+                    },
+                    "supersededAt": {
+                        "type": "integer",
+                        "format": "int64",
+                        "nullable": true
+                    }
+                }
+            },
+            "RunDetail": {
+                "type": "object",
+                "required": [
+                    "run",
+                    "indicators",
+                    "lines",
+                    "members",
+                    "memberFormulas"
+                ],
+                "properties": {
+                    "run": {
+                        "$ref": "#/components/schemas/Run"
+                    },
+                    "indicators": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/RunIndicator"
+                        }
+                    },
+                    "lines": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/RunLine"
+                        }
+                    },
+                    "members": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/RunMember"
+                        }
+                    },
+                    "memberFormulas": {
+                        "type": "object",
+                        "additionalProperties": {
+                            "type": "string"
+                        }
+                    }
+                }
+            },
+            "RunIndicator": {
+                "type": "object",
+                "required": [
+                    "key",
+                    "value",
+                    "unit",
+                    "formula"
+                ],
+                "properties": {
+                    "key": {
+                        "type": "string"
+                    },
+                    "value": {
+                        "type": "string"
+                    },
+                    "unit": {
+                        "type": "string"
+                    },
+                    "formula": {
+                        "type": "string",
+                        "nullable": true
+                    }
+                }
+            },
+            "RunLine": {
+                "type": "object",
+                "required": [
+                    "lineNo",
+                    "kind",
+                    "key",
+                    "identity",
+                    "documentId",
+                    "journalId",
+                    "categoryId",
+                    "contactId",
+                    "memberId",
+                    "amountCents",
+                    "detail"
+                ],
+                "properties": {
+                    "lineNo": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "kind": {
+                        "type": "string"
+                    },
+                    "key": {
+                        "type": "string"
+                    },
+                    "identity": {
+                        "type": "string",
+                        "nullable": true
+                    },
+                    "documentId": {
+                        "type": "integer",
+                        "format": "int64",
+                        "nullable": true
+                    },
+                    "journalId": {
+                        "type": "integer",
+                        "format": "int64",
+                        "nullable": true
+                    },
+                    "categoryId": {
+                        "type": "integer",
+                        "format": "int64",
+                        "nullable": true
+                    },
+                    "contactId": {
+                        "type": "integer",
+                        "format": "int64",
+                        "nullable": true
+                    },
+                    "memberId": {
+                        "type": "integer",
+                        "format": "int64",
+                        "nullable": true
+                    },
+                    "amountCents": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "detail": {
+                        "type": "object",
+                        "additionalProperties": {
+                            "type": "object"
+                        }
+                    }
+                }
+            },
+            "RunList": {
+                "type": "object",
+                "required": [
+                    "competence",
+                    "runs"
+                ],
+                "properties": {
+                    "competence": {
+                        "type": "string",
+                        "nullable": true
+                    },
+                    "runs": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/Run"
+                        }
+                    }
+                }
+            },
+            "RunMember": {
+                "type": "object",
+                "required": [
+                    "memberId",
+                    "taxId",
+                    "seconds",
+                    "shifts",
+                    "weight",
+                    "dependents",
+                    "productionCents",
+                    "surplusCents",
+                    "frraCents",
+                    "allowanceCents",
+                    "grossCents",
+                    "taxableCents",
+                    "inssCents",
+                    "irpfBaseCents",
+                    "irpfCents",
+                    "otherDiscountsCents",
+                    "discountsCents",
+                    "netCents",
+                    "transferCents",
+                    "taxYear",
+                    "taxMonth"
+                ],
+                "properties": {
+                    "memberId": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "taxId": {
+                        "type": "string"
+                    },
+                    "seconds": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "shifts": {
+                        "type": "integer",
+                        "format": "int64",
+                        "nullable": true
+                    },
+                    "weight": {
+                        "type": "string",
+                        "nullable": true
+                    },
+                    "dependents": {
+                        "type": "integer",
+                        "format": "int64",
+                        "nullable": true
+                    },
+                    "productionCents": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "surplusCents": {
+                        "type": "integer",
+                        "format": "int64",
+                        "nullable": true
+                    },
+                    "frraCents": {
+                        "type": "integer",
+                        "format": "int64",
+                        "nullable": true
+                    },
+                    "allowanceCents": {
+                        "type": "integer",
+                        "format": "int64",
+                        "nullable": true
+                    },
+                    "grossCents": {
+                        "type": "integer",
+                        "format": "int64",
+                        "nullable": true
+                    },
+                    "taxableCents": {
+                        "type": "integer",
+                        "format": "int64",
+                        "nullable": true
+                    },
+                    "inssCents": {
+                        "type": "integer",
+                        "format": "int64",
+                        "nullable": true
+                    },
+                    "irpfBaseCents": {
+                        "type": "integer",
+                        "format": "int64",
+                        "nullable": true
+                    },
+                    "irpfCents": {
+                        "type": "integer",
+                        "format": "int64",
+                        "nullable": true
+                    },
+                    "otherDiscountsCents": {
+                        "type": "integer",
+                        "format": "int64",
+                        "nullable": true
+                    },
+                    "discountsCents": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "netCents": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "transferCents": {
+                        "type": "integer",
+                        "format": "int64",
+                        "nullable": true
+                    },
+                    "taxYear": {
+                        "type": "integer",
+                        "format": "int64",
+                        "nullable": true
+                    },
+                    "taxMonth": {
+                        "type": "integer",
+                        "format": "int64",
+                        "nullable": true
+                    }
+                }
+            },
+            "RunReason": {
+                "type": "object",
+                "required": [
+                    "code",
+                    "reference",
+                    "message"
+                ],
+                "properties": {
+                    "code": {
+                        "type": "string"
+                    },
+                    "reference": {
+                        "type": "string"
+                    },
+                    "message": {
+                        "type": "string",
+                        "nullable": true
+                    }
+                }
+            },
+            "RunStatement": {
+                "type": "object",
+                "required": [
+                    "run",
+                    "member",
+                    "work",
+                    "formulas"
+                ],
+                "properties": {
+                    "run": {
+                        "$ref": "#/components/schemas/Run"
+                    },
+                    "member": {
+                        "$ref": "#/components/schemas/RunMember"
+                    },
+                    "work": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/RunLine"
+                        }
+                    },
+                    "formulas": {
+                        "type": "object",
+                        "additionalProperties": {
+                            "type": "string"
+                        }
+                    }
+                }
+            },
+            "RunWarning": {
+                "type": "object",
+                "required": [
+                    "code",
+                    "reference"
+                ],
+                "properties": {
+                    "code": {
+                        "type": "string"
+                    },
+                    "reference": {
+                        "type": "string"
+                    }
+                }
+            },
             "Settings": {
                 "type": "object",
                 "required": [
@@ -658,6 +1228,10 @@
                     "internalContactIds",
                     "productionCategoryIds",
                     "paymentDay",
+                    "customerCostCategoryIds",
+                    "internalExpenseCategoryIds",
+                    "surplusCategoryIds",
+                    "capitalCategoryIds",
                     "updatedBy",
                     "updatedAt"
                 ],
@@ -701,6 +1275,34 @@
                         "format": "int64",
                         "nullable": true
                     },
+                    "customerCostCategoryIds": {
+                        "type": "array",
+                        "items": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    "internalExpenseCategoryIds": {
+                        "type": "array",
+                        "items": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    "surplusCategoryIds": {
+                        "type": "array",
+                        "items": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    "capitalCategoryIds": {
+                        "type": "array",
+                        "items": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
                     "updatedBy": {
                         "type": "string",
                         "nullable": true
@@ -715,6 +1317,182 @@
         }
     },
     "paths": {
+        "/index.php/apps/librefinance_coop_production/api/spaces/{spaceId}/closings/import": {
+            "post": {
+                "operationId": "closing-import",
+                "summary": "Import competences already closed in another system as read-only approved runs",
+                "description": "Format in docs/HISTORICAL-CLOSINGS.md: JSON closings, or a CSV (text or multipart file) with the columns Competência (or the competence parameter), Cooperado (member id or CPF/CNPJ), Horas, Produção, Líquido and optionally Plantões, Descontos, Repasse, INSS, IRPF. Idempotent by competence, source and external key: the same content again is a replay (200, with the run's current status), different content a conflict. Any error refuses the whole request.",
+                "tags": [
+                    "closing"
+                ],
+                "security": [
+                    {
+                        "bearer_auth": []
+                    },
+                    {
+                        "basic_auth": []
+                    }
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "required": [
+                                    "source"
+                                ],
+                                "properties": {
+                                    "source": {
+                                        "type": "string",
+                                        "description": "Identifier of the other system, 1-32 of a-z 0-9 . _ - (e.g. coop-na-mao)"
+                                    },
+                                    "closings": {
+                                        "type": "array",
+                                        "nullable": true,
+                                        "default": null,
+                                        "description": "JSON closings: competence, externalKey (default the competence), members (memberId or taxId, hours, shifts, production, discounts, net, transfer, inss, irpf; numbers or strings, never booleans), optional totals and optional appropriations (documentId or eventKey with integer cents already distributed)",
+                                        "items": {
+                                            "type": "object",
+                                            "additionalProperties": {
+                                                "type": "object"
+                                            }
+                                        }
+                                    },
+                                    "csv": {
+                                        "type": "string",
+                                        "nullable": true,
+                                        "default": null,
+                                        "description": "CSV text instead of closings; omit both to send a multipart file"
+                                    },
+                                    "competence": {
+                                        "type": "string",
+                                        "nullable": true,
+                                        "default": null,
+                                        "description": "Competence YYYY-MM of every CSV row when the CSV has no competence column"
+                                    },
+                                    "externalKey": {
+                                        "type": "string",
+                                        "nullable": true,
+                                        "default": null,
+                                        "description": "External key of every CSV competence (default the competence)"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "spaceId",
+                        "in": "path",
+                        "description": "Workspace identifier",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    {
+                        "name": "OCS-APIRequest",
+                        "in": "header",
+                        "description": "Required to be true for the API request to pass",
+                        "required": true,
+                        "schema": {
+                            "type": "boolean",
+                            "default": true
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Every closing was already imported with the same content",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ClosingImport"
+                                }
+                            }
+                        }
+                    },
+                    "201": {
+                        "description": "Closings imported (replays listed with replayed true)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ClosingImport"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Authentication required",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "anyOf": [
+                                        {
+                                            "$ref": "#/components/schemas/Error"
+                                        },
+                                        {
+                                            "type": "object",
+                                            "required": [
+                                                "message"
+                                            ],
+                                            "properties": {
+                                                "message": {
+                                                    "type": "string"
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Manager role required or module disabled",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Workspace or module not found",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "Same key with different content (import_conflict), competence already approved, or concurrent import",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Invalid source or file; errors lists each rejected row with its column, code and competence",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ImportError"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
         "/index.php/apps/librefinance_coop_production/api/spaces/{spaceId}/customer-mappings": {
             "get": {
                 "operationId": "customer_mapping-index",
@@ -2851,6 +3629,1010 @@
                 }
             }
         },
+        "/index.php/apps/librefinance_coop_production/api/spaces/{spaceId}/overrides": {
+            "get": {
+                "operationId": "override-index",
+                "summary": "List the production overrides of LibreFinance entries",
+                "tags": [
+                    "override"
+                ],
+                "security": [
+                    {
+                        "bearer_auth": []
+                    },
+                    {
+                        "basic_auth": []
+                    }
+                ],
+                "parameters": [
+                    {
+                        "name": "spaceId",
+                        "in": "path",
+                        "description": "Workspace identifier",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    {
+                        "name": "OCS-APIRequest",
+                        "in": "header",
+                        "description": "Required to be true for the API request to pass",
+                        "required": true,
+                        "schema": {
+                            "type": "boolean",
+                            "default": true
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Overrides ordered by id",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/OverrideList"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Authentication required",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "anyOf": [
+                                        {
+                                            "$ref": "#/components/schemas/Error"
+                                        },
+                                        {
+                                            "type": "object",
+                                            "required": [
+                                                "message"
+                                            ],
+                                            "properties": {
+                                                "message": {
+                                                    "type": "string"
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Manager role required or module disabled",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Workspace or module not found",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "put": {
+                "operationId": "override-save",
+                "summary": "Create or replace the production override of a LibreFinance cash event or document",
+                "description": "Holds the legacy Akaunting fields the core has no column for. A cash event (payment or standalone journal) counts in the month of its booking date, a document without payment in its due month, unless the override sets the financial competence (at most 3 months away from that date). An entry an approved run read cannot be overridden any more, and a competence cannot be set, changed or cleared when the old, the new or the entry's own month is the revenue month of an approved run; an override that only says distinct is always allowed.",
+                "tags": [
+                    "override"
+                ],
+                "security": [
+                    {
+                        "bearer_auth": []
+                    },
+                    {
+                        "basic_auth": []
+                    }
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "required": [
+                                    "entityKind",
+                                    "entityKey"
+                                ],
+                                "properties": {
+                                    "entityKind": {
+                                        "type": "string",
+                                        "description": "event (a cash event key from FinanceApi::cashEvents) or document (a LibreFinance invoice or bill id)"
+                                    },
+                                    "entityKey": {
+                                        "type": "string",
+                                        "description": "alloc:<id>, hist:<id> or journal:<id> for an event; the document id for a document"
+                                    },
+                                    "competence": {
+                                        "type": "string",
+                                        "nullable": true,
+                                        "default": null,
+                                        "description": "Financial competence YYYY-MM (transaction_of_month)"
+                                    },
+                                    "discountPercent": {
+                                        "type": "string",
+                                        "nullable": true,
+                                        "default": null,
+                                        "description": "Fixed administrative discount percent, decimal above 0 up to 100 (discount_percentage)"
+                                    },
+                                    "treatment": {
+                                        "type": "string",
+                                        "nullable": true,
+                                        "default": null,
+                                        "description": "include_pending (customer invoice counted even if unpaid; documents only), ignore (never counted) or distinct (a possible duplicate cash pairing of the entry is distinct money: the pairing is acknowledged, counting unchanged)"
+                                    },
+                                    "customerContactId": {
+                                        "type": "integer",
+                                        "format": "int64",
+                                        "nullable": true,
+                                        "default": null,
+                                        "description": "Contract customer of the entry (customer reference of a standalone journal or a bill), a contact of the workspace (inactive and historical contacts accepted)"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "spaceId",
+                        "in": "path",
+                        "description": "Workspace identifier",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    {
+                        "name": "OCS-APIRequest",
+                        "in": "header",
+                        "description": "Required to be true for the API request to pass",
+                        "required": true,
+                        "schema": {
+                            "type": "boolean",
+                            "default": true
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Override saved",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Override"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Authentication required",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "anyOf": [
+                                        {
+                                            "$ref": "#/components/schemas/Error"
+                                        },
+                                        {
+                                            "type": "object",
+                                            "required": [
+                                                "message"
+                                            ],
+                                            "properties": {
+                                                "message": {
+                                                    "type": "string"
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Manager role required or module disabled",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Workspace, module or customer contact not found",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "Concurrent change, or an approved run read the entry or has the old, new or natural month as revenue month (competence_closed)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Invalid kind, key, competence, discount, treatment or an empty override",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/index.php/apps/librefinance_coop_production/api/spaces/{spaceId}/overrides/{overrideId}": {
+            "delete": {
+                "operationId": "override-delete",
+                "summary": "Remove a production override",
+                "description": "Refused like a save (competence_closed) when an approved run read the entry or its competence leaves or returns to an approved revenue month; an override that only says distinct can always be removed.",
+                "tags": [
+                    "override"
+                ],
+                "security": [
+                    {
+                        "bearer_auth": []
+                    },
+                    {
+                        "basic_auth": []
+                    }
+                ],
+                "parameters": [
+                    {
+                        "name": "spaceId",
+                        "in": "path",
+                        "description": "Workspace identifier",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    {
+                        "name": "overrideId",
+                        "in": "path",
+                        "description": "Override identifier",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    {
+                        "name": "OCS-APIRequest",
+                        "in": "header",
+                        "description": "Required to be true for the API request to pass",
+                        "required": true,
+                        "schema": {
+                            "type": "boolean",
+                            "default": true
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Override removed",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "required": [
+                                        "deleted"
+                                    ],
+                                    "properties": {
+                                        "deleted": {
+                                            "type": "boolean"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Authentication required",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "anyOf": [
+                                        {
+                                            "$ref": "#/components/schemas/Error"
+                                        },
+                                        {
+                                            "type": "object",
+                                            "required": [
+                                                "message"
+                                            ],
+                                            "properties": {
+                                                "message": {
+                                                    "type": "string"
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Manager role required or module disabled",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Workspace, module or override not found",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "An approved run read the entry or closes its month (competence_closed), or concurrent change",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "The core read API for modules is unavailable (core_read_api_unavailable)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/index.php/apps/librefinance_coop_production/api/spaces/{spaceId}/runs": {
+            "get": {
+                "operationId": "run-index",
+                "summary": "List the production runs of a workspace, newest first",
+                "tags": [
+                    "run"
+                ],
+                "security": [
+                    {
+                        "bearer_auth": []
+                    },
+                    {
+                        "basic_auth": []
+                    }
+                ],
+                "parameters": [
+                    {
+                        "name": "spaceId",
+                        "in": "path",
+                        "description": "Workspace identifier",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    {
+                        "name": "competence",
+                        "in": "query",
+                        "description": "Only the runs of this worked competence YYYY-MM",
+                        "schema": {
+                            "type": "string",
+                            "nullable": true,
+                            "default": null
+                        }
+                    },
+                    {
+                        "name": "OCS-APIRequest",
+                        "in": "header",
+                        "description": "Required to be true for the API request to pass",
+                        "required": true,
+                        "schema": {
+                            "type": "boolean",
+                            "default": true
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Run headers (status, input hash, approval, supersession, blocking reasons)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/RunList"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Authentication required",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "anyOf": [
+                                        {
+                                            "$ref": "#/components/schemas/Error"
+                                        },
+                                        {
+                                            "type": "object",
+                                            "required": [
+                                                "message"
+                                            ],
+                                            "properties": {
+                                                "message": {
+                                                    "type": "string"
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Manager role required or module disabled",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Workspace or module not found",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Invalid competence",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/index.php/apps/librefinance_coop_production/api/spaces/{spaceId}/competences/{competence}/runs": {
+            "post": {
+                "operationId": "run-calculate",
+                "summary": "Calculate a worked competence from the current LibreFinance data, overrides, member terms and hours",
+                "description": "Receipts, costs and expenses are those of the revenue month (the month after the worked one). With the same inputs as an existing run that is not superseded, that run is returned (200) instead of a new one. A month that cannot be calculated safely is stored as a blocked run with reason codes and no results. Earlier unapproved runs of the competence become superseded; an approved run stays approved until another is approved with supersede.",
+                "tags": [
+                    "run"
+                ],
+                "security": [
+                    {
+                        "bearer_auth": []
+                    },
+                    {
+                        "basic_auth": []
+                    }
+                ],
+                "parameters": [
+                    {
+                        "name": "spaceId",
+                        "in": "path",
+                        "description": "Workspace identifier",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    {
+                        "name": "competence",
+                        "in": "path",
+                        "description": "Worked competence YYYY-MM",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "OCS-APIRequest",
+                        "in": "header",
+                        "description": "Required to be true for the API request to pass",
+                        "required": true,
+                        "schema": {
+                            "type": "boolean",
+                            "default": true
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Same inputs as an existing run; that run with its memory",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/RunDetail"
+                                }
+                            }
+                        }
+                    },
+                    "201": {
+                        "description": "New run (calculated or blocked) with its memory",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/RunDetail"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Authentication required",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "anyOf": [
+                                        {
+                                            "$ref": "#/components/schemas/Error"
+                                        },
+                                        {
+                                            "type": "object",
+                                            "required": [
+                                                "message"
+                                            ],
+                                            "properties": {
+                                                "message": {
+                                                    "type": "string"
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Manager role required, module or a LibreFinance capability disabled",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Workspace or module not found",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Invalid competence or LibreFinance read API unavailable (core_read_api_unavailable)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/index.php/apps/librefinance_coop_production/api/spaces/{spaceId}/runs/{runId}": {
+            "get": {
+                "operationId": "run-show",
+                "summary": "Get a run with its full calculation memory",
+                "description": "Every indicator with its formula, every input line with the LibreFinance ids it came from (cash event keys, document, journal, category and contact ids; excluded lines carry their reason) and every member statement.",
+                "tags": [
+                    "run"
+                ],
+                "security": [
+                    {
+                        "bearer_auth": []
+                    },
+                    {
+                        "basic_auth": []
+                    }
+                ],
+                "parameters": [
+                    {
+                        "name": "spaceId",
+                        "in": "path",
+                        "description": "Workspace identifier",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    {
+                        "name": "runId",
+                        "in": "path",
+                        "description": "Run identifier",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    {
+                        "name": "OCS-APIRequest",
+                        "in": "header",
+                        "description": "Required to be true for the API request to pass",
+                        "required": true,
+                        "schema": {
+                            "type": "boolean",
+                            "default": true
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Run and memory",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/RunDetail"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Authentication required",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "anyOf": [
+                                        {
+                                            "$ref": "#/components/schemas/Error"
+                                        },
+                                        {
+                                            "type": "object",
+                                            "required": [
+                                                "message"
+                                            ],
+                                            "properties": {
+                                                "message": {
+                                                    "type": "string"
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Manager role required or module disabled",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Workspace, module or run not found",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/index.php/apps/librefinance_coop_production/api/spaces/{spaceId}/runs/{runId}/members/{memberId}": {
+            "get": {
+                "operationId": "run-statement",
+                "summary": "Get one member's statement in a run",
+                "tags": [
+                    "run"
+                ],
+                "security": [
+                    {
+                        "bearer_auth": []
+                    },
+                    {
+                        "basic_auth": []
+                    }
+                ],
+                "parameters": [
+                    {
+                        "name": "spaceId",
+                        "in": "path",
+                        "description": "Workspace identifier",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    {
+                        "name": "runId",
+                        "in": "path",
+                        "description": "Run identifier",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    {
+                        "name": "memberId",
+                        "in": "path",
+                        "description": "Member identifier",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    {
+                        "name": "OCS-APIRequest",
+                        "in": "header",
+                        "description": "Required to be true for the API request to pass",
+                        "required": true,
+                        "schema": {
+                            "type": "boolean",
+                            "default": true
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Statement with the work lines that weighted the member",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/RunStatement"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Authentication required",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "anyOf": [
+                                        {
+                                            "$ref": "#/components/schemas/Error"
+                                        },
+                                        {
+                                            "type": "object",
+                                            "required": [
+                                                "message"
+                                            ],
+                                            "properties": {
+                                                "message": {
+                                                    "type": "string"
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Manager role required or module disabled",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Workspace, module, run or member of the run not found",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/index.php/apps/librefinance_coop_production/api/spaces/{spaceId}/runs/{runId}/approve": {
+            "post": {
+                "operationId": "run-approve",
+                "summary": "Approve a calculated run; it becomes immutable and closes the competence",
+                "description": "The inputs are assembled again and must still give the run's input hash. When the competence already has an approved run (calculated or imported), supersede must be true and that run becomes superseded.",
+                "tags": [
+                    "run"
+                ],
+                "security": [
+                    {
+                        "bearer_auth": []
+                    },
+                    {
+                        "basic_auth": []
+                    }
+                ],
+                "requestBody": {
+                    "required": false,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "supersede": {
+                                        "type": "boolean",
+                                        "default": false,
+                                        "description": "Replace the approved run of the competence"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "spaceId",
+                        "in": "path",
+                        "description": "Workspace identifier",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    {
+                        "name": "runId",
+                        "in": "path",
+                        "description": "Run identifier",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    {
+                        "name": "OCS-APIRequest",
+                        "in": "header",
+                        "description": "Required to be true for the API request to pass",
+                        "required": true,
+                        "schema": {
+                            "type": "boolean",
+                            "default": true
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Run approved",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/RunDetail"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Authentication required",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "anyOf": [
+                                        {
+                                            "$ref": "#/components/schemas/Error"
+                                        },
+                                        {
+                                            "type": "object",
+                                            "required": [
+                                                "message"
+                                            ],
+                                            "properties": {
+                                                "message": {
+                                                    "type": "string"
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Manager role required or module disabled",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Workspace, module or run not found",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "Run blocked, already approved or superseded, inputs changed since the calculation, competence already approved without supersede, a receipt appropriated beyond its face value by a concurrent approval (over_appropriated), or concurrent change",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "LibreFinance read API unavailable",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
         "/index.php/apps/librefinance_coop_production/api/spaces/{spaceId}/settings": {
             "get": {
                 "operationId": "settings-show",
@@ -3018,6 +4800,42 @@
                                         "nullable": true,
                                         "default": null,
                                         "description": "Day of month of the member payment, 1..31, or null"
+                                    },
+                                    "customerCostCategoryIds": {
+                                        "type": "array",
+                                        "default": [],
+                                        "description": "Expense categories (roots of subtrees, parents and inactive ones accepted) of the costs billed to a customer, at most 50",
+                                        "items": {
+                                            "type": "integer",
+                                            "format": "int64"
+                                        }
+                                    },
+                                    "internalExpenseCategoryIds": {
+                                        "type": "array",
+                                        "default": [],
+                                        "description": "Expense categories (roots of subtrees) of the cooperative's internal expenses, at most 50",
+                                        "items": {
+                                            "type": "integer",
+                                            "format": "int64"
+                                        }
+                                    },
+                                    "surplusCategoryIds": {
+                                        "type": "array",
+                                        "default": [],
+                                        "description": "Income categories (roots of subtrees) of the invoices that distribute surplus to the internal members, at most 50",
+                                        "items": {
+                                            "type": "integer",
+                                            "format": "int64"
+                                        }
+                                    },
+                                    "capitalCategoryIds": {
+                                        "type": "array",
+                                        "default": [],
+                                        "description": "Income categories (roots of subtrees) of capital contributions, never distributed, at most 50",
+                                        "items": {
+                                            "type": "integer",
+                                            "format": "int64"
+                                        }
                                     }
                                 }
                             }

@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace OCA\LibreFinanceCooperativeProduction\Controller;
 
 use OCA\LibreFinance\PublicAPI\FinanceApi;
+use OCA\LibreFinanceCooperativeProduction\Domain\Configuration\CategoryRoles;
 use OCA\LibreFinanceCooperativeProduction\Domain\Configuration\ModuleSettings;
 use OCA\LibreFinanceCooperativeProduction\ResponseDefinitions;
 use OCA\LibreFinanceCooperativeProduction\Service\SettingsService;
@@ -64,6 +65,10 @@ final class SettingsController extends ModuleApiController {
 	 * @param list<int> $internalContactIds Active LibreFinance contacts that represent the cooperative itself, at most 50
 	 * @param list<int> $productionCategoryIds Active leaf income categories of the workspace (those that classify sales invoices) that make up the production, at most 50
 	 * @param ?int $paymentDay Day of month of the member payment, 1..31, or null
+	 * @param list<int> $customerCostCategoryIds Expense categories (roots of subtrees, parents and inactive ones accepted) of the costs billed to a customer, at most 50
+	 * @param list<int> $internalExpenseCategoryIds Expense categories (roots of subtrees) of the cooperative's internal expenses, at most 50
+	 * @param list<int> $surplusCategoryIds Income categories (roots of subtrees) of the invoices that distribute surplus to the internal members, at most 50
+	 * @param list<int> $capitalCategoryIds Income categories (roots of subtrees) of capital contributions, never distributed, at most 50
 	 * @return JSONResponse<Http::STATUS_OK, LibreFinanceCooperativeProductionSettings, array{}>|JSONResponse<Http::STATUS_UNAUTHORIZED|Http::STATUS_FORBIDDEN|Http::STATUS_NOT_FOUND|Http::STATUS_CONFLICT|Http::STATUS_UNPROCESSABLE_ENTITY, LibreFinanceCooperativeProductionError, array{}>
 	 *
 	 * 200: Settings saved
@@ -78,10 +83,13 @@ final class SettingsController extends ModuleApiController {
 	#[FrontpageRoute(verb: 'PUT', url: '/api/spaces/{spaceId}/settings')]
 	public function update(int $spaceId, string $referencePercent = '25', string $capMultiplier = '2',
 		int $hoursPerDay = 8, int $frraDivisor = 12, string $allowancePercent = '20',
-		array $internalContactIds = [], array $productionCategoryIds = [], ?int $paymentDay = null): JSONResponse {
+		array $internalContactIds = [], array $productionCategoryIds = [], ?int $paymentDay = null,
+		array $customerCostCategoryIds = [], array $internalExpenseCategoryIds = [], array $surplusCategoryIds = [],
+		array $capitalCategoryIds = []): JSONResponse {
 		return $this->gated($spaceId, fn (string $uid): array => $this->settings->save($spaceId, new ModuleSettings(
 			$referencePercent, $capMultiplier, $hoursPerDay, $frraDivisor, $allowancePercent,
 			$internalContactIds, $productionCategoryIds, $paymentDay,
-		), $uid));
+		), $uid, new CategoryRoles($customerCostCategoryIds, $internalExpenseCategoryIds, $surplusCategoryIds,
+			$capitalCategoryIds)));
 	}
 }

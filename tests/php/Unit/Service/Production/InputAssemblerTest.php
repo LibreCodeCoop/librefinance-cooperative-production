@@ -1,0 +1,180 @@
+<?php
+/**
+ * SPDX-FileCopyrightText: 2026 LibreCode Coop and contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+declare(strict_types=1);
+
+namespace OCA\LibreFinanceCooperativeProduction\Tests\Unit\Service\Production;
+
+use DateTime;
+use OCA\LibreFinance\PublicAPI\FinanceApi;
+use OCA\LibreFinanceCooperativeProduction\Service\CustomerMappingService;
+use OCA\LibreFinanceCooperativeProduction\Service\HoursService;
+use OCA\LibreFinanceCooperativeProduction\Service\Kimai\KimaiClient;
+use OCA\LibreFinanceCooperativeProduction\Service\KimaiSettingsService;
+use OCA\LibreFinanceCooperativeProduction\Service\MemberService;
+use OCA\LibreFinanceCooperativeProduction\Service\Production\InputAssembler;
+use OCA\LibreFinanceCooperativeProduction\Service\Production\OverrideService;
+use OCA\LibreFinanceCooperativeProduction\Service\Production\RunRepository;
+use OCA\LibreFinanceCooperativeProduction\Service\SettingsService;
+use OCA\LibreFinanceCooperativeProduction\Tests\Unit\Domain\Production\InputClassifierTest as C;
+use OCA\LibreFinanceCooperativeProduction\Tests\Unit\Service\DatabaseTestCase;
+use OCP\AppFramework\Utility\ITimeFactory;
+use OCP\Http\Client\IClientService;
+use OCP\Security\ICredentialsManager;
+
+/**
+ * Assembly of one worked competence from a fake LibreFinance read API:
+ * revenue filter, foreign-currency and precision blockers, tax-year warning.
+ * Synthetic workspace, members and money only.
+ */
+final class InputAssemblerTest extends DatabaseTestCase {
+	private const SPACE = 7;
+	private const H = 3600;
+	private const NO_INCOME_CUSTOMER = 301;
+
+	/** @var list<array<string, mixed>> */
+	private array $events = [];
+	/** @var array<string, mixed> page fields of cashEvents */
+	private array $page = [];
+
+	protected function setUp(): void {
+		$this->tables = [
+			'lfcp_settings' => [['space_id' => self::SPACE, 'reference_percent' => '25', 'cap_multiplier' => '2',
+				'hours_per_day' => 8, 'frra_divisor' => 12, 'allowance_percent' => '20',
+				'internal_contact_ids' => '[]', 'production_category_ids' => json_encode([C::INCOME_ROOT]),
+				'payment_day' => null, 'customer_cost_category_ids' => '[]', 'internal_expense_category_ids' => '[]',
+				'surplus_category_ids' => '[]', 'capital_category_ids' => '[]',
+				'updated_by' => 'synthetic-manager', 'updated_at' => 1767225600]],
+			'lfcp_members' => [['id' => 1, 'space_id' => self::SPACE, 'contact_id' => 500, 'tax_id' => '12345678909',
+				'created_by' => 'synthetic-manager', 'created_at' => 1767225600]],
+			'lfcp_member_versions' => [['id' => 1, 'space_id' => self::SPACE, 'member_id' => 1, 'effective_from' => '2026-01',
+				'dependents' => 0, 'weight' => '1', 'contracted_hours' => 160, 'active_from' => '2026-01',
+				'active_through' => null, 'capital_deduction_minor' => 0, 'created_by' => 'synthetic-manager',
+				'created_at' => 1767225600]],
+			'lfcp_overrides' => [],
+		];
+		foreach (['2026-03', '2026-11'] as $i => $competence) {
+			$this->tables['lfcp_work_hours'][] = ['id' => 2 * $i + 1, 'space_id' => self::SPACE, 'competence' => $competence,
+				'member_id' => 1, 'contact_id' => C::CUSTOMER, 'seconds' => 100 * self::H, 'entry_count' => 1,
+				'source' => 'csv', 'batch_id' => 1];
+			$this->tables['lfcp_work_hours'][] = ['id' => 2 * $i + 2, 'space_id' => self::SPACE, 'competence' => $competence,
+				'member_id' => 1, 'contact_id' => self::NO_INCOME_CUSTOMER, 'seconds' => 10 * self::H, 'entry_count' => 1,
+				'source' => 'csv', 'batch_id' => 1];
+		}
+		// Customer income in April and in December, through standalone journals named to the customer.
+		$this->events = [
+			C::event('journal:1', '2026-04-10', 'in', 1000000, null, C::SERVICES),
+			C::event('journal:2', '2026-12-10', 'in', 1000000, null, C::SERVICES),
+		];
+		foreach ([1, 2] as $journal) {
+			$this->override('journal:' . $journal, null, null, C::CUSTOMER);
+		}
+		$this->page = ['currency' => 'BRL', 'currencyPrecision' => 2, 'skippedForeignCurrency' => 0,
+			'skippedForeignCurrencyKeys' => []];
+	}
+
+	private function override(string $key, ?string $competence, ?string $treatment, ?int $customer = null): void {
+		$this->tables['lfcp_overrides'][] = ['id' => count($this->tables['lfcp_overrides']) + 1, 'space_id' => self::SPACE,
+			'entity_kind' => 'event', 'entity_key' => $key, 'competence' => $competence, 'discount_percent' => null,
+			'treatment' => $treatment, 'customer_contact_id' => $customer, 'updated_by' => 'synthetic-manager',
+			'updated_at' => 1767225600];
+	}
+
+	/** @return array<string, mixed> */
+	private function assemble(string $competence): array {
+		$db = $this->db();
+		$finance = $this->createStub(FinanceApi::class);
+		$finance->method('categoryTree')->willReturnCallback(static function (): array {
+			$categories = [];
+			foreach (C::categories() as $id => $c) {
+				$categories[] = ['id' => $id, 'kind' => $c['kind'], 'parentId' => $c['parentId']];
+			}
+			return ['categories' => $categories, 'nextAfterId' => null];
+		});
+		$finance->method('cashEvents')->willReturnCallback(fn (int $space, string $module, string $from, string $through): array =>
+			$this->page + ['from' => $from, 'through' => $through, 'currencyMetadataVersion' => 1, 'nextCursor' => null,
+				'events' => array_values(array_filter($this->events,
+					static fn (array $e): bool => $e['bookedOn'] >= $from && $e['bookedOn'] <= $through))]);
+		$finance->method('documents')->willReturn(['currency' => 'BRL', 'currencyPrecision' => 2,
+			'currencyMetadataVersion' => 1, 'nextAfterId' => null, 'documents' => []]);
+		$time = $this->createStub(ITimeFactory::class);
+		$time->method('getTime')->willReturn(1775000000);
+		$time->method('getDateTime')->willReturn(new DateTime('2026-04-15'));
+		$members = new MemberService($db, $finance, $time);
+		$settings = new SettingsService($db, $finance, $time);
+		$runs = new RunRepository($db);
+		$hours = new HoursService($db, $finance, $time, $members, new CustomerMappingService($db, $finance, $time),
+			new KimaiSettingsService($db, $this->createStub(ICredentialsManager::class), $time),
+			new KimaiClient($this->createStub(IClientService::class)), $settings, $runs);
+		return (new InputAssembler($finance, $settings, new OverrideService($db, $finance, $time, $runs), $members,
+			$hours, $runs))->assemble(self::SPACE, $competence);
+	}
+
+	/** @param array<string, mixed> $assembled @return list<string> */
+	private static function codes(array $assembled, string $what = 'blockers'): array {
+		return array_map(static fn (array $b): string => $b['code'] . ':' . $b['reference'], $assembled[$what]);
+	}
+
+	public function testRevenueFilterCountsOnlyCustomersWithIncome(): void {
+		$assembled = $this->assemble('2026-03');
+		self::assertSame([], $assembled['blockers']);
+		self::assertSame('2026-04', $assembled['revenueCompetence']);
+		self::assertSame([['member' => 1, 'customer' => C::CUSTOMER]], array_map(static fn (array $w): array =>
+			['member' => (int)$w['member'], 'customer' => (int)$w['customer']], $assembled['input']->work));
+		$work = array_values(array_filter($assembled['lines'], static fn (array $l): bool => str_starts_with($l['key'], 'work:')));
+		self::assertSame(['work:300:1' => null, 'work:301:1' => 'no_countable_income'],
+			array_column($work, 'reason', 'key'));
+		self::assertSame([], $assembled['warnings']);
+	}
+
+	public function testForeignCurrencyBlocksUnlessAnOverrideMovesItOut(): void {
+		$this->page['skippedForeignCurrency'] = 3;
+		$this->page['skippedForeignCurrencyKeys'] = ['hist:7', 'hist:8', 'hist:9'];
+		self::assertSame(['foreign_currency_event:hist:7', 'foreign_currency_event:hist:8', 'foreign_currency_event:hist:9'],
+			self::codes($this->assemble('2026-03')));
+		$this->override('hist:7', null, 'ignore');
+		$this->override('hist:8', '2026-06', null);
+		// Moved into the revenue month itself: still blocks.
+		$this->override('hist:9', '2026-04', null);
+		$assembled = $this->assemble('2026-03');
+		self::assertContains('foreign_currency_event:hist:9', self::codes($assembled));
+		self::assertNotContains('foreign_currency_event:hist:7', self::codes($assembled));
+		self::assertNotContains('foreign_currency_event:hist:8', self::codes($assembled));
+		self::assertSame(['foreign_currency_event_overridden:hist:7', 'foreign_currency_event_overridden:hist:8'],
+			self::codes($assembled, 'warnings'));
+		self::assertNull($assembled['input']);
+	}
+
+	public function testMoreSkippedRowsThanKeysBlock(): void {
+		$this->page['skippedForeignCurrency'] = 2;
+		$this->page['skippedForeignCurrencyKeys'] = ['hist:7'];
+		$this->override('hist:7', null, 'ignore');
+		self::assertSame(['foreign_currency_event:unlisted'], self::codes($this->assemble('2026-03')));
+	}
+
+	public function testUnknownOrOtherCurrencyPrecisionBlocks(): void {
+		foreach ([null, 0, 3] as $precision) {
+			$this->page['currencyPrecision'] = $precision;
+			$assembled = $this->assemble('2026-03');
+			self::assertSame(['unsupported_currency_precision:BRL'], self::codes($assembled), var_export($precision, true));
+			self::assertNull($assembled['input']);
+		}
+	}
+
+	public function testTaxYearBoundaryWarning(): void {
+		// Worked November 2026: the payment (two months later) is in 2027.
+		$assembled = $this->assemble('2026-11');
+		self::assertSame([], $assembled['blockers']);
+		self::assertSame(['tax_year_boundary:2027-01'], self::codes($assembled, 'warnings'));
+	}
+
+	public function testInputHashFollowsTheInputs(): void {
+		$hash = $this->assemble('2026-03')['hash'];
+		self::assertSame($hash, $this->assemble('2026-03')['hash']);
+		$this->events[] = C::event('journal:3', '2026-04-11', 'in', 100, null, C::OTHER_INCOME);
+		self::assertNotSame($hash, $this->assemble('2026-03')['hash']);
+		self::assertNotNull(InputAssembler::impostosReference());
+	}
+}

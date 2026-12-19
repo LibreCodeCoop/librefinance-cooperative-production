@@ -16,7 +16,8 @@ use PHPUnit\Framework\TestCase;
 /**
  * In-memory stand-in for IDBConnection built from PHPUnit doubles. Tables
  * are lists of rows; selects return the rows matching the equality and IN
- * conditions (ordering is not applied); inserts, updates and deletes change
+ * conditions (ordering is not applied); insertIgnoreConflict skips a row
+ * whose unique key exists; a set() to '<column> + 1' bumps it; inserts, updates and deletes change
  * the tables and are recorded in $writes ($onWrite can make one fail); a
  * rollback restores the tables as they were at beginTransaction. Synthetic
  * data only.
@@ -36,12 +37,29 @@ abstract class DatabaseTestCase extends TestCase {
 
 	private int $lastId = 0;
 
+	/** Unique keys honoured by insertIgnoreConflict (other tables: all given columns). */
+	private const UNIQUE = ['lfcp_closings' => ['space_id', 'competence']];
+
 	/** @var array<string, list<array<string, mixed>>>|null */
 	private ?array $snapshot = null;
 
 	protected function db(): IDBConnection {
 		$db = $this->createStub(IDBConnection::class);
 		$db->method('getQueryBuilder')->willReturnCallback(fn (): IQueryBuilder => $this->queryBuilder());
+		$db->method('insertIgnoreConflict')->willReturnCallback(function (string $table, array $values): int {
+			$write = ['op' => 'insertIgnore', 'table' => $table, 'values' => $values, 'where' => []];
+			$this->writes[] = $write;
+			$affected = $this->onWrite === null ? null : ($this->onWrite)($write);
+			$key = array_intersect_key($values, array_flip(self::UNIQUE[$table] ?? array_keys($values)));
+			foreach ($this->tables[$table] ?? [] as $row) {
+				if (self::rowMatches($row, $key)) {
+					return $affected ?? 0;
+				}
+			}
+			$write['op'] = 'insert';
+			$applied = $this->apply($write);
+			return $affected ?? $applied;
+		});
 		$db->method('beginTransaction')->willReturnCallback(function (): void {
 			$this->transactions['begin']++;
 			$this->snapshot = $this->tables;
@@ -103,9 +121,12 @@ abstract class DatabaseTestCase extends TestCase {
 			}
 			return $q;
 		});
+		$q->method('getColumnName')->willReturnCallback(static fn (string $column): string => $column);
+		// SQL expressions: only '<column> + 1' (a counter bump) is understood.
+		$q->method('createFunction')->willReturnCallback(static fn (string $call): string => 'fn:' . $call);
 		foreach (['set', 'setValue'] as $method) {
 			$q->method($method)->willReturnCallback(static function (string $column, string $param) use ($q, $state): IQueryBuilder {
-				$state->values[$column] = $state->params[$param];
+				$state->values[$column] = str_starts_with($param, 'fn:') ? ['fn' => substr($param, 3)] : $state->params[$param];
 				return $q;
 			});
 		}
@@ -151,7 +172,16 @@ abstract class DatabaseTestCase extends TestCase {
 				if ($write['op'] === 'delete') {
 					unset($rows[$i]);
 				} else {
-					$rows[$i] = array_replace($row, $write['values']);
+					$values = $write['values'];
+					foreach ($values as $column => $value) {
+						if (is_array($value) && isset($value['fn'])) {
+							if (!preg_match('/^(\w+) \+ 1$/D', $value['fn'], $m)) {
+								throw new \LogicException('unsupported expression ' . $value['fn']);
+							}
+							$values[$column] = (int)($row[$m[1]] ?? 0) + 1;
+						}
+					}
+					$rows[$i] = array_replace($row, $values);
 				}
 			}
 		}

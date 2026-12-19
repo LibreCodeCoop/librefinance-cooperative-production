@@ -1,0 +1,176 @@
+<?php
+/**
+ * SPDX-FileCopyrightText: 2026 LibreCode Coop and contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+declare(strict_types=1);
+
+namespace OCA\LibreFinanceCooperativeProduction\Tests\Unit\Service\Production;
+
+use DateTime;
+use DomainException;
+use OCA\LibreFinance\PublicAPI\FinanceApi;
+use OCA\LibreFinanceCooperativeProduction\Domain\Hours\ImportErrors;
+use OCA\LibreFinanceCooperativeProduction\Service\MemberService;
+use OCA\LibreFinanceCooperativeProduction\Service\Production\HistoricalClosingService;
+use OCA\LibreFinanceCooperativeProduction\Service\Production\OverrideService;
+use OCA\LibreFinanceCooperativeProduction\Service\Production\RunRepository;
+use OCA\LibreFinanceCooperativeProduction\Tests\Unit\Service\DatabaseTestCase;
+use OCP\AppFramework\Utility\ITimeFactory;
+
+/** Historical closings import and production overrides, synthetic data only. */
+final class HistoricalClosingServiceTest extends DatabaseTestCase {
+	private const SPACE = 7;
+	private const CPF = '12345678909';
+
+	protected function setUp(): void {
+		$this->tables = [
+			'lfcp_members' => [
+				['id' => 1, 'space_id' => self::SPACE, 'contact_id' => 500, 'tax_id' => self::CPF,
+					'created_by' => 'synthetic-manager', 'created_at' => 1767225600],
+				['id' => 2, 'space_id' => self::SPACE, 'contact_id' => 501, 'tax_id' => '11222333000181',
+					'created_by' => 'synthetic-manager', 'created_at' => 1767225600],
+				// Member of another workspace: never matched.
+				['id' => 3, 'space_id' => 8, 'contact_id' => 502, 'tax_id' => '98765432100',
+					'created_by' => 'synthetic-manager', 'created_at' => 1767225600],
+			],
+			'lfcp_member_versions' => [],
+		];
+	}
+
+	private function time(): ITimeFactory {
+		$time = $this->createStub(ITimeFactory::class);
+		$time->method('getTime')->willReturn(1775000000);
+		$time->method('getDateTime')->willReturn(new DateTime('2026-04-15'));
+		return $time;
+	}
+
+	private function service(): HistoricalClosingService {
+		$db = $this->db();
+		return new HistoricalClosingService($db, $this->time(), new MemberService($db, $this->createStub(FinanceApi::class),
+			$this->time()), new RunRepository($db));
+	}
+
+	private const CSV = "Competência;Cooperado;Plantões;Horas;Produção;Descontos;Líquido;Repasse\n"
+		. "2025-03;123.456.789-09;4;48;1.200,00;200,00;1.000,00;950,00\n"
+		. "2025-03;11.222.333/0001-81;;12;300,00;0,00;300,00;300,00\n"
+		. "2025-04;2;1;8;100,00;0,00;100,00;100,00\n";
+
+	public function testImportReplayAndConflict(): void {
+		$service = $this->service();
+		$first = $service->import(self::SPACE, 'coop-na-mao', null, self::CSV, null, null, 'synthetic-manager');
+		self::assertTrue($first['created']);
+		self::assertSame(['2025-03', '2025-04'], array_column($first['result']['closings'], 'competence'));
+		self::assertSame([2, 1], array_column($first['result']['closings'], 'memberCount'));
+		$runs = $this->tables['lfcp_runs'];
+		self::assertSame(['imported', 'imported'], array_column($runs, 'source'));
+		self::assertSame(['approved', 'approved'], array_column($runs, 'status'));
+		$members = array_values(array_filter($this->tables['lfcp_run_members'],
+			static fn (array $m): bool => $m['run_id'] === $runs[0]['id']));
+		self::assertSame([[1, 172800, 4, 120000, 20000, 100000, 95000], [2, 43200, null, 30000, 0, 30000, 30000]],
+			array_map(static fn (array $m): array => [$m['member_id'], $m['seconds'], $m['shifts'], $m['production_cents'],
+				$m['discounts_cents'], $m['net_cents'], $m['transfer_cents']], $members));
+
+		$replay = $service->import(self::SPACE, 'coop-na-mao', null, self::CSV, null, null, 'synthetic-manager');
+		self::assertFalse($replay['created']);
+		self::assertSame([true, true], array_column($replay['result']['closings'], 'replayed'));
+		self::assertCount(2, $this->tables['lfcp_runs']);
+
+		$changed = str_replace('950,00', '951,00', self::CSV);
+		try {
+			$service->import(self::SPACE, 'coop-na-mao', null, $changed, null, null, 'synthetic-manager');
+			self::fail('expected conflict');
+		} catch (DomainException $e) {
+			self::assertSame('import_conflict', $e->getMessage());
+		}
+		// Another key for an approved competence is refused, nothing written.
+		try {
+			$service->import(self::SPACE, 'coop-na-mao', null, self::CSV, null, 'other-key', 'synthetic-manager');
+			self::fail('expected competence_already_approved');
+		} catch (DomainException $e) {
+			self::assertSame('competence_already_approved', $e->getMessage());
+		}
+		self::assertCount(2, $this->tables['lfcp_runs']);
+	}
+
+	public function testConcurrentImportOfTheSameKeyIsAReplayAfterTheLock(): void {
+		$service = $this->service();
+		$closing = [['competence' => '2025-05', 'members' => [['memberId' => 1, 'hours' => '1', 'production' => '10',
+			'net' => '10']]]];
+		$service->import(self::SPACE, 'coop-na-mao', $closing, null, null, null, 'synthetic-manager');
+		$committed = $this->tables;
+		// The same import again, while a concurrent one commits it between the pre-check and the lock.
+		$this->tables = ['lfcp_members' => $committed['lfcp_members'], 'lfcp_member_versions' => []];
+		$done = false;
+		$this->onWrite = function (array $write) use ($committed, &$done): ?int {
+			if (!$done && $write['op'] === 'update' && $write['table'] === 'lfcp_closings'
+				&& ($write['where']['competence'] ?? null) === '2025-05') {
+				$done = true;
+				$this->tables = $committed;
+			}
+			return null;
+		};
+		$again = $service->import(self::SPACE, 'coop-na-mao', $closing, null, null, null, 'synthetic-manager');
+		self::assertTrue($done);
+		self::assertFalse($again['created']);
+		self::assertSame([[true, 'approved']], array_map(static fn (array $c): array => [$c['replayed'], $c['status']],
+			$again['result']['closings']));
+		self::assertCount(1, $this->tables['lfcp_runs']);
+	}
+
+	public function testUnknownMembersRefuseEverything(): void {
+		try {
+			$this->service()->import(self::SPACE, 'coop-na-mao', [[
+				'competence' => '2025-05',
+				'members' => [
+					['memberId' => 1, 'hours' => '1', 'production' => '10', 'net' => '10'],
+					['taxId' => '98765432100', 'hours' => '1', 'production' => '10', 'net' => '10'],
+					['memberId' => 1, 'hours' => '1', 'production' => '10', 'net' => '10'],
+				],
+			]], null, null, null, 'synthetic-manager');
+			self::fail('expected errors');
+		} catch (ImportErrors $e) {
+			self::assertSame(['2:member_not_found', '3:duplicate_member'],
+				array_map(static fn (array $x): string => $x['row'] . ':' . $x['code'], $e->errors));
+		}
+		self::assertArrayNotHasKey('lfcp_runs', $this->tables);
+	}
+
+	public function testInvalidSource(): void {
+		$this->expectExceptionMessage('invalid_import_source');
+		$this->service()->import(self::SPACE, 'Coop Na Mão', null, self::CSV, null, null, 'x');
+	}
+
+	public function testOverrideValidation(): void {
+		$db = $this->db();
+		$finance = $this->createStub(FinanceApi::class);
+		$overrides = new OverrideService($db, $finance, $this->time(), new RunRepository($db));
+		$saved = $overrides->save(self::SPACE, 'event', 'journal:12', '2026-04', '010.50', 'ignore', 300, 'x');
+		self::assertSame(['event', 'journal:12', '2026-04', '10.5', 'ignore', 300],
+			[$saved['entityKind'], $saved['entityKey'], $saved['competence'], $saved['discountPercent'], $saved['treatment'],
+				$saved['customerContactId']]);
+		$replaced = $overrides->save(self::SPACE, 'event', 'journal:12', null, null, null, 301, 'x');
+		self::assertSame([$saved['id'], null, 301], [$replaced['id'], $replaced['competence'], $replaced['customerContactId']]);
+		self::assertSame(['event:journal:12' => ['competence' => null, 'discountPercent' => null, 'treatment' => null,
+			'customerContactId' => 301]], $overrides->forClassifier(self::SPACE));
+		foreach ([
+			['doc', '1', null, null, null, 'invalid_entity_kind'],
+			['event', 'journal:x', null, null, null, 'invalid_entity_key'],
+			['document', '5', null, '0', null, 'invalid_discount_percent'],
+			['document', '5', null, '100.5', null, 'invalid_discount_percent'],
+			['event', 'alloc:5', null, null, 'include_pending', 'invalid_treatment'],
+			['document', '5', null, null, null, 'empty_override'],
+			['document', '5', '2026-13', null, null, 'invalid_competence'],
+		] as [$kind, $key, $competence, $discount, $treatment, $code]) {
+			try {
+				$overrides->save(self::SPACE, $kind, $key, $competence, $discount, $treatment, null, 'x');
+				self::fail('expected ' . $code);
+			} catch (DomainException $e) {
+				self::assertSame($code, $e->getMessage());
+			}
+		}
+		$overrides->delete(self::SPACE, $saved['id']);
+		$this->expectExceptionMessage('override_not_found');
+		$overrides->delete(self::SPACE, $saved['id']);
+	}
+}

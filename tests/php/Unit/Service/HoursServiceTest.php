@@ -14,6 +14,7 @@ use OCA\LibreFinanceCooperativeProduction\Service\HoursService;
 use OCA\LibreFinanceCooperativeProduction\Service\Kimai\KimaiClient;
 use OCA\LibreFinanceCooperativeProduction\Service\KimaiSettingsService;
 use OCA\LibreFinanceCooperativeProduction\Service\MemberService;
+use OCA\LibreFinanceCooperativeProduction\Service\Production\RunRepository;
 use OCA\LibreFinanceCooperativeProduction\Service\SettingsService;
 use OCA\LibreFinanceCooperativeProduction\Tests\Unit\Domain\Hours\KimaiTimesheetMapperTest;
 use OCP\AppFramework\Utility\ITimeFactory;
@@ -88,7 +89,7 @@ final class HoursServiceTest extends DatabaseTestCase {
 		$clients->method('newClient')->willReturn($http);
 		return new HoursService($db, $finance, $time, new MemberService($db, $finance, $time),
 			new CustomerMappingService($db, $finance, $time), new KimaiSettingsService($db, $credentials, $time),
-			new KimaiClient($clients), new SettingsService($db, $finance, $time));
+			new KimaiClient($clients), new SettingsService($db, $finance, $time), new RunRepository($db));
 	}
 
 	/** @param array<string, string> $headers */
