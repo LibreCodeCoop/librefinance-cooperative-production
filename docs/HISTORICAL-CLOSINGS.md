@@ -47,7 +47,8 @@ Manager role (module gate). Parameters:
 - **Consistency**: `production − discounts = net` for each member (when
   `discounts` is omitted it is derived); optional `totals` must equal the
   sums of the members; `capital`, when given, is ≥ 0 and at most the
-  member's discounts (`negative_capital`, `capital_above_discounts`).
+  member's discounts (`negative_capital`, `capital_above_discounts`);
+  `frra`, when given, likewise (`negative_frra`, `frra_above_discounts`).
 - Earlier unapproved calculated runs of the competence become superseded.
 - **Appropriations** (JSON only, optional): the receipts the closing
   already distributed, `appropriations: [{"documentId": 41, "cents":
@@ -124,8 +125,9 @@ calculated run's: see [CAPITAL-RETENTION.md](CAPITAL-RETENTION.md).
 | `inss` | `INSS` | no | money |
 | `irpf` | `IRPF` | no | money |
 | `capital` | `Cota parte` / `Capital` | no | money, ≥ 0 and ≤ `discounts`: the part of the discounts retained as capital (cota parte) integralization. It does not change production, discounts or net; stored as the member statement's `capitalCents` (calculated runs: the capital deduction of the member terms), summed in the memory indicator `capital_total`. Absent = 0 |
+| `frra` | `FRRA` | no | money, ≥ 0 and ≤ `discounts`: the FRRA reserve (1/12) the closing retained from a natural person. It does not change production, discounts or net; stored as the member statement's `frraCents`. The annual FRRA settlement month releases it with the reserves of the calculated runs of its year ([CALCULATION.md](CALCULATION.md#annual-frra-settlement)). Absent = unknown: nothing is released for that closing (warning `frra_source_without_reserve` on the settlement run) |
 | `externalKey` | (parameter) | no | 1–64 of `A-Z a-z 0-9 . _ : / -`, default the competence |
-| `totals` | — | no | object with any of `production`, `discounts`, `net`, `transfer`, `inss`, `irpf`, `capital` |
+| `totals` | — | no | object with any of `production`, `discounts`, `net`, `transfer`, `inss`, `irpf`, `capital`, `frra` |
 | `appropriations` | — | no | list of `{documentId, cents}` or `{eventKey, cents}` (see Rules) |
 
 Money is in reais (BRL), never floats internally (JSON values may be

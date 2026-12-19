@@ -1729,6 +1729,7 @@
                     "liquidDiscountCents",
                     "advancesCents",
                     "capitalCents",
+                    "annualFrraCents",
                     "discountsCents",
                     "netCents",
                     "transferCents",
@@ -1823,6 +1824,11 @@
                     "capitalCents": {
                         "type": "integer",
                         "format": "int64"
+                    },
+                    "annualFrraCents": {
+                        "type": "integer",
+                        "format": "int64",
+                        "nullable": true
                     },
                     "discountsCents": {
                         "type": "integer",
@@ -6080,7 +6086,7 @@
                                         "type": "integer",
                                         "format": "int64",
                                         "default": 5,
-                                        "description": "Business days (Monday to Friday) after the first day of the payment month on which members are paid when no payment day is set, 0..22 (default 5)"
+                                        "description": "Business days (Monday to Friday except the Brazilian national holidays) after the first day of the payment month on which members are paid when no payment day is set, 0..22 (default 5)"
                                     },
                                     "frraPaymentMonth": {
                                         "type": "integer",
@@ -6324,7 +6330,7 @@
                         }
                     },
                     "409": {
-                        "description": "Run not approved or imported, competence published by another run, natural persons paid in another tax year (tax_year_boundary), natural persons paid in the annual FRRA settlement month, whose release runs do not compute yet (frra_annual_settlement), bill number already used, fiscal period closed, idempotency conflict or concurrent change",
+                        "description": "Run not approved or imported, competence published by another run, natural persons paid in another tax year (tax_year_boundary), a run whose FRRA settlement does not match the FRRA payment month (frra_annual_settlement: calculate again), an FRRA settlement month whose earlier months are not all published with their FRRA bills (frra_source_not_published), bill number already used, fiscal period closed, idempotency conflict or concurrent change",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -6468,7 +6474,7 @@
                         }
                     },
                     "409": {
-                        "description": "A bill is paid, allocated or settled (invoice_not_cancellable, invoice_has_dependents) or concurrent change",
+                        "description": "A bill is paid, allocated or settled (invoice_not_cancellable, invoice_has_dependents), FRRA bills counted as paid by a published FRRA settlement month (frra_year_settled) or concurrent change",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -7193,7 +7199,7 @@
                         }
                     },
                     "409": {
-                        "description": "Run blocked, already approved or superseded, inputs changed since the calculation, competence already approved without supersede, a receipt appropriated beyond its face value by a concurrent approval (over_appropriated), or concurrent change",
+                        "description": "Run blocked, already approved or superseded, inputs changed since the calculation, competence already approved without supersede, a receipt appropriated beyond its face value by a concurrent approval (over_appropriated), an FRRA reserve of a year whose settlement month is already approved (frra_year_settled), or concurrent change",
                         "content": {
                             "application/json": {
                                 "schema": {

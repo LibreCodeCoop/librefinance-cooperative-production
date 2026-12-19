@@ -86,10 +86,29 @@ whose payment date slips into the next year is refused too.
 (`Dates::isAnnualFrraSettlement`, `Helper/Dates.php:132-136`) no FRRA bill is published
 (`LibreCodeAkauntingPublisher.php:109`, `FRRA::save` refuses: "Na última folha do exercício, o FRRA deve
 integrar a produção") and the year's reserve is released inside the taxed production bill
-(`applyAnnualFrra`). Runs do not compute that release yet, so a run whose payment month (worked month + 2)
-is `frraPaymentMonth` and that has a natural person with gross production is refused (`409
-frra_annual_settlement`). **Open item:** compute the annual release (and its taxation) in the runs, then
-publish it inside the PDC.
+(`applyAnnualFrra`): the draft accumulator `FRRA_<CPF>-<YYYY-12>` is turned into the PDC, so the reserve
+is paid once, taxed, by the PDC. The runs compute the release
+([CALCULATION.md](CALCULATION.md#annual-frra-settlement)); in that month the publication:
+
+- publishes **no FRRA bill** (the month's own reserve is released at once);
+- adds to the member's PDC, after `Bruto produção`, one positive line `FRRA Referente ao ano/mês:
+  <revenue month>` per released month (the earlier months, then the month itself), as the legacy
+  accumulator items; INSS and IRRF are withheld on `Bruto produção` and, when they exceed it, continue
+  on the FRRA lines (a line never withholds more than its amount); notes `FRRA liberado no fechamento
+  anual` and `FRRA já publicado em faturas FRRA`;
+- the earlier months' reserve is already an issued FRRA bill of each monthly publication (due on the
+  same FRRA date): each such bill becomes a negative line `FRRA pago na fatura <number>` of the PDC, so
+  the PDC plus those bills pay the member's net once (deviation: the legacy had one draft, here the
+  monthly bills stay as they are and are counted as paid by the release). Every calculated month of the
+  year with a release must therefore be published, with the member's FRRA bill of the same amount
+  (`409 frra_source_not_published` otherwise: publish the months in order); an imported closing has no
+  bill here, so its reserve is paid by the PDC;
+- a publication whose FRRA bills an active settlement publication counts as paid cannot be unpublished
+  (`409 frra_year_settled`): unpublish the settlement month first;
+- a run calculated before 0.8.1 (or for another `frraPaymentMonth`) whose release does not match the
+  current FRRA month is refused (`409 frra_annual_settlement`): calculate it again;
+- the PDC total is the net minus the FRRA bills already published: when they pay all of it the
+  publication is refused (`422 member_net_not_positive`).
 
 **Blocking members.** A member with production or allowance but a net ≤ 0 (`422
 member_net_not_positive`), or a member without a LibreFinance contact, refuses the **whole**
@@ -127,7 +146,7 @@ competence (the same run again, or a superseding run) takes the next revision an
 | --- | --- |
 | Draft Akaunting documents, updated in place on a new calculation (`ADocument::persistDocument`) | Issued (open) native bills, immutable; a new calculation is published after an unpublish, under a new revision and numbers |
 | One FRRA document per member and year (`FRRA_<taxId>-<YYYY-12>`), a draft accumulating one item per month (`FRRA.php:53-65`, `:106-127`) | One FRRA bill per member and month, due on the FRRA date; `-M` keeps the number apart from legacy accumulators |
-| Annual settlement: in the FRRA month the reserve is released inside the PDC and taxed (`applyAnnualFrra`, `LibreCodeAkauntingPublisher.php:109`) | Not computed by runs yet: such a month with natural persons is refused (`frra_annual_settlement`); the release and its taxation are open |
+| Annual settlement: in the FRRA month the accumulator draft becomes the PDC, the reserve released and taxed inside it (`applyAnnualFrra`, `LibreCodeAkauntingPublisher.php:109`) | Released and taxed in the run and on the PDC the same way; the monthly FRRA bills already published stay and are negative lines of the PDC (counted as paid), so the months of the year are published before the settlement (`frra_source_not_published`); manual compensation items of the accumulator are not read |
 | One INSS+IRRF bill to one contact, numbered by due date (`INSS_IRRF_<YYYY-MM-DD>`, `ADocument.php:136`) | One bill per tax and government contact, numbered by revenue month (a due date shared by two late publications would collide) |
 | Discounts as separate items (`Desconto líquido` per discount bill, named after the leaf category, description `Categoria: …, Número: …, Data: …`; `Adiantamento` per advance, `Número: …, data: …`; capital social) | Separate negative lines too: `Desconto líquido - Número: …, data: …` per liquid discount (per member line of a supplier's bill), `Adiantamento - Número: …, data: …` per advance, and the capital part (`Integralização de cota parte`); a bill line has a description only, so the category name is not repeated. Runs calculated before 0.8.0 keep one `Descontos (adiantamentos, desconto líquido)` line |
 | Capital social retained on the PDC | Recorded on the bill line; posted separately as retained capital to regularise ([CAPITAL-RETENTION.md](CAPITAL-RETENTION.md)) |

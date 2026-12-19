@@ -47,11 +47,14 @@ final class BillPlanner {
 	 * @param string $issueOn YYYY-MM-DD, the publication date (never backdated, like the legacy)
 	 * @param array<int, list<array{kind: string, amountCents: int, number: ?string, date: ?string, journalId: ?int}>> $deductions
 	 *     member id → the counted liquid_discount and member_advance lines of the run
+	 * @param array<int, array{lines: list<array{revenue: string, cents: int}>, offsets: list<array{number: string, cents: int}>}> $annual
+	 *     FRRA settlement month: per member, the released reserves of the earlier months (their revenue month)
+	 *     and the FRRA bills already published for them
 	 * @return array{dueOn: string, frraDueOn: string, bills: list<array<string, mixed>>,
 	 *     meta: list<array{kind: string, memberId: ?int}>}
 	 */
 	public function plan(array $run, array $members, array $contacts, PublicationSettings $settings, ?int $paymentDay,
-		string $issueOn, int $revision, array $deductions = []): array {
+		string $issueOn, int $revision, array $deductions = [], array $annual = []): array {
 		if ($settings->productionCategoryId === null) {
 			throw new DomainException('publication_not_configured');
 		}
@@ -63,7 +66,18 @@ final class BillPlanner {
 		$frraDueOn = max($frraScheduled, $issueOn);
 		$settlement = (int)substr($scheduled, 5, 2) === $settings->frraPaymentMonth;
 		foreach ($members as $m) {
-			if (strlen((string)$m['tax_id']) !== 11 || (int)($m['gross_cents'] ?? 0) <= 0) {
+			if (strlen((string)$m['tax_id']) !== 11) {
+				continue;
+			}
+			// Legacy isAnnualFrraSettlement: in the FRRA payment month the year's reserve is released
+			// inside the taxed production bill and no FRRA bill is published (FRRA::save refuses). The
+			// run must have computed that release (a run calculated before it, or for another FRRA
+			// month, is calculated again).
+			if ($settlement !== (($m['annual_frra_cents'] ?? null) !== null)
+				&& ((int)($m['gross_cents'] ?? 0) > 0 || (int)($m['annual_frra_cents'] ?? 0) > 0)) {
+				throw new DomainException('frra_annual_settlement');
+			}
+			if ((int)($m['gross_cents'] ?? 0) <= 0 && (int)($m['annual_frra_cents'] ?? 0) <= 0) {
 				continue;
 			}
 			// Legacy TaxYearPublicationGuard against getDataPagamento (the scheduled payment, or the
@@ -71,12 +85,6 @@ final class BillPlanner {
 			// table, so a payment in another calendar year needs a fiscal review first.
 			if (substr($dueOn, 0, 4) !== substr($worked, 0, 4)) {
 				throw new DomainException('tax_year_boundary');
-			}
-			// Legacy isAnnualFrraSettlement: in the FRRA payment month the year's reserve is released
-			// inside the taxed production bill and no FRRA bill is published (FRRA::save refuses).
-			// Runs do not compute that release yet, so such a month is not published.
-			if ($settlement) {
-				throw new DomainException('frra_annual_settlement');
 			}
 		}
 		$reference = static fn (string $what): string => 'lfcp:run:' . (int)$run['id'] . ':r' . $revision . ':' . $what;
@@ -96,30 +104,43 @@ final class BillPlanner {
 			$reserve = (int)($m['frra_cents'] ?? 0);
 			$capital = (int)($m['capital_cents'] ?? 0);
 			$net = (int)$m['net_cents'];
+			$released = (int)($m['annual_frra_cents'] ?? 0);
 			if ($gross < 0 || $allowance < 0 || $other < 0 || $inss < 0 || $irpf < 0 || $reserve < 0
-				|| $capital < 0 || $capital > $other
-				|| $gross + $allowance - $other - $inss - $irpf !== $net) {
+				|| $capital < 0 || $capital > $other || $released < 0
+				|| $gross + $allowance + $released - $other - $inss - $irpf !== $net) {
 				throw new DomainException('publication_inconsistent_run');
 			}
 			$contactId = $contacts[$memberId] ?? throw new DomainException('member_not_found');
 			$number = $settings->productionPrefix . $taxId . '-' . $revenue . $suffix;
-			if ($gross > 0 || $allowance > 0) {
-				if ($net <= 0) {
-					throw new DomainException('member_net_not_positive');
+			// The release, one line per revenue month as the legacy reserve items (AnnualFrraSettlement):
+			// the earlier months, then the month's own reserve; the FRRA bills already published for the
+			// earlier months pay their part, so each is a negative line of this bill.
+			$releaseLines = [];
+			$offsets = [];
+			if ($settlement && $released > 0) {
+				$sum = 0;
+				foreach ([...$annual[$memberId]['lines'] ?? [], ['revenue' => $revenue, 'cents' => $reserve]] as $line) {
+					if ((int)$line['cents'] > 0) {
+						$releaseLines[] = ['description' => 'FRRA Referente ao ano/mês: ' . $line['revenue'],
+							'amountMinor' => (int)$line['cents']];
+					}
+					$sum += (int)$line['cents'];
 				}
-				$withholdings = [];
-				if ($inss > 0) {
-					$withholdings[] = ['code' => 'INSS', 'label' => 'INSS', 'amountMinor' => $inss];
-				}
-				if ($irpf > 0) {
-					$withholdings[] = ['code' => 'IRRF', 'label' => 'IRRF', 'amountMinor' => $irpf];
-				}
-				$lines = [];
-				if ($gross > 0) {
-					$lines[] = ['description' => 'Bruto produção', 'amountMinor' => $gross, 'withholdings' => $withholdings];
-				} elseif ($withholdings !== []) {
+				if ($sum !== $released) {
 					throw new DomainException('publication_inconsistent_run');
 				}
+				$offsets = $annual[$memberId]['offsets'] ?? [];
+			}
+			$paid = array_sum(array_column($offsets, 'cents'));
+			if ($gross > 0 || $allowance > 0 || $released > 0) {
+				if ($net - $paid <= 0) {
+					throw new DomainException('member_net_not_positive');
+				}
+				$taxable = [];
+				if ($gross > 0) {
+					$taxable[] = ['description' => 'Bruto produção', 'amountMinor' => $gross];
+				}
+				$lines = self::withhold([...$taxable, ...$releaseLines], ['INSS' => $inss, 'IRRF' => $irpf]);
 				if ($allowance > 0) {
 					$lines[] = ['description' => 'Ajuda de custo', 'amountMinor' => $allowance];
 				}
@@ -127,6 +148,9 @@ final class BillPlanner {
 				if ($capital > 0) {
 					// The part of the discounts retained as capital (cota parte); no capital posting yet.
 					$lines[] = ['description' => 'Integralização de cota parte', 'amountMinor' => -$capital];
+				}
+				foreach ($offsets as $offset) {
+					$lines[] = ['description' => 'FRRA pago na fatura ' . $offset['number'], 'amountMinor' => -(int)$offset['cents']];
 				}
 				if (count($lines) > self::MAX_LINES) {
 					throw new DomainException('publication_too_large');
@@ -144,6 +168,8 @@ final class BillPlanner {
 						'Previsão de pagamento no dia: ' . $scheduled,
 						'Base de cálculo: ' . self::money((int)$m['production_cents']),
 						$reserve > 0 ? 'FRRA: ' . self::money($reserve) : null,
+						$settlement && $released > 0 ? 'FRRA liberado no fechamento anual: ' . self::money($released) : null,
+						$paid > 0 ? 'FRRA já publicado em faturas FRRA: ' . self::money($paid) : null,
 						'Execução: ' . (int)$run['id'] . ', revisão ' . $revision,
 					])),
 				], ['kind' => self::KIND_PRODUCTION, 'memberId' => $memberId]];
@@ -156,7 +182,7 @@ final class BillPlanner {
 			} elseif ($net !== 0) {
 				throw new DomainException('member_net_not_positive');
 			}
-			if ($reserve > 0) {
+			if ($reserve > 0 && !$settlement) {
 				if ($settings->frraCategoryId === null) {
 					throw new DomainException('publication_not_configured');
 				}
@@ -249,6 +275,43 @@ final class BillPlanner {
 			throw new DomainException('publication_inconsistent_run');
 		}
 		return [...$lines['liquid_discount'], ...$lines['member_advance']];
+	}
+
+	/**
+	 * The taxable lines with the withheld taxes attached, in order (INSS then
+	 * IRRF), each tax on the first lines that still have room (a line never
+	 * withholds more than its amount): the production line holds them, as
+	 * before the settlement; in the FRRA settlement month a tax above the
+	 * production continues on the released FRRA lines.
+	 *
+	 * @param list<array{description: string, amountMinor: int}> $lines
+	 * @param array<string, int> $taxes code → cents
+	 * @return list<array<string, mixed>>
+	 */
+	private static function withhold(array $lines, array $taxes): array {
+		$room = array_column($lines, 'amountMinor');
+		$withheld = array_fill(0, count($lines), []);
+		foreach ($taxes as $code => $cents) {
+			foreach ($lines as $i => $_) {
+				if ($cents <= 0) {
+					break;
+				}
+				$part = min($cents, $room[$i]);
+				if ($part > 0) {
+					$withheld[$i][] = ['code' => $code, 'label' => $code, 'amountMinor' => $part];
+					$room[$i] -= $part;
+					$cents -= $part;
+				}
+			}
+			if ($cents > 0) {
+				throw new DomainException('publication_inconsistent_run');
+			}
+		}
+		$out = [];
+		foreach ($lines as $i => $line) {
+			$out[] = $i === 0 || $withheld[$i] !== [] ? $line + ['withholdings' => $withheld[$i]] : $line;
+		}
+		return $out;
 	}
 
 	/**

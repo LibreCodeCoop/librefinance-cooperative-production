@@ -16,6 +16,7 @@ use OCA\LibreFinanceCooperativeProduction\Domain\Member\Competence;
 use OCA\LibreFinanceCooperativeProduction\Domain\Production\Formulas;
 use OCA\LibreFinanceCooperativeProduction\Domain\Production\KernelFailure;
 use OCA\LibreFinanceCooperativeProduction\Domain\Production\MemberDeductions;
+use OCA\LibreFinanceCooperativeProduction\Domain\Settlement\AnnualFrra;
 use OCA\LibreFinanceCooperativeProduction\Domain\Settlement\MemberSettlement;
 use OCA\LibreFinanceCooperativeProduction\Domain\Settlement\SettlementInput;
 use OCA\LibreFinanceCooperativeProduction\Domain\Settlement\SettlementPolicy;
@@ -101,6 +102,11 @@ final class RunService {
 				$statements = [];
 				$memory = null;
 			}
+		}
+		if ($memory !== null && ($assembled['annualFrra'] ?? null) !== null) {
+			$memory[] = ['indicator' => 'frra_release_total',
+				'value' => (string)array_sum(array_map(static fn (array $m): int => (int)($m['annual_frra_cents'] ?? 0), $statements)),
+				'unit' => 'cents'];
 		}
 		$status = $blockers === [] ? RunRepository::CALCULATED : RunRepository::BLOCKED;
 		$now = $this->time->getTime();
@@ -195,6 +201,11 @@ final class RunService {
 				&& !hash_equals($assembled['entriesDigest'], $this->assembler->entriesDigest($spaceId, $competence))) {
 				throw new DomainException('inputs_changed');
 			}
+			// The FRRA year's approved runs (approvals take the workspace lock held here).
+			if ($this->assembler->frraSettlement($spaceId, $competence) !== ($assembled['annualFrra'] ?? null)) {
+				throw new DomainException('inputs_changed');
+			}
+			$this->requireFrraYearOpen($spaceId, $competence, $runId);
 			if ($closing['approvedRunId'] !== null && !$supersede) {
 				throw new DomainException('competence_already_approved');
 			}
@@ -215,6 +226,29 @@ final class RunService {
 			throw self::concurrent($e);
 		}
 		return $this->get($spaceId, $runId);
+	}
+
+	/**
+	 * Legacy FRRA::save refuses a monthly reserve once the year's closing
+	 * exists: a run whose natural persons keep a reserve is not approved
+	 * while the settlement month of its FRRA year has an approved run (that
+	 * run released the year's reserve without it): frra_year_settled.
+	 */
+	private function requireFrraYearOpen(int $spaceId, string $competence, int $runId): void {
+		$month = $this->assembler->frraPaymentMonth($spaceId);
+		if (AnnualFrra::isSettlement($competence, $month)) {
+			return;
+		}
+		$reserve = false;
+		foreach ($this->runs->rows('lfcp_run_members', $spaceId, $runId) as $m) {
+			if (strlen((string)$m['tax_id']) === 11 && (int)($m['frra_cents'] ?? 0) > 0) {
+				$reserve = true;
+				break;
+			}
+		}
+		if ($reserve && $this->runs->isApproved($spaceId, AnnualFrra::settlementOf($competence, $month))) {
+			throw new DomainException('frra_year_settled');
+		}
 	}
 
 	/** @param array<string, mixed> $run */
@@ -378,6 +412,7 @@ final class RunService {
 		foreach ($assembled['input']->work as $row) {
 			$seconds[(int)$row['member']] = ($seconds[(int)$row['member']] ?? 0) + (int)$row['seconds'];
 		}
+		$releases = self::releases($assembled['lines']);
 		$ids = array_unique(array_merge(array_keys($seconds), array_map('intval', array_keys($result->memberBasesCents))));
 		sort($ids);
 		$out = [];
@@ -388,7 +423,8 @@ final class RunService {
 			}
 			$out[] = $this->settle($memberId, $terms, (int)($result->memberBasesCents[(string)$memberId] ?? 0),
 				(int)($result->surplusSharesCents[(string)$memberId] ?? 0), $seconds[$memberId] ?? 0, null,
-				$year, $month, $policy, $assembled['deductions'][$memberId] ?? null);
+				$year, $month, $policy, $assembled['deductions'][$memberId] ?? null, $assembled['annualFrra'] ?? null,
+				$releases[$memberId] ?? 0);
 		}
 		return $out;
 	}
@@ -416,6 +452,7 @@ final class RunService {
 				$shifts[$memberId] = bcadd($shifts[$memberId] ?? '0', (string)$line['detail']['units'], 6);
 			}
 		}
+		$releases = self::releases($assembled['lines']);
 		$out = [];
 		foreach ($assembled['valued'] as $memberId => $cents) {
 			$terms = $assembled['members'][$memberId] ?? null;
@@ -425,7 +462,24 @@ final class RunService {
 			$whole = isset($shifts[$memberId]) && bccomp($shifts[$memberId], bcadd($shifts[$memberId], '0', 0), 6) === 0
 				? (int)bcadd($shifts[$memberId], '0', 0) : null;
 			$out[] = $this->settle((int)$memberId, $terms, (int)$cents, 0, $seconds[$memberId] ?? 0, $whole,
-				$year, $month, $policy);
+				$year, $month, $policy, $assembled['annualFrra'] ?? null, $releases[(int)$memberId] ?? 0);
+		}
+		return $out;
+	}
+
+	/**
+	 * The FRRA the settlement month releases per member: the sum of its
+	 * frra_release lines.
+	 *
+	 * @param list<array<string, mixed>> $lines
+	 * @return array<int, int>
+	 */
+	private static function releases(array $lines): array {
+		$out = [];
+		foreach ($lines as $line) {
+			if ($line['kind'] === 'frra_release') {
+				$out[(int)$line['memberId']] = ($out[(int)$line['memberId']] ?? 0) + (int)$line['amountCents'];
+			}
 		}
 		return $out;
 	}
@@ -434,15 +488,21 @@ final class RunService {
 	 * One member's statement row: the base settled with the policy, the
 	 * member terms, the INSS/IRPF tables of the worked month and the
 	 * member's liquid discounts and advances of the revenue month
-	 * (MemberDeductions; they reduce the net only).
+	 * (MemberDeductions; they reduce the net only). In the FRRA settlement
+	 * month a natural person's release (the year's earlier reserves plus the
+	 * month's own) is added to the taxable gross and the net, taxed with the
+	 * tables of the payment month (legacy Values::applyAnnualFrra); the base,
+	 * allowance, own FRRA and deductions are unchanged.
 	 *
 	 * @param array{taxId: string, dependents: int, weight: string, capitalDeductionMinor: int} $terms
 	 * @param array{liquidDiscountCents: int, advancesCents: list<int>}|null $deductions
+	 * @param ?array<string, mixed> $annual InputAssembler::frraSettlement()
 	 * @return array<string, mixed> lfcp_run_members row
 	 */
 	private function settle(int $memberId, array $terms, int $base, int $surplus, int $seconds, ?int $shifts,
-		int $year, int $month, SettlementPolicy $policy, ?array $deductions = null): array {
-		$s = $this->settlement->settle(new SettlementInput(
+		int $year, int $month, SettlementPolicy $policy, ?array $deductions = null, ?array $annual = null,
+		int $release = 0): array {
+		$input = new SettlementInput(
 			taxId: $terms['taxId'],
 			baseCents: $base,
 			workYear: $year,
@@ -451,7 +511,26 @@ final class RunService {
 			liquidDiscountCents: $deductions['liquidDiscountCents'] ?? 0,
 			advancesCents: $deductions['advancesCents'] ?? [],
 			capitalDeductionCents: $terms['capitalDeductionMinor'],
-		), $policy);
+		);
+		$s = $this->settlement->settle($input, $policy);
+		$annualCents = null;
+		if ($annual !== null && $s->naturalPerson) {
+			$annualCents = $release + $s->frraCents;
+			$s = $this->settlement->settle(new SettlementInput(
+				taxId: $input->taxId,
+				baseCents: $input->baseCents,
+				workYear: $year,
+				workMonth: $month,
+				dependents: $input->dependents,
+				liquidDiscountCents: $input->liquidDiscountCents,
+				advancesCents: $input->advancesCents,
+				annualFrraPaymentCents: $annualCents,
+				capitalDeductionCents: $input->capitalDeductionCents,
+				lockedFrraCents: $s->frraCents,
+				taxYear: (int)$annual['taxYear'],
+				taxMonth: (int)$annual['taxMonth'],
+			), $policy);
+		}
 		$other = $s->liquidDiscountCents + $s->advancesCents + $s->capitalDeductionCents;
 		return [
 			'member_id' => $memberId,
@@ -473,7 +552,8 @@ final class RunService {
 			'liquid_discount_cents' => $s->liquidDiscountCents,
 			'advances_cents' => $s->advancesCents,
 			'capital_cents' => $s->capitalDeductionCents,
-			'discounts_cents' => $base - $s->netCents,
+			'annual_frra_cents' => $annualCents,
+			'discounts_cents' => $base + ($annualCents ?? 0) - $s->netCents,
 			'net_cents' => $s->netCents,
 			'transfer_cents' => $s->netCents,
 			'tax_year' => $s->taxYear,
@@ -686,6 +766,7 @@ final class RunService {
 			'liquidDiscountCents' => $int($row['liquid_discount_cents'] ?? null),
 			'advancesCents' => $int($row['advances_cents'] ?? null),
 			'capitalCents' => (int)($row['capital_cents'] ?? 0),
+			'annualFrraCents' => $int($row['annual_frra_cents'] ?? null),
 			'discountsCents' => (int)$row['discounts_cents'],
 			'netCents' => (int)$row['net_cents'],
 			'transferCents' => $int($row['transfer_cents'] ?? null),

@@ -110,7 +110,7 @@ final class PublicationController extends ModuleApiController {
 	 * 401: Authentication required
 	 * 403: Manager role required, module or a LibreFinance capability disabled
 	 * 404: Workspace, module, run, contact or category not found
-	 * 409: Run not approved or imported, competence published by another run, natural persons paid in another tax year (tax_year_boundary), natural persons paid in the annual FRRA settlement month, whose release runs do not compute yet (frra_annual_settlement), bill number already used, fiscal period closed, idempotency conflict or concurrent change
+	 * 409: Run not approved or imported, competence published by another run, natural persons paid in another tax year (tax_year_boundary), a run whose FRRA settlement does not match the FRRA payment month (frra_annual_settlement: calculate again), an FRRA settlement month whose earlier months are not all published with their FRRA bills (frra_source_not_published), bill number already used, fiscal period closed, idempotency conflict or concurrent change
 	 * 422: Publication not configured, a member without a positive net, LibreFinance bill API unavailable (core_bill_api_unavailable) or a bill refused by LibreFinance
 	 */
 	#[OpenAPI(scope: OpenAPI::SCOPE_DEFAULT)]
@@ -143,7 +143,7 @@ final class PublicationController extends ModuleApiController {
 	 * 401: Authentication required
 	 * 403: Manager role required or module disabled
 	 * 404: Workspace, module, run or active publication not found
-	 * 409: A bill is paid, allocated or settled (invoice_not_cancellable, invoice_has_dependents) or concurrent change
+	 * 409: A bill is paid, allocated or settled (invoice_not_cancellable, invoice_has_dependents), FRRA bills counted as paid by a published FRRA settlement month (frra_year_settled) or concurrent change
 	 * 422: Invalid reason or LibreFinance bill API unavailable
 	 */
 	#[OpenAPI(scope: OpenAPI::SCOPE_DEFAULT)]

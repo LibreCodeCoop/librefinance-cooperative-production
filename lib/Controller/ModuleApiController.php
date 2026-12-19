@@ -66,7 +66,7 @@ abstract class ModuleApiController extends Controller {
 			'competence_already_approved', 'import_conflict', 'over_appropriated', 'run_not_approved', 'run_imported',
 			'competence_already_published', 'idempotency_conflict', 'invoice_number_conflict', 'fiscal_period_closed',
 			'invoice_not_cancellable', 'invoice_has_dependents', 'tax_year_boundary',
-			'frra_annual_settlement', 'competence_already_retained', 'account_reference_busy', 'closing_not_imported',
+			'frra_annual_settlement', 'frra_source_not_published', 'frra_year_settled', 'competence_already_retained', 'account_reference_busy', 'closing_not_imported',
 			'closing_has_retention', 'closing_published', 'closing_appropriations_changed', 'entry_conflict' => 409,
 			'payload_too_large' => 413,
 			Dependencies::ERROR => 500,

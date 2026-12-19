@@ -21,6 +21,7 @@ use OCA\LibreFinanceCooperativeProduction\Domain\Production\Formulas;
 use OCA\LibreFinanceCooperativeProduction\Domain\Production\InputClassifier;
 use OCA\LibreFinanceCooperativeProduction\Domain\Production\LegacyFields;
 use OCA\LibreFinanceCooperativeProduction\Domain\Production\MemberDeductions;
+use OCA\LibreFinanceCooperativeProduction\Domain\Settlement\AnnualFrra;
 use OCA\LibreFinanceCooperativeProduction\Service\HoursService;
 use OCA\LibreFinanceCooperativeProduction\Service\MemberService;
 use OCA\LibreFinanceCooperativeProduction\Service\SectorContactService;
@@ -86,7 +87,8 @@ final class InputAssembler {
 	 *     members: array<int, array{taxId: string, dependents: int, weight: string, capitalDeductionMinor: int}>,
 	 *     deductions: array<int, array{liquidDiscountCents: int, advancesCents: list<int>}>,
 	 *     policy: array{frraDivisor: int, allowancePercent: string}, hash: string,
-	 *     overrides: ?array<string, array{competence: ?string, discountPercent: ?string, treatment: ?string, customerContactId: ?int}>}
+	 *     overrides: ?array<string, array{competence: ?string, discountPercent: ?string, treatment: ?string, customerContactId: ?int}>,
+	 *     annualFrra: ?array<string, mixed>}
 	 */
 	public function assemble(int $spaceId, string $competence): array {
 		$competence = Competence::parse($competence);
@@ -264,6 +266,8 @@ final class InputAssembler {
 		if ($natural !== [] && substr(self::shift($competence, 2), 0, 4) !== substr($competence, 0, 4)) {
 			$warnings[] = ['code' => 'tax_year_boundary', 'reference' => self::shift($competence, 2)];
 		}
+		$annual = $this->frraSettlement($spaceId, $competence);
+		self::frraReleases($annual, $members, $competence, $lines, $warnings);
 
 		$input = null;
 		if ($blockers === []) {
@@ -302,7 +306,9 @@ final class InputAssembler {
 			'blockers' => $blockers,
 			'warnings' => $warnings,
 			// Only when an entry names one: runs without sector customers keep their hash.
-		] + ($sectorContacts === [] ? [] : ['sectorContacts' => $sectorContacts]),
+		] + ($sectorContacts === [] ? [] : ['sectorContacts' => $sectorContacts])
+			// Only in the FRRA settlement month: the other months keep their hash.
+			+ ($annual === null ? [] : ['annualFrra' => $annual]),
 			JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
 
 		return [
@@ -320,6 +326,7 @@ final class InputAssembler {
 			'policy' => $policy,
 			'hash' => $hash,
 			'overrides' => $overrides,
+			'annualFrra' => $annual,
 		];
 	}
 
@@ -403,6 +410,8 @@ final class InputAssembler {
 		if ($natural !== [] && substr(self::shift($competence, 2), 0, 4) !== substr($competence, 0, 4)) {
 			$warnings[] = ['code' => 'tax_year_boundary', 'reference' => self::shift($competence, 2)];
 		}
+		$annual = $this->frraSettlement($spaceId, $competence);
+		self::frraReleases($annual, $members, $competence, $lines, $warnings);
 		$digest = ProductionEntryService::digestOf($entries);
 		$hash = hash('sha256', json_encode([
 			'kernel' => Formulas::VALUED_KERNEL_VERSION,
@@ -415,7 +424,7 @@ final class InputAssembler {
 			'lines' => $lines,
 			'blockers' => $blockers,
 			'warnings' => $warnings,
-		], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+		] + ($annual === null ? [] : ['annualFrra' => $annual]), JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
 
 		return [
 			'competence' => $competence,
@@ -432,7 +441,104 @@ final class InputAssembler {
 			'policy' => ['frraDivisor' => $settings->frraDivisor, 'allowancePercent' => $settings->allowancePercent],
 			'hash' => $hash,
 			'overrides' => null,
+			'annualFrra' => $annual,
 		];
+	}
+
+	/** The FRRA payment month of the workspace (publication settings, default 12). */
+	public function frraPaymentMonth(int $spaceId): int {
+		return $this->settings->publication($spaceId)->frraPaymentMonth;
+	}
+
+	/**
+	 * The annual FRRA settlement of a worked competence, or null when the
+	 * competence does not settle (its payment month, worked + 2, is not the
+	 * FRRA payment month). The sources are the approved runs (calculated or
+	 * imported) of the eleven worked months before it, oldest first, with
+	 * the FRRA of each natural person (null when an imported closing carries
+	 * none). Read again by the approval under its lock.
+	 *
+	 * @return ?array{paymentMonth: int, taxYear: int, taxMonth: int,
+	 *     sources: list<array{runId: int, competence: string, revenueCompetence: string, source: string, frra: array<int, ?int>}>}
+	 */
+	public function frraSettlement(int $spaceId, string $competence): ?array {
+		$month = $this->frraPaymentMonth($spaceId);
+		if (!AnnualFrra::isSettlement($competence, $month)) {
+			return null;
+		}
+		$window = array_flip(AnnualFrra::window($competence));
+		$sources = [];
+		foreach ($this->runs->runs($spaceId, null, RunRepository::APPROVED) as $run) {
+			if (!isset($window[(string)$run['competence']])) {
+				continue;
+			}
+			$frra = [];
+			foreach ($this->runs->rows('lfcp_run_members', $spaceId, (int)$run['id']) as $m) {
+				if (strlen((string)$m['tax_id']) === 11) {
+					$frra[(int)$m['member_id']] = ($m['frra_cents'] ?? null) === null ? null : (int)$m['frra_cents'];
+				}
+			}
+			ksort($frra);
+			$sources[] = ['runId' => (int)$run['id'], 'competence' => (string)$run['competence'],
+				'revenueCompetence' => (string)$run['revenue_competence'], 'source' => (string)$run['source'],
+				'frra' => $frra];
+		}
+		usort($sources, static fn (array $a, array $b): int => [$a['competence'], $a['runId']] <=> [$b['competence'], $b['runId']]);
+		[$taxYear, $taxMonth] = AnnualFrra::taxPeriod($competence);
+		return ['paymentMonth' => $month, 'taxYear' => $taxYear, 'taxMonth' => $taxMonth, 'sources' => $sources];
+	}
+
+	/**
+	 * One frra_release line per natural person of the competence and source
+	 * run with a reserve (amount = the source's FRRA). Warnings: a worked
+	 * month of the FRRA year without an approved run (frra_source_missing),
+	 * an imported closing without the FRRA of its natural persons
+	 * (frra_source_without_reserve, nothing released for them), a natural
+	 * person with a reserve in the year who is not in the settlement month
+	 * (frra_member_not_settled: the reserve is not released by this run).
+	 *
+	 * @param ?array<string, mixed> $annual frraSettlement()
+	 * @param array<int, array{taxId: string, dependents: int, weight: string, capitalDeductionMinor: int}> $members
+	 * @param list<array<string, mixed>> $lines
+	 * @param list<array{code: string, reference: string}> $warnings
+	 */
+	private static function frraReleases(?array $annual, array $members, string $competence, array &$lines,
+		array &$warnings): void {
+		if ($annual === null) {
+			return;
+		}
+		$natural = array_filter($members, static fn (array $m): bool => strlen($m['taxId']) === 11);
+		$read = array_flip(array_column($annual['sources'], 'competence'));
+		foreach (AnnualFrra::window($competence) as $month) {
+			if (!isset($read[$month])) {
+				$warnings[] = ['code' => 'frra_source_missing', 'reference' => $month];
+			}
+		}
+		$notSettled = [];
+		foreach ($annual['sources'] as $source) {
+			if (in_array(null, $source['frra'], true)) {
+				$warnings[] = ['code' => 'frra_source_without_reserve', 'reference' => $source['competence']];
+			}
+			foreach ($source['frra'] as $memberId => $cents) {
+				if ($cents === null || $cents <= 0) {
+					continue;
+				}
+				if (!isset($natural[$memberId])) {
+					$notSettled[$memberId] = true;
+					continue;
+				}
+				$lines[] = ['kind' => 'frra_release', 'key' => 'frra:' . $source['runId'] . ':' . $memberId,
+					'identity' => null, 'eventKeys' => [], 'documentId' => null, 'journalId' => null, 'categoryId' => null,
+					'contactId' => null, 'memberId' => $memberId, 'bookedOn' => null, 'amountCents' => $cents,
+					'fixedDiscountPercent' => null, 'reason' => null,
+					'detail' => ['runId' => $source['runId'], 'competence' => $source['competence'],
+						'revenueCompetence' => $source['revenueCompetence'], 'source' => $source['source']]];
+			}
+		}
+		ksort($notSettled);
+		foreach (array_keys($notSettled) as $memberId) {
+			$warnings[] = ['code' => 'frra_member_not_settled', 'reference' => (string)$memberId];
+		}
 	}
 
 	/** Digest of the competence's valued entries, read again by the approval under its lock. */

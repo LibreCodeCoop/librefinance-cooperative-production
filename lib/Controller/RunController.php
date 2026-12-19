@@ -143,7 +143,7 @@ final class RunController extends ModuleApiController {
 	 * 401: Authentication required
 	 * 403: Manager role required or module disabled
 	 * 404: Workspace, module or run not found
-	 * 409: Run blocked, already approved or superseded, inputs changed since the calculation, competence already approved without supersede, a receipt appropriated beyond its face value by a concurrent approval (over_appropriated), or concurrent change
+	 * 409: Run blocked, already approved or superseded, inputs changed since the calculation, competence already approved without supersede, a receipt appropriated beyond its face value by a concurrent approval (over_appropriated), an FRRA reserve of a year whose settlement month is already approved (frra_year_settled), or concurrent change
 	 * 422: LibreFinance read API unavailable
 	 */
 	#[OpenAPI(scope: OpenAPI::SCOPE_DEFAULT)]

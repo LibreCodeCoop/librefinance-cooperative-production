@@ -10,6 +10,9 @@ namespace OCA\LibreFinanceCooperativeProduction\Tests\Unit\Service\Production;
 use DateTime;
 use DomainException;
 use OCA\LibreFinance\PublicAPI\FinanceApi;
+use OCA\LibreFinanceCooperativeProduction\Domain\Settlement\AnnualFrra;
+use OCA\LibreFinanceCooperativeProduction\Domain\Settlement\MemberSettlement;
+use OCA\LibreFinanceCooperativeProduction\Domain\Settlement\SettlementInput;
 use OCA\LibreFinanceCooperativeProduction\Service\CustomerMappingService;
 use OCA\LibreFinanceCooperativeProduction\Service\HoursService;
 use OCA\LibreFinanceCooperativeProduction\Service\Kimai\KimaiClient;
@@ -202,6 +205,9 @@ final class RunServiceTest extends DatabaseTestCase {
 		self::assertSame('sum(members.capital)', array_column($run['indicators'], 'formula', 'key')['capital_total']);
 		self::assertSame($cpf['productionCents'] - $cpf['netCents'], $cpf['discountsCents']);
 		self::assertSame([2026, 3], [$cpf['taxYear'], $cpf['taxMonth']]);
+		// Not the FRRA settlement month (May is not December): nothing released.
+		self::assertNull($cpf['annualFrraCents']);
+		self::assertArrayNotHasKey('frra_release_total', $ind);
 		$cnpj = $members[2];
 		self::assertSame([0, 0, $cnpj['productionCents']], [$cnpj['inssCents'], $cnpj['irpfCents'], $cnpj['netCents']]);
 		// Surplus goes to the members with hours on the internal customer only.
@@ -850,6 +856,109 @@ final class RunServiceTest extends DatabaseTestCase {
 		// The imported appropriation line of journal:77 is read by an approved run.
 		$this->expectDomain('competence_closed', fn () => $this->overrideService()->save(self::SPACE, 'event', 'journal:77',
 			null, '5', null, null, 'x'));
+	}
+
+	/** Publication settings whose FRRA is paid in $month (May: the worked March settles the year). */
+	private function frraPaidIn(int $month): void {
+		$this->tables['lfcp_settings'][0] += ['pub_inss_contact_id' => 900, 'pub_irpf_contact_id' => 901,
+			'pub_production_category_id' => 11, 'pub_frra_category_id' => 33, 'pub_tax_category_id' => 38,
+			'pub_payment_business_days' => 5, 'pub_country' => 'BR', 'pub_prefixes' => '["PDC_","FRRA_","INSS_","IRRF_"]',
+			'pub_updated_by' => 'synthetic-manager', 'pub_updated_at' => 1767225600];
+		$this->tables['lfcp_settings'][0]['pub_frra_payment_month'] = $month;
+	}
+
+	/** An approved calculated run of an earlier month whose statements kept these FRRA reserves. */
+	private function approvedRun(int $id, string $competence, array $frra): void {
+		$this->tables['lfcp_runs'][] = ['id' => $id, 'space_id' => self::SPACE, 'competence' => $competence,
+			'revenue_competence' => AnnualFrra::shift($competence, 1),
+			'source' => 'calculated', 'status' => 'approved', 'input_hash' => str_repeat('0', 64), 'created_by' => 'x',
+			'created_at' => 1767225600];
+		foreach ($frra as $memberId => [$taxId, $cents]) {
+			$this->tables['lfcp_run_members'][] = ['id' => $id * 100 + $memberId, 'run_id' => $id, 'space_id' => self::SPACE,
+				'member_id' => $memberId, 'tax_id' => $taxId, 'production_cents' => $cents * 12, 'frra_cents' => $cents,
+				'discounts_cents' => 0, 'net_cents' => $cents * 11];
+		}
+	}
+
+	public function testTheFrraSettlementMonthReleasesTheYearsReserve(): void {
+		$this->frraPaidIn(5);
+		$service = $this->service();
+		$this->approvedRun(900, '2025-11', [1 => [self::CPF, 7000], 3 => ['52998224725', 3000], 2 => [self::CNPJ, 0]]);
+		$imported = $this->importer()->import(self::SPACE, 'coop-na-mao', [
+			['competence' => '2025-12', 'members' => [
+				['memberId' => 1, 'hours' => '10', 'production' => '1200', 'net' => '900', 'frra' => '100'],
+				['memberId' => 2, 'hours' => '1', 'production' => '10', 'net' => '10']]],
+			['competence' => '2026-01', 'members' => [
+				['memberId' => 1, 'hours' => '10', 'production' => '1200', 'net' => '900', 'frra' => '50.50']]],
+			// A closing imported without the FRRA column releases nothing.
+			['competence' => '2026-02', 'members' => [
+				['memberId' => 1, 'hours' => '10', 'production' => '1200', 'net' => '900']]],
+		], null, null, null, 'x')['result']['closings'];
+		$run = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run'];
+		self::assertSame('calculated', $run['run']['status'], json_encode($run['run']['blockers']));
+		$warnings = array_map(static fn (array $w): string => $w['code'] . ':' . $w['reference'], $run['run']['warnings']);
+		self::assertSame(['frra_source_missing:2025-04', 'frra_source_missing:2025-05', 'frra_source_missing:2025-06',
+			'frra_source_missing:2025-07', 'frra_source_missing:2025-08', 'frra_source_missing:2025-09',
+			'frra_source_missing:2025-10', 'frra_source_without_reserve:2026-02', 'frra_member_not_settled:3'], $warnings);
+		$release = array_values(array_filter($run['lines'], static fn (array $l): bool => $l['kind'] === 'frra_release'));
+		self::assertSame(['frra:900:1', 'frra:' . $imported[0]['runId'] . ':1', 'frra:' . $imported[1]['runId'] . ':1'],
+			array_column($release, 'key'));
+		self::assertSame([7000, 10000, 5050], array_column($release, 'amountCents'));
+		self::assertSame([1, 1, 1], array_column($release, 'memberId'));
+		self::assertSame(['2025-12', 'calculated'], [$release[0]['detail']['revenueCompetence'], $release[0]['detail']['source']]);
+		self::assertSame('imported', $release[1]['detail']['source']);
+
+		$members = self::members($run);
+		$cpf = $members[1];
+		self::assertSame(22050 + $cpf['frraCents'], $cpf['annualFrraCents']);
+		// Legacy Values::applyAnnualFrra: taxed with the production by the tables of the payment month.
+		$expected = (new MemberSettlement())->settle(new SettlementInput(taxId: self::CPF,
+			baseCents: $cpf['productionCents'], workYear: 2026, workMonth: 3, dependents: 1,
+			annualFrraPaymentCents: $cpf['annualFrraCents'], capitalDeductionCents: 5000, taxYear: 2026, taxMonth: 5));
+		self::assertSame([$expected->frraCents, $expected->grossCents, $expected->taxableGrossCents, $expected->inssCents,
+			$expected->irpfCents, $expected->netCents, 2026, 5], [$cpf['frraCents'], $cpf['grossCents'], $cpf['taxableCents'],
+			$cpf['inssCents'], $cpf['irpfCents'], $cpf['netCents'], $cpf['taxYear'], $cpf['taxMonth']]);
+		self::assertSame($cpf['grossCents'] + $cpf['annualFrraCents'], $cpf['taxableCents']);
+		self::assertSame($cpf['grossCents'] + $cpf['annualFrraCents'] - $cpf['inssCents'] - $cpf['irpfCents']
+			+ $cpf['allowanceCents'] - 5000, $cpf['netCents']);
+		self::assertSame($cpf['productionCents'] + $cpf['annualFrraCents'] - $cpf['netCents'], $cpf['discountsCents']);
+		// The distribution, allowance and own reserve are those of the month without the release.
+		self::assertSame($cpf['productionCents'] - $cpf['allowanceCents'] - $cpf['frraCents'], $cpf['grossCents']);
+		// A legal entity has no FRRA to release.
+		self::assertNull($members[2]['annualFrraCents']);
+		self::assertSame((string)$cpf['annualFrraCents'], self::indicators($run)['frra_release_total']);
+		self::assertArrayHasKey('annual_frra', $run['memberFormulas']);
+
+		$approved = $service->approve(self::SPACE, $run['run']['id'], false, 'synthetic-approver');
+		self::assertSame('approved', $approved['run']['status']);
+	}
+
+	public function testTheSettlementApprovalReadsTheYearAgain(): void {
+		$this->frraPaidIn(5);
+		$service = $this->service();
+		$id = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run']['run']['id'];
+		// A month of the FRRA year approved after the calculation changes the release.
+		$this->importer()->import(self::SPACE, 'coop-na-mao', [['competence' => '2025-10',
+			'members' => [['memberId' => 1, 'hours' => '10', 'production' => '1200', 'net' => '900', 'frra' => '100']]]],
+			null, null, null, 'x');
+		$this->expectDomain('inputs_changed', fn () => $service->approve(self::SPACE, $id, false, 'x'));
+		// Another FRRA month: not a settlement any more, a new calculation.
+		$this->frraPaidIn(12);
+		$next = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager');
+		self::assertTrue($next['created']);
+		self::assertNull(self::members($next['run'])[1]['annualFrraCents']);
+		self::assertSame([], array_filter($next['run']['lines'], static fn (array $l): bool => $l['kind'] === 'frra_release'));
+	}
+
+	public function testAReserveOfASettledYearIsRefused(): void {
+		// FRRA paid in June: April settles the year March belongs to.
+		$this->frraPaidIn(6);
+		$service = $this->service();
+		$id = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run']['run']['id'];
+		$this->importer()->import(self::SPACE, 'coop-na-mao', [['competence' => '2026-04',
+			'members' => [['memberId' => 1, 'hours' => '10', 'production' => '1200', 'net' => '900']]]], null, null, null, 'x');
+		$this->expectDomain('frra_year_settled', fn () => $service->approve(self::SPACE, $id, false, 'x'));
+		self::assertSame('calculated', $service->get(self::SPACE, $id)['run']['status']);
 	}
 
 	private function expectDomain(string $code, callable $call): void {
