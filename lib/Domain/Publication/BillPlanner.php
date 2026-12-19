@@ -9,6 +9,7 @@ namespace OCA\LibreFinanceCooperativeProduction\Domain\Publication;
 
 use DateTimeImmutable;
 use DomainException;
+use OCA\LibreFinanceCooperativeProduction\Domain\Calendar\BusinessCalendar;
 
 /**
  * Pure plan of the LibreFinance bills of an approved run, in the shape of
@@ -257,8 +258,8 @@ final class BillPlanner {
 	 * month); the member is paid on the configured calendar day, else
 	 * `paymentBusinessDays` business days after its first day; the FRRA in the
 	 * FRRA month of that year (the next year when the payment month is later),
-	 * on the same business day. Business days are Monday to Friday: holidays
-	 * are not known (the legacy skipped Brazilian national holidays).
+	 * on the same business day. Business days are Monday to Friday except the
+	 * Brazilian national holidays the legacy skipped (BusinessCalendar).
 	 *
 	 * @return array{0: string, 1: string} YYYY-MM-DD
 	 */
@@ -276,14 +277,9 @@ final class BillPlanner {
 		return [$member->format('Y-m-d'), $frra->format('Y-m-d')];
 	}
 
-	/** Carbon-like addBusinessDays: step forward one weekday at a time. */
+	/** Carbon addBusinessDays with the legacy holidays (BusinessCalendar). */
 	public static function addBusinessDays(DateTimeImmutable $day, int $days): DateTimeImmutable {
-		for ($i = 0; $i < $days; $i++) {
-			do {
-				$day = $day->modify('+1 day');
-			} while ((int)$day->format('N') >= 6);
-		}
-		return $day;
+		return BusinessCalendar::addBusinessDays($day, $days);
 	}
 
 	/** Brazilian money format of cents (1.234,56), as the legacy notes. */

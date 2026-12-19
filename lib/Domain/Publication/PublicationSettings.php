@@ -33,7 +33,7 @@ final readonly class PublicationSettings {
 	 * @param ?int $productionCategoryId Leaf expense category of the members' production bills
 	 * @param ?int $frraCategoryId Leaf expense category of the FRRA bills
 	 * @param ?int $taxCategoryId Leaf expense category of the INSS and IRPF bills
-	 * @param int $paymentBusinessDays Business days (Mon-Fri) after the first day of the payment month
+	 * @param int $paymentBusinessDays Business days (Mon-Fri except national holidays) after the first day of the payment month
 	 * @param int $frraPaymentMonth Month (1..12) in which the FRRA is paid
 	 * @throws DomainException with a stable error code
 	 */

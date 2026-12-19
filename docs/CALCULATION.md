@@ -326,7 +326,24 @@ Deviations (intended):
 | Include pending remainder | total − the receipts of the same month only (`'invoice_forecast'`, `Movimentacao.php:235`, receipts subquery `WHERE t.transaction_of_month = :ano_mes` `:260-269`), so payments of earlier months are counted again | total − every native allocation − imported payments (`paidMinor` + `historicalPaymentsMinor`), whichever month they count in |
 | Draft bills and draft surplus invoices without payment, cancelled documents | counted when not archived (`'invoice'` rows have no status filter for bills, surplus) | only `issued`, `partially_paid`, `paid` documents count by competence, plus draft customer invoices with `include_pending` (above); the others are excluded lines |
 | Taxes withheld by the customer (`taxTotal`) | Akaunting `item_taxes` | LibreFinance `withheldMinor`, prorated |
-| Business days | legacy `Dates` calendar | weekdays (Monday to Friday) of the worked month, informative only (`possible_hours`) |
+
+## Business days
+
+As the legacy (`Helper/Dates.php`, `cmixin/business-day` 1.21.0 with the
+holiday list `br-national`, the default of `Dates::__construct`; the
+`HOLYDAYS_LIST` of its `.env` is only shown, never passed), a business day
+is Monday to Friday except these national holidays, computed in code
+(`Domain/Calendar/BusinessCalendar`, no network): New Year (01-01),
+Tiradentes (04-21), Good Friday (Easter − 2 days), Labour Day (05-01),
+Independence (09-07), Nossa Senhora Aparecida (10-12), All Souls (11-02),
+Republic (11-15) and Christmas (12-25). The list's other entries (Easter,
+Mother's and Father's Day, the election Sundays) are Sundays. Carnival and
+Corpus Christi are not in the list (optional points), nor Black
+Consciousness Day (11-20), which the legacy's list version does not hold:
+they stay business days, as in the legacy. Used for the member payment
+date and the FRRA date of the publication (`addBusinessDays`, counted from
+the first day of the month) and for the informative `business_days` and
+`possible_hours` of a run (`Carbon::getMonthBusinessDays`).
 
 ## Runs
 

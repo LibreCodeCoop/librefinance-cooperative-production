@@ -70,7 +70,8 @@ reference of each bill is `lfcp:run:<runId>:r<revision>:<member:id|frra:id|inss|
 payment month is the worked month + 2 (the month after the revenue month). The payment date is the
 calendar `paymentDay` of the production settings when set, otherwise `paymentBusinessDays` business days
 after the first day of the payment month (`Dates::getDataPagamento`, `Helper/Dates.php:138-157`, Carbon
-`addBusinessDays`); the FRRA date is the same business day of `frraPaymentMonth` in the payment month's
+`addBusinessDays`, business days skipping the Brazilian national holidays of the legacy `br-national`
+list, see [CALCULATION.md](CALCULATION.md#business-days)); the FRRA date is the same business day of `frraPaymentMonth` in the payment month's
 year, or the next year when the payment month is later (`getAnnualFrraDueAtForWork`, `:121-130`). A date
 before `issueOn` becomes `issueOn`, as in the legacy.
 
@@ -128,7 +129,6 @@ competence (the same run again, or a superseding run) takes the next revision an
 | One FRRA document per member and year (`FRRA_<taxId>-<YYYY-12>`), a draft accumulating one item per month (`FRRA.php:53-65`, `:106-127`) | One FRRA bill per member and month, due on the FRRA date; `-M` keeps the number apart from legacy accumulators |
 | Annual settlement: in the FRRA month the reserve is released inside the PDC and taxed (`applyAnnualFrra`, `LibreCodeAkauntingPublisher.php:109`) | Not computed by runs yet: such a month with natural persons is refused (`frra_annual_settlement`); the release and its taxation are open |
 | One INSS+IRRF bill to one contact, numbered by due date (`INSS_IRRF_<YYYY-MM-DD>`, `ADocument.php:136`) | One bill per tax and government contact, numbered by revenue month (a due date shared by two late publications would collide) |
-| Business days skip Brazilian national holidays (`br-national`) | Monday to Friday only (no holiday calendar in the module) |
 | Discounts as separate items (`Desconto líquido` per discount bill, named after the leaf category, description `Categoria: …, Número: …, Data: …`; `Adiantamento` per advance, `Número: …, data: …`; capital social) | Separate negative lines too: `Desconto líquido - Número: …, data: …` per liquid discount (per member line of a supplier's bill), `Adiantamento - Número: …, data: …` per advance, and the capital part (`Integralização de cota parte`); a bill line has a description only, so the category name is not repeated. Runs calculated before 0.8.0 keep one `Descontos (adiantamentos, desconto líquido)` line |
 | Capital social retained on the PDC | Recorded on the bill line; posted separately as retained capital to regularise ([CAPITAL-RETENTION.md](CAPITAL-RETENTION.md)) |
 | Company taxes on customer invoices (`IrpfRetidoNaNota`, `Cofins`, `Pis`, `Iss`, `:121-159`) and contact creation in Akaunting (`CooperadoContactRegistry`) | Not part of a run: not published; members are linked to existing LibreFinance contacts |

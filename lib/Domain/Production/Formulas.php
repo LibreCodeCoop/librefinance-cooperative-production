@@ -58,7 +58,7 @@ final class Formulas {
 		'effective_percent' => 'administrative_fee * 100 / variable_base_after_costs (0 when internal_expenses = 0)',
 		'worked_seconds' => 'sum(work.seconds)',
 		'member_count' => 'count(distinct work.member)',
-		'business_days' => 'weekdays (Mon-Fri) of the worked month',
+		'business_days' => 'business days of the worked month (Mon-Fri except national holidays)',
 		'possible_hours' => 'member_count * hours_per_day * business_days',
 		'imported_production' => 'sum(members.production) as imported',
 		'imported_discounts' => 'sum(members.discounts) as imported',

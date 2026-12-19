@@ -67,7 +67,7 @@ final class PublicationController extends ModuleApiController {
 	 * @param ?int $productionCategoryId Active leaf expense category of the members' production bills (PDC)
 	 * @param ?int $frraCategoryId Active leaf expense category of the FRRA bills
 	 * @param ?int $taxCategoryId Active leaf expense category of the INSS and IRPF bills
-	 * @param int $paymentBusinessDays Business days (Monday to Friday) after the first day of the payment month on which members are paid when no payment day is set, 0..22 (default 5)
+	 * @param int $paymentBusinessDays Business days (Monday to Friday except the Brazilian national holidays) after the first day of the payment month on which members are paid when no payment day is set, 0..22 (default 5)
 	 * @param int $frraPaymentMonth Month in which the FRRA is paid, 1..12 (default 12)
 	 * @param string $country ISO 3166-1 alpha-2 country of the bills (default BR)
 	 * @param string $productionPrefix Number prefix of the production bills (default PDC_)

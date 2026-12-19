@@ -12,6 +12,7 @@ use DateTimeImmutable;
 use DomainException;
 use OCA\LibreFinance\PublicAPI\FinanceApi;
 use OCA\LibreFinanceCooperativeProduction\AppInfo\Application;
+use OCA\LibreFinanceCooperativeProduction\Domain\Calendar\BusinessCalendar;
 use OCA\LibreFinanceCooperativeProduction\Domain\Calculation\CompetenceInput;
 use OCA\LibreFinanceCooperativeProduction\Domain\Configuration\ModuleSettings;
 use OCA\LibreFinanceCooperativeProduction\Domain\Member\Competence;
@@ -664,16 +665,8 @@ final class InputAssembler {
 		return sprintf('%04d-%02d', intdiv($index, 12), $index % 12 + 1);
 	}
 
-	/** Weekdays (Monday to Friday) of the month; holidays are not known here. */
+	/** Business days of the month: Monday to Friday except the legacy's national holidays (BusinessCalendar). */
 	public static function businessDays(string $competence): int {
-		$day = new DateTimeImmutable($competence . '-01');
-		$days = (int)$day->format('t');
-		$count = 0;
-		for ($i = 0; $i < $days; $i++) {
-			if ((int)$day->modify('+' . $i . ' days')->format('N') <= 5) {
-				$count++;
-			}
-		}
-		return $count;
+		return BusinessCalendar::businessDaysInMonth($competence);
 	}
 }
