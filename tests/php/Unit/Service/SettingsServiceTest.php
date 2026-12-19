@@ -58,6 +58,38 @@ final class SettingsServiceTest extends DatabaseTestCase {
 		self::assertSame([C::CAPITAL], $saved['capitalCategoryIds']);
 	}
 
+	public function testMemberDeductionRolesAreStoredAndMayNotOverlap(): void {
+		$settings = new ModuleSettings(productionCategoryIds: [C::INCOME_ROOT]);
+		try {
+			$this->service()->save(self::SPACE, $settings, 'synthetic-manager',
+				new CategoryRoles(internalExpenseCategoryIds: [C::INTERNAL], memberAdvanceCategoryIds: [C::INTERNAL]));
+			self::fail('expected overlapping_category_roles');
+		} catch (DomainException $e) {
+			self::assertSame('overlapping_category_roles', $e->getMessage());
+		}
+		foreach (['invalid_liquid_discount_categories' => fn () => new CategoryRoles(liquidDiscountCategoryIds: [0]),
+			'invalid_member_advance_categories' => fn () => new CategoryRoles(memberAdvanceCategoryIds: [C::COSTS, C::COSTS])]
+			as $code => $make) {
+			try {
+				$make();
+				self::fail('expected ' . $code);
+			} catch (DomainException $e) {
+				self::assertSame($code, $e->getMessage());
+			}
+		}
+		$saved = $this->service()->save(self::SPACE, $settings, 'synthetic-manager', new CategoryRoles(
+			internalExpenseCategoryIds: [C::INTERNAL], liquidDiscountCategoryIds: [C::UNCLASSIFIED_EXPENSE],
+			memberAdvanceCategoryIds: [C::COSTS]));
+		self::assertSame([[C::UNCLASSIFIED_EXPENSE], [C::COSTS]], [$saved['liquidDiscountCategoryIds'],
+			$saved['memberAdvanceCategoryIds']]);
+		$roles = $this->service()->roles(self::SPACE);
+		self::assertSame([C::COSTS], $roles->memberAdvanceCategoryIds);
+		self::assertSame($roles->toArray(), $roles->hashArray());
+		// Without them, the roles hash as before 0.8.0.
+		self::assertSame(['customerCostCategoryIds', 'internalExpenseCategoryIds', 'surplusCategoryIds', 'capitalCategoryIds'],
+			array_keys((new CategoryRoles())->hashArray()));
+	}
+
 	public function testRolesNeedTheCoreReadApiOnlyWhenTwoRolesAreGiven(): void {
 		$finance = $this->createMock(FinanceApi::class);
 		$finance->expects(self::never())->method('categoryTree');

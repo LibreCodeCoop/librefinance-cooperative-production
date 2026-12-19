@@ -69,6 +69,8 @@ final class SettingsController extends ModuleApiController {
 	 * @param list<int> $internalExpenseCategoryIds Expense categories (roots of subtrees) of the cooperative's internal expenses, at most 50
 	 * @param list<int> $surplusCategoryIds Income categories (roots of subtrees) of the invoices that distribute surplus to the internal members, at most 50
 	 * @param list<int> $capitalCategoryIds Income categories (roots of subtrees) of capital contributions, never distributed, at most 50
+	 * @param list<int> $liquidDiscountCategoryIds Expense categories (roots of subtrees) of the bills deducted from the net of the member that is their contact (desconto líquido), at most 50
+	 * @param list<int> $memberAdvanceCategoryIds Expense categories (roots of subtrees) of the advances paid to members (adiantamento), deducted from the net, at most 50
 	 * @param 'revenue_distribution'|'valued_entries' $productionModel How the members' production is obtained: revenue_distribution (default; the next month's receipts distributed by worked hours) or valued_entries (the valued production entries posted for the month, see docs/PRODUCTION-ENTRIES.md)
 	 * @return JSONResponse<Http::STATUS_OK, LibreFinanceCooperativeProductionSettings, array{}>|JSONResponse<Http::STATUS_UNAUTHORIZED|Http::STATUS_FORBIDDEN|Http::STATUS_NOT_FOUND|Http::STATUS_CONFLICT|Http::STATUS_UNPROCESSABLE_ENTITY, LibreFinanceCooperativeProductionError, array{}>
 	 *
@@ -86,11 +88,12 @@ final class SettingsController extends ModuleApiController {
 		int $hoursPerDay = 8, int $frraDivisor = 12, string $allowancePercent = '20',
 		array $internalContactIds = [], array $productionCategoryIds = [], ?int $paymentDay = null,
 		array $customerCostCategoryIds = [], array $internalExpenseCategoryIds = [], array $surplusCategoryIds = [],
-		array $capitalCategoryIds = [], string $productionModel = ModuleSettings::REVENUE_DISTRIBUTION): JSONResponse {
+		array $capitalCategoryIds = [], string $productionModel = ModuleSettings::REVENUE_DISTRIBUTION,
+		array $liquidDiscountCategoryIds = [], array $memberAdvanceCategoryIds = []): JSONResponse {
 		return $this->gated($spaceId, fn (string $uid): array => $this->settings->save($spaceId, new ModuleSettings(
 			$referencePercent, $capMultiplier, $hoursPerDay, $frraDivisor, $allowancePercent,
 			$internalContactIds, $productionCategoryIds, $paymentDay, $productionModel,
 		), $uid, new CategoryRoles($customerCostCategoryIds, $internalExpenseCategoryIds, $surplusCategoryIds,
-			$capitalCategoryIds)));
+			$capitalCategoryIds, $liquidDiscountCategoryIds, $memberAdvanceCategoryIds)));
 	}
 }
