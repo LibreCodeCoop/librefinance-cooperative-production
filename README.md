@@ -51,7 +51,7 @@ Hours are stored per competence, member and customer contact in seconds, with th
 | `GET`, `PUT /kimai` | Kimai HTTPS base URL, member link field (`id`, `username` or `accountNumber`) and API token; the token is kept encrypted in the Nextcloud credentials manager and only `tokenSet` is returned |
 | `GET /kimai/links`, `PUT /members/{memberId}/kimai` | Link of each member to the Kimai user value of the configured field |
 
-Contracted hours from Kimai: per customer, the greater of the customer's time budget and the sum of the budgets of its projects worked in the month (the legacy ETL compared them per project).
+Kimai imports follow the legacy ETL (see [docs/CALCULATION.md](docs/CALCULATION.md#worked-and-contracted-hours-kimai)): external customers' hours count only on projects with a time budget that are active in the month, internal customers' on every project; the contract of a project is the greatest of its worked time, its budget and its customer's budget, and a customer takes the contract of its first legacy row. Kimai's `budgetType` is ignored, as in the legacy.
 
 ## Requirements
 

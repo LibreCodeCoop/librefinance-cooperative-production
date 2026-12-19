@@ -85,11 +85,11 @@ final class HoursController extends ModuleApiController {
 	/**
 	 * Import the worked hours of a competence from Kimai, replacing the competence's Kimai rows
 	 *
-	 * Fetches every finished timesheet that begins in the competence. Kimai users are matched to members through their links, Kimai customers to contacts through the kimai customer mappings; any unlinked user or unmapped customer refuses the import.
+	 * Fetches every finished timesheet that begins in the competence. Kimai users are matched to members through their links, Kimai customers to contacts through the kimai customer mappings; any unlinked user or unmapped customer refuses the import. As the legacy ETL, entries of external customers count only on projects with a time budget that are active in the month (the others are counted as skipped); internal customers count every project.
 	 *
 	 * @param int $spaceId Workspace identifier
 	 * @param string $competence Worked competence YYYY-MM
-	 * @param bool $contracted Also take the contracted hours of the imported customers from the Kimai time budgets (manual contracts are kept)
+	 * @param bool $contracted Also derive the contracted hours of the imported external customers from the Kimai time budgets and worked time, per project as the legacy ETL (manual contracts are kept)
 	 * @return JSONResponse<Http::STATUS_CREATED, LibreFinanceCooperativeProductionHoursImport, array{}>|JSONResponse<Http::STATUS_UNAUTHORIZED|Http::STATUS_FORBIDDEN|Http::STATUS_NOT_FOUND|Http::STATUS_CONFLICT|Http::STATUS_BAD_GATEWAY, LibreFinanceCooperativeProductionError, array{}>|JSONResponse<Http::STATUS_UNPROCESSABLE_ENTITY, LibreFinanceCooperativeProductionImportError, array{}>
 	 *
 	 * 201: Hours stored; earlier Kimai rows of the competence replaced

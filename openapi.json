@@ -1358,7 +1358,7 @@
             "post": {
                 "operationId": "hours-import-kimai",
                 "summary": "Import the worked hours of a competence from Kimai, replacing the competence's Kimai rows",
-                "description": "Fetches every finished timesheet that begins in the competence. Kimai users are matched to members through their links, Kimai customers to contacts through the kimai customer mappings; any unlinked user or unmapped customer refuses the import.",
+                "description": "Fetches every finished timesheet that begins in the competence. Kimai users are matched to members through their links, Kimai customers to contacts through the kimai customer mappings; any unlinked user or unmapped customer refuses the import. As the legacy ETL, entries of external customers count only on projects with a time budget that are active in the month (the others are counted as skipped); internal customers count every project.",
                 "tags": [
                     "hours"
                 ],
@@ -1380,7 +1380,7 @@
                                     "contracted": {
                                         "type": "boolean",
                                         "default": true,
-                                        "description": "Also take the contracted hours of the imported customers from the Kimai time budgets (manual contracts are kept)"
+                                        "description": "Also derive the contracted hours of the imported external customers from the Kimai time budgets and worked time, per project as the legacy ETL (manual contracts are kept)"
                                     }
                                 }
                             }

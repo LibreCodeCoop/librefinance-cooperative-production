@@ -15,7 +15,8 @@ namespace OCA\LibreFinanceCooperativeProduction\Domain\Hours;
  * Like the legacy ETL, running entries (no end) are not imported, and a
  * timesheet belongs to the competence of its begin. Every unlinked Kimai
  * user and unmapped Kimai customer is reported once; any error rejects the
- * competence.
+ * competence. Which entries count and the contracts follow
+ * {@see LegacyHoursRules}.
  */
 final class KimaiTimesheetMapper {
 	public const USER_FIELDS = ['id', 'username', 'accountNumber'];
@@ -25,9 +26,9 @@ final class KimaiTimesheetMapper {
 	 * @param 'id'|'username'|'accountNumber' $userField Kimai user attribute stored in the member link
 	 * @param array<string, int> $members link value (the user field) → member ID
 	 * @param array<string, int> $customers Kimai customer ID → LibreFinance contact ID
-	 * @return array{entries: list<array{row: int, memberId: int, contactId: int, seconds: int}>, skipped: int,
-	 *     projects: array<int, int>, kimaiCustomers: array<int, int>}
-	 *     projects: Kimai project ID → Kimai customer ID; kimaiCustomers: Kimai customer ID → contact ID, both of imported entries
+	 * @return array{entries: list<array{row: int, memberId: int, contactId: int, seconds: int, projectId: int,
+	 *     kimaiCustomerId: int, userId: int, userAlias: string}>, skipped: int}
+	 *     userAlias: the Kimai user alias (the legacy orders hours rows by it), '' when absent
 	 * @throws ImportErrors
 	 */
 	public static function map(array $timesheets, string $competence, string $userField,
@@ -36,8 +37,6 @@ final class KimaiTimesheetMapper {
 		$errors = [];
 		$reported = [];
 		$skipped = 0;
-		$projects = [];
-		$kimaiCustomers = [];
 		$fail = static function (int $row, string $column, string $code, string $reference)
 			use (&$errors, &$reported): void {
 			$key = $column . "\0" . $code . "\0" . $reference;
@@ -95,26 +94,11 @@ final class KimaiTimesheetMapper {
 			if ($memberId === null || $contactId === null) {
 				continue;
 			}
-			$projects[$projectId] = $customerId;
-			$kimaiCustomers[$customerId] = $contactId;
-			$entries[] = ['row' => $id, 'memberId' => $memberId, 'contactId' => $contactId, 'seconds' => $duration];
+			$alias = is_array($user) && is_string($user['alias'] ?? null) ? $user['alias'] : '';
+			$entries[] = ['row' => $id, 'memberId' => $memberId, 'contactId' => $contactId, 'seconds' => $duration,
+				'projectId' => $projectId, 'kimaiCustomerId' => $customerId, 'userId' => $userId, 'userAlias' => $alias];
 		}
 		ImportErrors::throwIfAny($errors);
-		return ['entries' => $entries, 'skipped' => $skipped, 'projects' => $projects, 'kimaiCustomers' => $kimaiCustomers];
-	}
-
-	/**
-	 * Contracted seconds of one customer in the month, from Kimai time budgets
-	 * (seconds): the legacy ETL took, per customer, the greater of the
-	 * customer's budget and the budget of the budgeted projects worked in the
-	 * month (and the worked time, which the kernel already caps: contracted
-	 * below worked distributes everything). Here the budgets of the projects
-	 * worked in the month are summed, so one customer has one contract.
-	 *
-	 * @param list<int> $projectBudgets time budgets of the customer's projects worked in the month
-	 */
-	public static function contractedSeconds(int $customerBudget, array $projectBudgets): int {
-		$projects = array_sum(array_filter($projectBudgets, static fn (int $b): bool => $b > 0));
-		return max(0, $customerBudget, $projects);
+		return ['entries' => $entries, 'skipped' => $skipped];
 	}
 }

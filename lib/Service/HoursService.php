@@ -14,6 +14,7 @@ use OCA\LibreFinanceCooperativeProduction\Domain\Hours\Duration;
 use OCA\LibreFinanceCooperativeProduction\Domain\Hours\HoursCsvParser;
 use OCA\LibreFinanceCooperativeProduction\Domain\Hours\ImportErrors;
 use OCA\LibreFinanceCooperativeProduction\Domain\Hours\KimaiTimesheetMapper;
+use OCA\LibreFinanceCooperativeProduction\Domain\Hours\LegacyHoursRules;
 use OCA\LibreFinanceCooperativeProduction\Domain\Member\Competence;
 use OCA\LibreFinanceCooperativeProduction\Domain\Member\TaxId;
 use OCA\LibreFinanceCooperativeProduction\ResponseDefinitions;
@@ -52,6 +53,7 @@ final class HoursService {
 		private CustomerMappingService $mappings,
 		private KimaiSettingsService $kimai,
 		private KimaiClient $client,
+		private SettingsService $settings,
 	) {
 	}
 
@@ -100,8 +102,12 @@ final class HoursService {
 
 	/**
 	 * Fetch the competence's timesheets from Kimai and replace its Kimai rows.
-	 * With $contracted, the contracted hours of the imported customers are
-	 * taken from the Kimai time budgets, except where a manual contract exists.
+	 * As the legacy ETL, entries of external customers on projects without a
+	 * time budget or inactive in the month are skipped (counted in
+	 * skippedCount). With $contracted, the contracted hours of the imported
+	 * external customers are derived per project from the Kimai time budgets
+	 * and worked time ({@see LegacyHoursRules::contracts}), except where a
+	 * manual contract exists. Kimai's budgetType is ignored, as in the legacy.
 	 *
 	 * @return LibreFinanceCooperativeProductionHoursImport
 	 */
@@ -123,26 +129,35 @@ final class HoursService {
 		}
 		ImportErrors::throwIfAny(array_values(array_intersect_key($errors,
 			array_unique(array_map(static fn (array $e): string => $e['code'] . $e['reference'], $errors)))));
-		$entries = array_map(static fn (array $e): array => $e + ['contactColumn' => 'customer'], $mapped['entries']);
-		$this->requireContacts($spaceId, $entries);
-		$contracts = [];
-		if ($contracted) {
-			$projectBudgets = [];
-			foreach (array_keys($mapped['projects']) as $projectId) {
-				$project = $this->client->project($connection['baseUrl'], $connection['token'], $projectId);
-				$projectBudgets[$mapped['projects'][$projectId]][] = self::budget($project['timeBudget'] ?? 0);
-			}
-			foreach ($mapped['kimaiCustomers'] as $kimaiCustomer => $contactId) {
-				$customer = $this->client->customer($connection['baseUrl'], $connection['token'], $kimaiCustomer);
-				$seconds = KimaiTimesheetMapper::contractedSeconds(self::budget($customer['timeBudget'] ?? 0),
-					$projectBudgets[$kimaiCustomer] ?? []);
-				if ($seconds > 0) {
-					$contracts[$contactId] = ($contracts[$contactId] ?? 0) + $seconds;
-				}
+		// Legacy parity (LegacyHoursRules): external customers count only the
+		// hours of budgeted projects active in the month; internal ones all.
+		$internal = $this->internalContacts($spaceId);
+		$projects = [];
+		foreach ($mapped['entries'] as $e) {
+			if (!isset($internal[$e['contactId']]) && !isset($projects[$e['projectId']])) {
+				$projects[$e['projectId']] = $this->client->project($connection['baseUrl'], $connection['token'], $e['projectId']);
 			}
 		}
-		return $this->store($spaceId, $competence, 'kimai', $entries, $mapped['skipped'], $uid,
-			$contracted ? $contracts : null);
+		$countable = LegacyHoursRules::countable($mapped['entries'], $internal, $projects, $competence);
+		$entries = array_map(static fn (array $e): array => [
+			'row' => $e['row'], 'memberId' => $e['memberId'], 'contactId' => $e['contactId'], 'seconds' => $e['seconds'],
+			'contactColumn' => 'customer'], $countable['entries']);
+		$this->requireContacts($spaceId, $entries);
+		$contracts = null;
+		if ($contracted) {
+			$projectBudgets = array_map(static fn (array $p): int => LegacyHoursRules::budget($p['timeBudget'] ?? null), $projects);
+			$customerBudgets = [];
+			foreach ($countable['entries'] as $e) {
+				if (!isset($internal[$e['contactId']]) && !isset($customerBudgets[$e['kimaiCustomerId']])) {
+					$customer = $this->client->customer($connection['baseUrl'], $connection['token'], $e['kimaiCustomerId']);
+					$customerBudgets[$e['kimaiCustomerId']] = LegacyHoursRules::budget($customer['timeBudget'] ?? null);
+				}
+			}
+			$contracts = array_filter(LegacyHoursRules::contracts($countable['entries'], $internal, $projectBudgets, $customerBudgets),
+				static fn (int $seconds): bool => $seconds > 0);
+		}
+		return $this->store($spaceId, $competence, 'kimai', $entries, $mapped['skipped'] + $countable['dropped'], $uid,
+			$contracts);
 	}
 
 	/**
@@ -254,20 +269,30 @@ final class HoursService {
 	 * Work rows of the competence in the shape of the calculation kernel
 	 * (CompetenceInput::$work): customer and member as string references
 	 * (contact and member IDs), weight of the member's terms valid in the
-	 * competence, and the customer's contracted seconds (0 when none).
+	 * competence, and the customer's contracted seconds (0 when none; for an
+	 * internal customer without a stored contract, the competence's total on
+	 * all internal customers, as the legacy ETL).
 	 *
 	 * @return list<array{customer: string, member: string, seconds: int, weight: string, contractedSeconds: int}>
 	 */
 	public function kernelWork(int $spaceId, string $competence): array {
 		$competence = Competence::parse($competence);
 		$members = $this->activeMembers($spaceId, $competence);
-		$contracts = $this->contractRows($spaceId, $competence);
+		$contracts = array_map(static fn (array $c): int => (int)$c['seconds'], $this->contractRows($spaceId, $competence));
+		$rows = $this->hourRows($spaceId, $competence);
+		$byContact = [];
+		foreach ($rows as $r) {
+			$byContact[(int)$r['contact_id']] = ($byContact[(int)$r['contact_id']] ?? 0) + (int)$r['seconds'];
+		}
+		// Legacy parity: an internal customer's contract is the month's total
+		// on all internal customers, unless a contract was entered for it.
+		$contracts += LegacyHoursRules::internalContracts($byContact, $this->internalContacts($spaceId));
 		$work = [];
-		foreach ($this->hourRows($spaceId, $competence) as $r) {
+		foreach ($rows as $r) {
 			$key = $r['contact_id'] . ':' . $r['member_id'];
 			$work[$key] ??= ['customer' => (string)$r['contact_id'], 'member' => (string)$r['member_id'], 'seconds' => 0,
 				'weight' => $members[(int)$r['member_id']]['weight'] ?? '1',
-				'contractedSeconds' => (int)($contracts[(int)$r['contact_id']]['seconds'] ?? 0)];
+				'contractedSeconds' => $contracts[(int)$r['contact_id']] ?? 0];
 			$work[$key]['seconds'] += (int)$r['seconds'];
 		}
 		return array_values($work);
@@ -486,7 +511,8 @@ final class HoursService {
 		return $source === 'kimai' ? 'kimai' : 'csv';
 	}
 
-	private static function budget(mixed $value): int {
-		return is_int($value) && $value > 0 ? $value : 0;
+	/** @return array<int, true> */
+	private function internalContacts(int $spaceId): array {
+		return array_fill_keys($this->settings->settings($spaceId)->internalContactIds, true);
 	}
 }

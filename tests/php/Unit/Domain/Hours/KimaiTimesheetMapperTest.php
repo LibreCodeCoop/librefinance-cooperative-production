@@ -16,7 +16,7 @@ final class KimaiTimesheetMapperTest extends TestCase {
 	public static function sheet(int $id, int $user, int $project, int $customer, int $duration,
 		string $begin = '2026-03-02T09:00:00-0300', ?string $end = '2026-03-02T17:00:00-0300'): array {
 		return ['id' => $id, 'begin' => $begin, 'end' => $end, 'duration' => $duration,
-			'user' => ['id' => $user, 'username' => 'synthetic' . $user, 'accountNumber' => 'ACC' . $user],
+			'user' => ['id' => $user, 'username' => 'synthetic' . $user, 'accountNumber' => 'ACC' . $user, 'alias' => 'Alias ' . $user],
 			'project' => ['id' => $project, 'name' => 'Synthetic project', 'customer' => ['id' => $customer, 'name' => 'Synthetic']],
 			'activity' => ['id' => 1, 'name' => 'Synthetic activity']];
 	}
@@ -29,12 +29,12 @@ final class KimaiTimesheetMapperTest extends TestCase {
 			self::sheet(4, 10, 100, 1000, 0),
 		], '2026-03', 'username', ['synthetic10' => 7, 'synthetic11' => 8], ['1000' => 50, '1001' => 51]);
 		self::assertSame([
-			['row' => 1, 'memberId' => 7, 'contactId' => 50, 'seconds' => 3600],
-			['row' => 2, 'memberId' => 8, 'contactId' => 51, 'seconds' => 1800],
+			['row' => 1, 'memberId' => 7, 'contactId' => 50, 'seconds' => 3600,
+				'projectId' => 100, 'kimaiCustomerId' => 1000, 'userId' => 10, 'userAlias' => 'Alias 10'],
+			['row' => 2, 'memberId' => 8, 'contactId' => 51, 'seconds' => 1800,
+				'projectId' => 101, 'kimaiCustomerId' => 1001, 'userId' => 11, 'userAlias' => 'Alias 11'],
 		], $result['entries']);
 		self::assertSame(2, $result['skipped']);
-		self::assertSame([100 => 1000, 101 => 1001], $result['projects']);
-		self::assertSame([1000 => 50, 1001 => 51], $result['kimaiCustomers']);
 	}
 
 	public function testUserFieldIdAcceptsNonExpandedUser(): void {
@@ -63,12 +63,5 @@ final class KimaiTimesheetMapperTest extends TestCase {
 				['row' => 5, 'column' => 'project', 'code' => 'timesheet_not_expanded', 'reference' => '5'],
 			], $e->errors);
 		}
-	}
-
-	public function testContractedSeconds(): void {
-		self::assertSame(0, KimaiTimesheetMapper::contractedSeconds(0, []));
-		self::assertSame(7200, KimaiTimesheetMapper::contractedSeconds(7200, [3600]));
-		self::assertSame(9000, KimaiTimesheetMapper::contractedSeconds(7200, [3600, 5400, 0]));
-		self::assertSame(3600, KimaiTimesheetMapper::contractedSeconds(-1, [3600, -5]));
 	}
 }
