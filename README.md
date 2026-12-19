@@ -9,7 +9,7 @@ Optional [LibreFinance](https://github.com/LibreCodeCoop/librefinance) extension
 
 It replaces the LibreCode [`producao-cooperativista`](https://github.com/LibreCodeCoop/producao-cooperativista) ETL with the same economic rules, now reading and writing LibreFinance data instead of Akaunting.
 
-**Development preview.** This version contains the exact calculation kernel, the module settings, the cooperative members, the worked hours (CSV and Kimai imports), the production runs with their calculation memory read from the workspace's LibreFinance data, and the import of historical closings; it does not publish documents yet.
+**Development preview.** This version contains the exact calculation kernel, the module settings, the cooperative members, the worked hours (CSV and Kimai imports), the production runs with their calculation memory read from the workspace's LibreFinance data, the import of historical closings, and the publication of approved runs as LibreFinance bills ([docs/PUBLICATION.md](docs/PUBLICATION.md)).
 
 ## What is calculated
 
@@ -67,9 +67,22 @@ A run calculates one worked competence from the revenue month's LibreFinance dat
 | `GET`, `PUT /overrides`, `DELETE /overrides/{id}` | Competence, fixed discount, treatment (`include_pending`, `ignore`, `distinct`) and contract customer of a core cash event or document; refused (`competence_closed`) when it would change what an approved run read, except `distinct` |
 | `POST /closings/import` | Import closings of another system as approved runs ([docs/HISTORICAL-CLOSINGS.md](docs/HISTORICAL-CLOSINGS.md)) |
 
+## Publication
+
+| Route | Purpose |
+| --- | --- |
+| `GET`, `PUT /settings/publication` | Government contacts (INSS, IRPF), leaf expense categories of the production, FRRA and tax bills, payment business days (5), FRRA month (12), country (`BR`) and number prefixes (`PDC_`, `FRRA_`, `INSS_`, `IRRF_`) |
+| `POST /runs/{runId}/publish` | Publish an approved calculated run as bills, idempotently (`201`, then `200`) |
+| `POST /runs/{runId}/unpublish` | Void its unpaid bills (`reason` required); a later publication uses the next revision (`-R2` numbers) |
+| `GET /runs/{runId}/publication` | The run's publications and their bills |
+
+See [docs/PUBLICATION.md](docs/PUBLICATION.md) for the bills, numbering, dates, recovery and deviations from the legacy publisher. Publication needs the core bill API (`FinanceApi::createModuleBills`, `voidModuleBills`); with an older core it answers `422 core_bill_api_unavailable`.
+
 The runs need the LibreFinance core read API for modules (`FinanceApi::cashEvents`, `documents`, `categoryTree`); with an older core, calculation answers `422 core_read_api_unavailable`.
 
 ## Upgrade notes
+
+- 0.5.0: document overrides are refused (`competence_closed`) whenever the document's effective month (its competence, else its due month) is an approved revenue month, also when the competence does not change (for example `include_pending` on an unpaid document of an approved month).
 
 - Category roles may no longer overlap: saving the settings refuses a category that is given two roles, or that sits inside the subtree of another role's root (`422 overlapping_category_roles`). Settings saved before this check keep working until the next save, which has to remove the overlap first.
 

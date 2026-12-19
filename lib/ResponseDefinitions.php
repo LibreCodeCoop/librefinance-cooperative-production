@@ -306,6 +306,61 @@ namespace OCA\LibreFinanceCooperativeProduction;
  *     source: string,
  *     closings: list<LibreFinanceCooperativeProductionClosingResult>,
  * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionPublicationSettings = array{
+ *     configured: bool,
+ *     inssContactId: ?int,
+ *     irpfContactId: ?int,
+ *     productionCategoryId: ?int,
+ *     frraCategoryId: ?int,
+ *     taxCategoryId: ?int,
+ *     paymentBusinessDays: int,
+ *     frraPaymentMonth: int,
+ *     country: string,
+ *     productionPrefix: string,
+ *     frraPrefix: string,
+ *     inssPrefix: string,
+ *     irpfPrefix: string,
+ *     updatedBy: ?string,
+ *     updatedAt: ?int,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionPublicationBill = array{
+ *     seq: int,
+ *     kind: string,
+ *     memberId: ?int,
+ *     number: string,
+ *     contactId: int,
+ *     categoryId: int,
+ *     issueOn: string,
+ *     dueOn: string,
+ *     totalCents: int,
+ *     withheldCents: int,
+ *     invoiceId: ?int,
+ *     obligationId: ?int,
+ *     status: ?string,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionPublication = array{
+ *     id: int,
+ *     runId: int,
+ *     competence: string,
+ *     revision: int,
+ *     idempotencyKey: string,
+ *     status: 'pending'|'published'|'voided',
+ *     createdBy: string,
+ *     createdAt: int,
+ *     publishedAt: ?int,
+ *     voidedBy: ?string,
+ *     voidedAt: ?int,
+ *     voidReason: ?string,
+ *     bills: list<LibreFinanceCooperativeProductionPublicationBill>,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionPublicationList = array{
+ *     runId: int,
+ *     publications: list<LibreFinanceCooperativeProductionPublication>,
+ * }
  */
 final class ResponseDefinitions {
 }

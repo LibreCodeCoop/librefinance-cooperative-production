@@ -213,6 +213,19 @@ namespace OCA\LibreFinance\PublicAPI {
 			public function contactsByIds(int $spaceId, string $moduleId, array $ids): array {
 				throw new \LogicException('stub: use a test double');
 			}
+
+			/**
+			 * @param list<array<string, mixed>> $bills
+			 * @return array{replayed: bool, currency: string, bills: list<array<string, mixed>>}
+			 */
+			public function createModuleBills(int $spaceId, string $moduleId, string $idempotencyKey, array $bills): array {
+				throw new \LogicException('stub: use a test double');
+			}
+
+			/** @return array{bills: list<array<string, mixed>>} */
+			public function voidModuleBills(int $spaceId, string $moduleId, string $idempotencyKey, string $reason): array {
+				throw new \LogicException('stub: use a test double');
+			}
 		}
 	}
 }

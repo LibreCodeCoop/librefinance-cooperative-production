@@ -1,0 +1,109 @@
+<!--
+SPDX-FileCopyrightText: 2026 LibreCode Coop and contributors
+SPDX-License-Identifier: AGPL-3.0-or-later
+-->
+
+# Publication of approved runs
+
+An approved calculated run is published as LibreFinance **bills** (open payables) through
+`FinanceApi::createModuleBills` (LibreFinance core ≥ the module bill write API; an older core answers
+`422 core_bill_api_unavailable`). The module never writes core tables. The bills are ordinary native
+bills: they are listed, paid, allocated and reported in LibreFinance like any other bill and carry the
+module marker (`createdByModule`).
+
+Legacy references are to the `producao-cooperativista` sources (`src/`), LibreCode profile:
+`Service/Cooperative/LibreCode/LibreCodeAkauntingPublisher.php::publish()` (`:57-160`).
+
+## Settings
+
+`GET`, `PUT /settings/publication` (stored with the production settings in `lfcp_settings`; save the
+production settings first, `422 settings_not_configured`). Saving the production settings keeps them.
+
+| Field | Default | Legacy |
+| --- | --- | --- |
+| `productionCategoryId` | — (required to publish) | `AKAUNTING_PRODUCAO_COOPERATIVISTA_CATEGORY_ID` (`ProducaoCooperativista.php:598`) |
+| `frraCategoryId` | — (required when a member has FRRA) | `AKAUNTING_FRRA_CATEGORY_ID` (`FRRA.php:135`) |
+| `taxCategoryId` | — (required when INSS or IRPF was withheld) | `AKAUNTING_IMPOSTOS_INSS_IRRF.categoryId` (`Taxes/Tax.php:133`) |
+| `inssContactId`, `irpfContactId` | — (required when that tax was withheld) | `AKAUNTING_IMPOSTOS_INSS_IRRF.contactId` (one contact, `Taxes/Tax.php:146`) |
+| `paymentBusinessDays` | `5` | `DIA_UTIL_PAGAMENTO`, `Dates::$pagamentoNoDiaUtil` (`Helper/Dates.php:46`) |
+| `frraPaymentMonth` | `12` | `AKAUNTING_FRRA_MES_PADRAO` (`Dates::$pagamentoFrraMesPadrao`) |
+| `country` | `BR` | — (Akaunting had none) |
+| `productionPrefix`, `frraPrefix` | `PDC_`, `FRRA_` | `whoami` of `ProducaoCooperativista`, `FRRA` |
+| `inssPrefix`, `irpfPrefix` | `INSS_`, `IRRF_` | `whoami` `INSS_IRRF` of `Taxes/InssIrpf.php:36` |
+
+Categories must be active **leaf expense** categories, contacts active contacts that may receive a bill
+(checked through `FinanceApi`); the four prefixes must differ.
+
+## Routes
+
+| Route | Purpose |
+| --- | --- |
+| `POST /runs/{runId}/publish` | Publish (`201`); a repeated call returns the publication (`200`); after an interrupted call it completes it |
+| `POST /runs/{runId}/unpublish` `{reason}` | Void the bills (`FinanceApi::voidModuleBills`); refused by the core while any bill is paid, allocated or settled (`409 invoice_not_cancellable`, `invoice_has_dependents`) |
+| `GET /runs/{runId}/publication` | Every publication of the run, newest first, with the planned and the created bills |
+
+Only an **approved calculated** run is published (`409 run_not_approved`, `run_imported`). A competence
+has at most one active (pending or published) publication: a superseding run is published after the
+superseded run's publication was withdrawn (`409 competence_already_published`). Core errors are
+surfaced with their codes (`invoice_number_conflict`, `fiscal_period_closed`, `category_not_leaf`, …).
+
+## Bills
+
+All amounts come from the run's member statements (`lfcp_run_members`), never recalculated.
+
+| Bill | Number | Contact, category, due | Lines | Legacy |
+| --- | --- | --- | --- | --- |
+| Member production, one per member with gross or allowance | `PDC_<taxId>-<revenue month>` | member's contact, production category, payment date | `Bruto produção` = gross, with the INSS and IRRF withheld recorded on it (codes `INSS`, `IRRF`); `Ajuda de custo` = allowance; one negative line `Descontos (capital social, adiantamentos, desconto líquido)` = other discounts. Total = the member's net | `ProducaoCooperativista.php:569-581` (number), `:592-635` (category, notes, `Bruto produção`, `Ajuda de custo`), `ADocument.php:279-294` (INSS/IRRF items), `:638-662`, `:768-781` (discounts, advances) |
+| FRRA, one per natural person with a reserve | `FRRA_<taxId>-<revenue month>-M` | member's contact, FRRA category, FRRA payment date | `FRRA Referente ao ano/mês: <revenue month>` = the month's FRRA | `FRRA.php:53-65`, `:129-155` |
+| INSS withheld | `INSS_<revenue month>` | INSS contact, tax category, payment date | one line per member, `INSS Documento: <PDC number>` | `Taxes/InssIrpf.php:53-87` |
+| IRPF withheld | `IRRF_<revenue month>` | IRPF contact, tax category, payment date | one line per member, `IRRF Documento: <PDC number>` | idem |
+
+Bills are ordered by kind, then by member id. Notes follow the legacy notes (`Produção realizada no mês`,
+`Competência`, `Notas dos clientes pagas no mês`, `Dia útil padrão de pagamento`, `Previsão de pagamento no
+dia`, `Base de cálculo`, `FRRA`, `Critério competência FRRA: financeira`) plus the run and revision; the
+reference of each bill is `lfcp:run:<runId>:r<revision>:<member:id|frra:id|inss|irpf>`.
+
+**Dates.** `issueOn` is the publication date (the legacy `getDataProcessamento`, never backdated). The
+payment month is the worked month + 2 (the month after the revenue month). The payment date is the
+calendar `paymentDay` of the production settings when set, otherwise `paymentBusinessDays` business days
+after the first day of the payment month (`Dates::getDataPagamento`, `Helper/Dates.php:138-157`, Carbon
+`addBusinessDays`); the FRRA date is the same business day of `frraPaymentMonth` in the payment month's
+year, or the next year when the payment month is later (`getAnnualFrraDueAtForWork`, `:121-130`). A date
+before `issueOn` becomes `issueOn`, as in the legacy.
+
+**Tax year.** As the legacy `TaxYearPublicationGuard` (`TaxYearPublicationGuard.php:21-34`, called at
+`LibreCodeAkauntingPublisher.php:66-76`), a run with a natural person whose scheduled payment falls in
+another calendar year than the worked month is refused (`409 tax_year_boundary`): the IRPF used the worked
+month's table.
+
+## Idempotency and recovery
+
+The key is `lfcp:run:<runId>:r<revision>`. Publishing stores the exact request as a **pending**
+publication (`lfcp_publications`) under the competence's guard row, commits, calls the core outside any
+open transaction, then records the result (**published**, one `lfcp_publication_bills` row per bill). If
+the response is lost or the recording fails, the pending row stays and the next call sends the same
+request under the same key: the core replays it and the result is recorded. When the core refuses the
+request itself (it creates all or nothing), the pending row is dropped and the next call plans again
+under the same revision; errors raised before the core looks at the key (permissions, module state,
+`idempotency_conflict`) keep it. Unpublishing a pending publication the core never accepted
+(`module_bills_not_found`) just marks it voided.
+
+**Revisions.** Cancelled bill numbers stay reserved in the core, so every later publication of the
+competence (the same run again, or a superseding run) takes the next revision and every number gets
+`-R<revision>` (`PDC_<taxId>-2026-07-R2`); revision 1 has no suffix.
+
+## Deviations from the legacy
+
+| Legacy | Here |
+| --- | --- |
+| Draft Akaunting documents, updated in place on a new calculation (`ADocument::persistDocument`) | Issued (open) native bills, immutable; a new calculation is published after an unpublish, under a new revision and numbers |
+| One FRRA document per member and year (`FRRA_<taxId>-<YYYY-12>`), a draft accumulating one item per month (`FRRA.php:53-65`, `:106-127`) | One FRRA bill per member and month, due on the FRRA date; `-M` keeps the number apart from legacy accumulators |
+| Annual settlement: in the FRRA month the reserve is released inside the PDC and taxed (`applyAnnualFrra`, `LibreCodeAkauntingPublisher.php:109`) | Not computed by runs yet: the monthly FRRA bills are due on the FRRA date; the release and its taxation are open |
+| One INSS+IRRF bill to one contact, numbered by due date (`INSS_IRRF_<YYYY-MM-DD>`, `ADocument.php:136`) | One bill per tax and government contact, numbered by revenue month (a due date shared by two late publications would collide) |
+| Business days skip Brazilian national holidays (`br-national`) | Monday to Friday only (no holiday calendar in the module) |
+| Tax-year guard against the expected payment date, which becomes today for a late publication | Against the scheduled payment date, so a late publication of a past month is not refused for that reason alone |
+| Discounts as separate items (`Desconto líquido` per discount bill, `Adiantamento` per advance, capital social) | One negative line with the run's other discounts total (runs keep the total only; liquid discounts and advances are not read by runs yet) |
+| Company taxes on customer invoices (`IrpfRetidoNaNota`, `Cofins`, `Pis`, `Iss`, `:121-159`) and contact creation in Akaunting (`CooperadoContactRegistry`) | Not part of a run: not published; members are linked to existing LibreFinance contacts |
+| Bills of a CNPJ member (`> 11` digits) skip FRRA and withholding | Same (the run statements carry none) |
+
+The module bills carry no journal: the payment, as for any LibreFinance bill, posts it.

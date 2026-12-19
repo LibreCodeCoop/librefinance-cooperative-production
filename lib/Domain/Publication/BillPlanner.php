@@ -1,0 +1,235 @@
+<?php
+/**
+ * SPDX-FileCopyrightText: 2026 LibreCode Coop and contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+declare(strict_types=1);
+
+namespace OCA\LibreFinanceCooperativeProduction\Domain\Publication;
+
+use DateTimeImmutable;
+use DomainException;
+
+/**
+ * Pure plan of the LibreFinance bills of an approved run, in the shape of
+ * FinanceApi::createModuleBills, reproducing the legacy LibreCode publisher
+ * (LibreCodeAkauntingPublisher) within the core API:
+ *
+ * - one production bill per member (`PDC_<taxId>-<revenue month>`, legacy
+ *   ProducaoCooperativista): "Bruto produção" with the INSS and IRRF withheld
+ *   recorded on it, "Ajuda de custo" (allowance) and one negative line for the
+ *   member's other discounts; its total is the member's net;
+ * - one FRRA bill per natural person with a reserve
+ *   (`FRRA_<taxId>-<revenue month>-M`, legacy FRRA), due on the FRRA payment date;
+ * - one bill per withheld tax to its government contact (`INSS_<revenue
+ *   month>`, `IRRF_<revenue month>`, legacy InssIrpf), one line per member.
+ *
+ * A later revision (after an unpublish) adds `-R<n>` to every number: the
+ * numbers of cancelled bills stay reserved in the core.
+ */
+final class BillPlanner {
+	public const MAX_BILLS = 200;
+	public const MAX_LINES = 100;
+	public const KIND_PRODUCTION = 'production';
+	public const KIND_FRRA = 'frra';
+	public const KIND_INSS = 'inss';
+	public const KIND_IRPF = 'irpf';
+
+	/**
+	 * @param array{id: int, competence: string, revenueCompetence: string} $run
+	 * @param list<array<string, mixed>> $members lfcp_run_members rows
+	 * @param array<int, int> $contacts member id → LibreFinance contact id
+	 * @param ?int $paymentDay calendar day of the member payment (module settings), or null for the business-day rule
+	 * @param string $issueOn YYYY-MM-DD, the publication date (never backdated, like the legacy)
+	 * @return array{dueOn: string, frraDueOn: string, bills: list<array<string, mixed>>,
+	 *     meta: list<array{kind: string, memberId: ?int}>}
+	 */
+	public function plan(array $run, array $members, array $contacts, PublicationSettings $settings, ?int $paymentDay,
+		string $issueOn, int $revision): array {
+		if ($settings->productionCategoryId === null) {
+			throw new DomainException('publication_not_configured');
+		}
+		$revenue = (string)$run['revenueCompetence'];
+		$worked = (string)$run['competence'];
+		$suffix = $revision > 1 ? '-R' . $revision : '';
+		[$scheduled, $frraScheduled] = self::schedule($worked, $paymentDay, $settings);
+		foreach ($members as $m) {
+			// Legacy TaxYearPublicationGuard: the IRPF of a natural person follows the worked month's
+			// table, so a payment scheduled in another calendar year needs a fiscal review first.
+			if (strlen((string)$m['tax_id']) === 11 && (int)($m['gross_cents'] ?? 0) > 0
+				&& substr($scheduled, 0, 4) !== substr($worked, 0, 4)) {
+				throw new DomainException('tax_year_boundary');
+			}
+		}
+		$dueOn = max($scheduled, $issueOn);
+		$frraDueOn = max($frraScheduled, $issueOn);
+		$reference = static fn (string $what): string => 'lfcp:run:' . (int)$run['id'] . ':r' . $revision . ':' . $what;
+
+		usort($members, static fn (array $a, array $b): int => (int)$a['member_id'] <=> (int)$b['member_id']);
+		$production = [];
+		$frra = [];
+		$taxLines = [self::KIND_INSS => [], self::KIND_IRPF => []];
+		foreach ($members as $m) {
+			$memberId = (int)$m['member_id'];
+			$taxId = (string)$m['tax_id'];
+			$gross = (int)($m['gross_cents'] ?? 0);
+			$allowance = (int)($m['allowance_cents'] ?? 0);
+			$other = (int)($m['other_discounts_cents'] ?? 0);
+			$inss = (int)($m['inss_cents'] ?? 0);
+			$irpf = (int)($m['irpf_cents'] ?? 0);
+			$reserve = (int)($m['frra_cents'] ?? 0);
+			$net = (int)$m['net_cents'];
+			if ($gross < 0 || $allowance < 0 || $other < 0 || $inss < 0 || $irpf < 0 || $reserve < 0
+				|| $gross + $allowance - $other - $inss - $irpf !== $net) {
+				throw new DomainException('publication_inconsistent_run');
+			}
+			$contactId = $contacts[$memberId] ?? throw new DomainException('member_not_found');
+			$number = $settings->productionPrefix . $taxId . '-' . $revenue . $suffix;
+			if ($gross > 0 || $allowance > 0) {
+				if ($net <= 0) {
+					throw new DomainException('member_net_not_positive');
+				}
+				$withholdings = [];
+				if ($inss > 0) {
+					$withholdings[] = ['code' => 'INSS', 'label' => 'INSS', 'amountMinor' => $inss];
+				}
+				if ($irpf > 0) {
+					$withholdings[] = ['code' => 'IRRF', 'label' => 'IRRF', 'amountMinor' => $irpf];
+				}
+				$lines = [];
+				if ($gross > 0) {
+					$lines[] = ['description' => 'Bruto produção', 'amountMinor' => $gross, 'withholdings' => $withholdings];
+				} elseif ($withholdings !== []) {
+					throw new DomainException('publication_inconsistent_run');
+				}
+				if ($allowance > 0) {
+					$lines[] = ['description' => 'Ajuda de custo', 'amountMinor' => $allowance];
+				}
+				if ($other > 0) {
+					$lines[] = ['description' => 'Descontos (capital social, adiantamentos, desconto líquido)',
+						'amountMinor' => -$other];
+				}
+				$production[] = [[
+					'contactId' => $contactId, 'number' => $number, 'issueOn' => $issueOn, 'dueOn' => $dueOn,
+					'categoryId' => $settings->productionCategoryId, 'country' => $settings->country, 'lines' => $lines,
+					'reference' => $reference('member:' . $memberId),
+					'notes' => implode("\n", array_filter([
+						'Produção realizada no mês: ' . $worked,
+						'Competência: ' . $revenue,
+						'Notas dos clientes pagas no mês: ' . $revenue,
+						$paymentDay === null ? 'Dia útil padrão de pagamento: ' . $settings->paymentBusinessDays . 'º'
+							: 'Dia de pagamento: ' . $paymentDay,
+						'Previsão de pagamento no dia: ' . $scheduled,
+						'Base de cálculo: ' . self::money((int)$m['production_cents']),
+						$reserve > 0 ? 'FRRA: ' . self::money($reserve) : null,
+						'Execução: ' . (int)$run['id'] . ', revisão ' . $revision,
+					])),
+				], ['kind' => self::KIND_PRODUCTION, 'memberId' => $memberId]];
+				if ($inss > 0) {
+					$taxLines[self::KIND_INSS][] = ['description' => 'INSS Documento: ' . $number, 'amountMinor' => $inss];
+				}
+				if ($irpf > 0) {
+					$taxLines[self::KIND_IRPF][] = ['description' => 'IRRF Documento: ' . $number, 'amountMinor' => $irpf];
+				}
+			} elseif ($net !== 0) {
+				throw new DomainException('member_net_not_positive');
+			}
+			if ($reserve > 0) {
+				if ($settings->frraCategoryId === null) {
+					throw new DomainException('publication_not_configured');
+				}
+				$frra[] = [[
+					'contactId' => $contactId,
+					'number' => $settings->frraPrefix . $taxId . '-' . $revenue . '-M' . $suffix,
+					'issueOn' => $issueOn, 'dueOn' => $frraDueOn, 'categoryId' => $settings->frraCategoryId,
+					'country' => $settings->country,
+					'lines' => [['description' => 'FRRA Referente ao ano/mês: ' . $revenue, 'amountMinor' => $reserve]],
+					'reference' => $reference('frra:' . $memberId),
+					'notes' => implode("\n", [
+						'Critério competência FRRA: financeira',
+						'Produção realizada no mês: ' . $worked,
+						'Dia útil padrão de pagamento: ' . $settings->paymentBusinessDays . 'º',
+						'Previsão de pagamento no dia: ' . $frraScheduled,
+						'Base de cálculo: ' . self::money((int)$m['production_cents']),
+						'Execução: ' . (int)$run['id'] . ', revisão ' . $revision,
+					]),
+				], ['kind' => self::KIND_FRRA, 'memberId' => $memberId]];
+			}
+		}
+		$taxes = [];
+		foreach ([self::KIND_INSS => [$settings->inssContactId, $settings->inssPrefix],
+			self::KIND_IRPF => [$settings->irpfContactId, $settings->irpfPrefix]] as $kind => [$contactId, $prefix]) {
+			if ($taxLines[$kind] === []) {
+				continue;
+			}
+			if ($contactId === null || $settings->taxCategoryId === null) {
+				throw new DomainException('publication_not_configured');
+			}
+			if (count($taxLines[$kind]) > self::MAX_LINES) {
+				throw new DomainException('publication_too_large');
+			}
+			$taxes[] = [[
+				'contactId' => $contactId, 'number' => $prefix . $revenue . $suffix, 'issueOn' => $issueOn,
+				'dueOn' => $dueOn, 'categoryId' => $settings->taxCategoryId, 'country' => $settings->country,
+				'lines' => $taxLines[$kind], 'reference' => $reference($kind),
+				'notes' => implode("\n", [
+					($kind === self::KIND_INSS ? 'INSS' : 'IRRF') . ' retido da produção do mês: ' . $worked,
+					'Competência: ' . $revenue,
+					'Execução: ' . (int)$run['id'] . ', revisão ' . $revision,
+				]),
+			], ['kind' => $kind, 'memberId' => null]];
+		}
+		$all = array_merge($production, $frra, $taxes);
+		if ($all === []) {
+			throw new DomainException('publication_empty');
+		}
+		if (count($all) > self::MAX_BILLS) {
+			throw new DomainException('publication_too_large');
+		}
+		return ['dueOn' => $dueOn, 'frraDueOn' => $frraDueOn, 'bills' => array_column($all, 0),
+			'meta' => array_column($all, 1)];
+	}
+
+	/**
+	 * Scheduled member payment and FRRA payment of a worked month (legacy
+	 * Dates::getDataPagamento and getAnnualFrraDueAtForWork): the payment
+	 * month is two months after the worked one (the month after the revenue
+	 * month); the member is paid on the configured calendar day, else
+	 * `paymentBusinessDays` business days after its first day; the FRRA in the
+	 * FRRA month of that year (the next year when the payment month is later),
+	 * on the same business day. Business days are Monday to Friday: holidays
+	 * are not known (the legacy skipped Brazilian national holidays).
+	 *
+	 * @return array{0: string, 1: string} YYYY-MM-DD
+	 */
+	public static function schedule(string $worked, ?int $paymentDay, PublicationSettings $settings): array {
+		$payment = (new DateTimeImmutable($worked . '-01'))->modify('first day of +2 months');
+		if ($paymentDay !== null) {
+			$member = $payment->setDate((int)$payment->format('Y'), (int)$payment->format('n'),
+				min($paymentDay, (int)$payment->format('t')));
+		} else {
+			$member = self::addBusinessDays($payment, $settings->paymentBusinessDays);
+		}
+		$year = (int)$payment->format('Y') + ((int)$payment->format('n') > $settings->frraPaymentMonth ? 1 : 0);
+		$frra = self::addBusinessDays(new DateTimeImmutable(sprintf('%04d-%02d-01', $year, $settings->frraPaymentMonth)),
+			$settings->paymentBusinessDays);
+		return [$member->format('Y-m-d'), $frra->format('Y-m-d')];
+	}
+
+	/** Carbon-like addBusinessDays: step forward one weekday at a time. */
+	public static function addBusinessDays(DateTimeImmutable $day, int $days): DateTimeImmutable {
+		for ($i = 0; $i < $days; $i++) {
+			do {
+				$day = $day->modify('+1 day');
+			} while ((int)$day->format('N') >= 6);
+		}
+		return $day;
+	}
+
+	/** Brazilian money format of cents (1.234,56), as the legacy notes. */
+	public static function money(int $cents): string {
+		$sign = $cents < 0 ? '-' : '';
+		$cents = abs($cents);
+		return $sign . number_format(intdiv($cents, 100), 0, ',', '.') . ',' . sprintf('%02d', $cents % 100);
+	}
+}

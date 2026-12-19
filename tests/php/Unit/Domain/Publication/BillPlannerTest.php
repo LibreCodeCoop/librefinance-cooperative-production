@@ -1,0 +1,194 @@
+<?php
+/**
+ * SPDX-FileCopyrightText: 2026 LibreCode Coop and contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+declare(strict_types=1);
+
+namespace OCA\LibreFinanceCooperativeProduction\Tests\Unit\Domain\Publication;
+
+use DateTimeImmutable;
+use DomainException;
+use OCA\LibreFinanceCooperativeProduction\Domain\Publication\BillPlanner;
+use OCA\LibreFinanceCooperativeProduction\Domain\Publication\PublicationSettings;
+use PHPUnit\Framework\TestCase;
+
+/**
+ * The bills of an approved run in the legacy shape (PDC per member, FRRA per
+ * natural person, one bill per withheld tax). Synthetic members and money.
+ */
+final class BillPlannerTest extends TestCase {
+	private const CPF = '12345678909';
+	private const CNPJ = '11222333000181';
+	private const RUN = ['id' => 10, 'competence' => '2026-06', 'revenueCompetence' => '2026-07'];
+	private const CONTACTS = [1 => 500, 2 => 501];
+
+	/** @return list<array<string, mixed>> */
+	public static function members(): array {
+		return [
+			// Listed out of order: bills follow the member id.
+			['member_id' => 2, 'tax_id' => self::CNPJ, 'production_cents' => 50000, 'frra_cents' => 0, 'allowance_cents' => 0,
+				'gross_cents' => 50000, 'inss_cents' => 0, 'irpf_cents' => 0, 'other_discounts_cents' => 0, 'net_cents' => 50000],
+			['member_id' => 1, 'tax_id' => self::CPF, 'production_cents' => 100000, 'frra_cents' => 8333,
+				'allowance_cents' => 20000, 'gross_cents' => 71667, 'inss_cents' => 7883, 'irpf_cents' => 1000,
+				'other_discounts_cents' => 5000, 'net_cents' => 77784],
+		];
+	}
+
+	public static function settings(): PublicationSettings {
+		return new PublicationSettings(900, 901, 11, 33, 38);
+	}
+
+	public function testPlansTheLegacyBills(): void {
+		$plan = (new BillPlanner())->plan(self::RUN, self::members(), self::CONTACTS, self::settings(), null, '2026-07-20', 1);
+		// August 1st 2026 is a Saturday: five business days later is Friday the 7th; FRRA on December 8th.
+		self::assertSame(['2026-08-07', '2026-12-08'], [$plan['dueOn'], $plan['frraDueOn']]);
+		self::assertSame(['PDC_' . self::CPF . '-2026-07', 'PDC_' . self::CNPJ . '-2026-07', 'FRRA_' . self::CPF . '-2026-07-M',
+			'INSS_2026-07', 'IRRF_2026-07'], array_column($plan['bills'], 'number'));
+		self::assertSame([['kind' => 'production', 'memberId' => 1], ['kind' => 'production', 'memberId' => 2],
+			['kind' => 'frra', 'memberId' => 1], ['kind' => 'inss', 'memberId' => null], ['kind' => 'irpf', 'memberId' => null]],
+			$plan['meta']);
+		self::assertSame([500, 501, 500, 900, 901], array_column($plan['bills'], 'contactId'));
+		self::assertSame([11, 11, 33, 38, 38], array_column($plan['bills'], 'categoryId'));
+		self::assertSame(['2026-08-07', '2026-08-07', '2026-12-08', '2026-08-07', '2026-08-07'], array_column($plan['bills'], 'dueOn'));
+		self::assertSame(['2026-07-20'], array_values(array_unique(array_column($plan['bills'], 'issueOn'))));
+		self::assertSame(['BR'], array_values(array_unique(array_column($plan['bills'], 'country'))));
+
+		$pdc = $plan['bills'][0];
+		self::assertSame([
+			['description' => 'Bruto produção', 'amountMinor' => 71667, 'withholdings' => [
+				['code' => 'INSS', 'label' => 'INSS', 'amountMinor' => 7883],
+				['code' => 'IRRF', 'label' => 'IRRF', 'amountMinor' => 1000]]],
+			['description' => 'Ajuda de custo', 'amountMinor' => 20000],
+			['description' => 'Descontos (capital social, adiantamentos, desconto líquido)', 'amountMinor' => -5000],
+		], $pdc['lines']);
+		self::assertSame(77784, self::total($pdc));
+		self::assertSame('lfcp:run:10:r1:member:1', $pdc['reference']);
+		self::assertStringContainsString("Produção realizada no mês: 2026-06\nCompetência: 2026-07", $pdc['notes']);
+		self::assertStringContainsString('Base de cálculo: 1.000,00', $pdc['notes']);
+		self::assertStringContainsString('FRRA: 83,33', $pdc['notes']);
+		self::assertStringContainsString('Dia útil padrão de pagamento: 5º', $pdc['notes']);
+		// A legal entity: the whole base, no withholding, no allowance, no FRRA.
+		self::assertSame([['description' => 'Bruto produção', 'amountMinor' => 50000, 'withholdings' => []]],
+			$plan['bills'][1]['lines']);
+		self::assertSame([['description' => 'FRRA Referente ao ano/mês: 2026-07', 'amountMinor' => 8333]], $plan['bills'][2]['lines']);
+		self::assertStringContainsString('Critério competência FRRA: financeira', $plan['bills'][2]['notes']);
+		self::assertSame([['description' => 'INSS Documento: PDC_' . self::CPF . '-2026-07', 'amountMinor' => 7883]],
+			$plan['bills'][3]['lines']);
+		self::assertSame([['description' => 'IRRF Documento: PDC_' . self::CPF . '-2026-07', 'amountMinor' => 1000]],
+			$plan['bills'][4]['lines']);
+		// What the members receive plus what goes to the government equals what they produced minus reserve and discounts.
+		self::assertSame(50000 + 100000 - 8333 - 5000, array_sum(array_map(self::total(...),
+			[$plan['bills'][0], $plan['bills'][1], $plan['bills'][3], $plan['bills'][4]])));
+	}
+
+	public function testLaterRevisionsCarryASuffix(): void {
+		$plan = (new BillPlanner())->plan(self::RUN, self::members(), self::CONTACTS, self::settings(), null, '2026-07-20', 2);
+		self::assertSame(['PDC_' . self::CPF . '-2026-07-R2', 'PDC_' . self::CNPJ . '-2026-07-R2',
+			'FRRA_' . self::CPF . '-2026-07-M-R2', 'INSS_2026-07-R2', 'IRRF_2026-07-R2'], array_column($plan['bills'], 'number'));
+		self::assertSame('lfcp:run:10:r2:inss', $plan['bills'][3]['reference']);
+	}
+
+	public function testNeverBackdatesAndHonoursThePaymentDay(): void {
+		$late = (new BillPlanner())->plan(self::RUN, self::members(), self::CONTACTS, self::settings(), null, '2026-12-19', 1);
+		self::assertSame(['2026-12-19', '2026-12-19'], [$late['dueOn'], $late['frraDueOn']]);
+		self::assertSame(['2026-08-31', '2026-12-08'], BillPlanner::schedule('2026-06', 31, self::settings()));
+		self::assertSame(['2027-02-28', '2027-12-08'], BillPlanner::schedule('2026-12', 31, self::settings()));
+		// FRRA paid in June: a payment month after June pays it the next June.
+		self::assertSame(['2026-08-07', '2027-06-08'], BillPlanner::schedule('2026-06', null,
+			new PublicationSettings(frraPaymentMonth: 6)));
+		self::assertSame('2026-08-01', BillPlanner::schedule('2026-06', null, new PublicationSettings(paymentBusinessDays: 0))[0]);
+		self::assertSame('2026-08-03', BillPlanner::addBusinessDays(new DateTimeImmutable('2026-07-31'), 1)->format('Y-m-d'));
+		self::assertSame('1.234.567,05', BillPlanner::money(123456705));
+	}
+
+	public function testMissingSettingsAndInconsistentRunsAreRefused(): void {
+		$planner = new BillPlanner();
+		$cases = [
+			'publication_not_configured' => [self::members(), new PublicationSettings(900, 901, null, 33, 38)],
+			'publication_not_configured ' => [self::members(), new PublicationSettings(900, 901, 11, null, 38)],
+			'publication_not_configured  ' => [self::members(), new PublicationSettings(null, 901, 11, 33, 38)],
+			'publication_not_configured   ' => [self::members(), new PublicationSettings(900, 901, 11, 33, null)],
+		];
+		$broken = self::members();
+		$broken[1]['net_cents']++;
+		$cases['publication_inconsistent_run'] = [$broken, self::settings()];
+		$negative = self::members();
+		$negative[1] = array_replace($negative[1], ['other_discounts_cents' => 90000, 'net_cents' => 71667 + 20000 - 90000 - 8883]);
+		$cases['member_net_not_positive'] = [$negative, self::settings()];
+		foreach ($cases as $code => [$members, $settings]) {
+			try {
+				$planner->plan(self::RUN, $members, self::CONTACTS, $settings, null, '2026-07-20', 1);
+				self::fail('expected ' . $code);
+			} catch (DomainException $e) {
+				self::assertSame(trim($code), $e->getMessage());
+			}
+		}
+		try {
+			$planner->plan(self::RUN, self::members(), [1 => 500], self::settings(), null, '2026-07-20', 1);
+			self::fail('expected member_not_found');
+		} catch (DomainException $e) {
+			self::assertSame('member_not_found', $e->getMessage());
+		}
+		// A legal entity needs no FRRA or tax settings; a member with nothing is skipped.
+		$zero = ['member_id' => 3, 'tax_id' => '11444777000161', 'production_cents' => 0, 'frra_cents' => 0,
+			'allowance_cents' => 0, 'gross_cents' => 0, 'inss_cents' => 0, 'irpf_cents' => 0, 'other_discounts_cents' => 0,
+			'net_cents' => 0];
+		$plan = $planner->plan(self::RUN, [self::members()[0], $zero], self::CONTACTS + [3 => 502],
+			new PublicationSettings(productionCategoryId: 11), null, '2026-07-20', 1);
+		self::assertSame(['PDC_' . self::CNPJ . '-2026-07'], array_column($plan['bills'], 'number'));
+		try {
+			$planner->plan(self::RUN, [$zero], [3 => 502], self::settings(), null, '2026-07-20', 1);
+			self::fail('expected publication_empty');
+		} catch (DomainException $e) {
+			self::assertSame('publication_empty', $e->getMessage());
+		}
+	}
+
+	public function testAPaymentInAnotherTaxYearIsRefusedForNaturalPersons(): void {
+		$november = ['id' => 11, 'competence' => '2026-11', 'revenueCompetence' => '2026-12'];
+		try {
+			(new BillPlanner())->plan($november, self::members(), self::CONTACTS, self::settings(), null, '2026-12-20', 1);
+			self::fail('expected tax_year_boundary');
+		} catch (DomainException $e) {
+			self::assertSame('tax_year_boundary', $e->getMessage());
+		}
+		// A legal entity has no withholding: its payment may fall in the next year.
+		$plan = (new BillPlanner())->plan($november, [self::members()[0]], self::CONTACTS, self::settings(), null, '2026-12-20', 1);
+		self::assertSame('2027-01-08', $plan['dueOn']);
+	}
+
+	public function testSettingsAreValidated(): void {
+		$defaults = (new PublicationSettings())->toArray();
+		self::assertSame(['PDC_', 'FRRA_', 'INSS_', 'IRRF_', 'BR', 5, 12], [$defaults['productionPrefix'],
+			$defaults['frraPrefix'], $defaults['inssPrefix'], $defaults['irpfPrefix'], $defaults['country'],
+			$defaults['paymentBusinessDays'], $defaults['frraPaymentMonth']]);
+		self::assertSame('PX_', (new PublicationSettings(productionPrefix: ' px_ '))->productionPrefix);
+		$invalid = [
+			'invalid_publication_contact' => ['inssContactId' => 0],
+			'invalid_publication_category' => ['taxCategoryId' => -1],
+			'invalid_payment_business_days' => ['paymentBusinessDays' => 23],
+			'invalid_frra_payment_month' => ['frraPaymentMonth' => 13],
+			'invalid_country' => ['country' => 'BRA'],
+			'invalid_bill_prefix' => ['frraPrefix' => 'PDC_'],
+			'invalid_bill_prefix ' => ['inssPrefix' => 'IN SS'],
+		];
+		foreach ($invalid as $code => $args) {
+			try {
+				new PublicationSettings(...$args);
+				self::fail('expected ' . $code);
+			} catch (DomainException $e) {
+				self::assertSame(trim($code), $e->getMessage());
+			}
+		}
+	}
+
+	/** @param array<string, mixed> $bill */
+	private static function total(array $bill): int {
+		$total = 0;
+		foreach ($bill['lines'] as $line) {
+			$total += $line['amountMinor'] - array_sum(array_column($line['withholdings'] ?? [], 'amountMinor'));
+		}
+		return $total;
+	}
+}
