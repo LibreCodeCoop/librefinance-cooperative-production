@@ -399,6 +399,7 @@ final class RunService {
 				'faceCents' => $line['faceCents'] ?? null,
 				'gross' => isset($line['gross']) ? self::trim($line['gross']) : null,
 				'taxTotal' => isset($line['taxTotal']) ? self::trim($line['taxTotal']) : null,
+				'adjustments' => $line['adjustments'] ?? null,
 			], static fn (mixed $v): bool => $v !== null) + ($line['detail'] ?? []);
 			$base = $result?->receiptBases[$line['key']] ?? null;
 			if ($base !== null && in_array($line['kind'], ['receipt', 'general_income'], true)) {

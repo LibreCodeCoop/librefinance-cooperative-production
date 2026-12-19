@@ -36,8 +36,16 @@ final class InputAssemblerTest extends DatabaseTestCase {
 
 	/** @var list<array<string, mixed>> */
 	private array $events = [];
+	/** @var list<array<string, mixed>> documents of the core */
+	private array $documents = [];
 	/** @var array<string, mixed> page fields of cashEvents */
 	private array $page = [];
+	/** @var array<string, array<int, array<string, mixed>>> core custom field values by entity kind and id */
+	private array $customFields = [];
+	/** @var list<array<string, mixed>> contacts known by tax id */
+	private array $taxContacts = [];
+	/** @var list<array{string, list<int>}> customFieldValues reads (kind, ids) */
+	private array $customFieldReads = [];
 
 	protected function setUp(): void {
 		$this->tables = [
@@ -75,9 +83,10 @@ final class InputAssemblerTest extends DatabaseTestCase {
 			'skippedForeignCurrencyKeys' => []];
 	}
 
-	private function override(string $key, ?string $competence, ?string $treatment, ?int $customer = null): void {
+	private function override(string $key, ?string $competence, ?string $treatment, ?int $customer = null,
+		string $kind = 'event'): void {
 		$this->tables['lfcp_overrides'][] = ['id' => count($this->tables['lfcp_overrides']) + 1, 'space_id' => self::SPACE,
-			'entity_kind' => 'event', 'entity_key' => $key, 'competence' => $competence, 'discount_percent' => null,
+			'entity_kind' => $kind, 'entity_key' => $key, 'competence' => $competence, 'discount_percent' => null,
 			'treatment' => $treatment, 'customer_contact_id' => $customer, 'updated_by' => 'synthetic-manager',
 			'updated_at' => 1767225600];
 	}
@@ -97,8 +106,19 @@ final class InputAssemblerTest extends DatabaseTestCase {
 			$this->page + ['from' => $from, 'through' => $through, 'currencyMetadataVersion' => 1, 'nextCursor' => null,
 				'events' => array_values(array_filter($this->events,
 					static fn (array $e): bool => $e['bookedOn'] >= $from && $e['bookedOn'] <= $through))]);
-		$finance->method('documents')->willReturn(['currency' => 'BRL', 'currencyPrecision' => 2,
-			'currencyMetadataVersion' => 1, 'nextAfterId' => null, 'documents' => []]);
+		$finance->method('documents')->willReturnCallback(fn (int $space, string $module, array $ids = [], ?string $kind = null,
+			?string $dueFrom = null, ?string $dueThrough = null): array => ['currency' => 'BRL', 'currencyPrecision' => 2,
+				'currencyMetadataVersion' => 1, 'nextAfterId' => null, 'documents' => array_values(array_filter($this->documents,
+					static fn (array $d): bool => $ids !== [] ? in_array($d['id'], $ids, true)
+						: $d['dueOn'] >= (string)$dueFrom && $d['dueOn'] <= (string)$dueThrough))]);
+		$finance->method('customFieldValues')->willReturnCallback(function (int $space, string $module, string $kind,
+			array $ids, array $keys): array {
+			$this->customFieldReads[] = [$kind, $ids];
+			return array_intersect_key($this->customFields[$kind] ?? [], array_flip($ids));
+		});
+		$finance->method('contactsByTaxIds')->willReturnCallback(fn (int $space, string $module, array $taxIds): array =>
+			['contacts' => array_values(array_filter($this->taxContacts,
+				static fn (array $c): bool => in_array($c['normalizedTaxId'], $taxIds, true)))]);
 		$time = $this->createStub(ITimeFactory::class);
 		$time->method('getTime')->willReturn(1775000000);
 		$time->method('getDateTime')->willReturn(new DateTime('2026-04-15'));
@@ -168,6 +188,175 @@ final class InputAssemblerTest extends DatabaseTestCase {
 		$assembled = $this->assemble('2026-11');
 		self::assertSame([], $assembled['blockers']);
 		self::assertSame(['tax_year_boundary:2027-01'], self::codes($assembled, 'warnings'));
+	}
+
+	public function testCustomFieldsAreDefaultOverridesBelowTheExplicitOnes(): void {
+		// Journal 3, booked in May, counts in April by its custom field competence, as a receipt of the
+		// customer named by its tax id. Journal 1 has an explicit customer: its unknown tax id never blocks.
+		$this->events[] = C::event('journal:3', '2026-05-05', 'in', 500000, null, C::SERVICES);
+		$this->customFields['journal'] = [
+			3 => ['transaction_of_month' => '2026-04', 'customer_cnpj' => '11.222.333/0001-81'],
+			1 => ['customer_cnpj' => '99.888.777/0001-66'],
+		];
+		$this->taxContacts = [['id' => C::CUSTOMER, 'name' => 'Synthetic', 'kind' => 'customer',
+			'taxId' => '11.222.333/0001-81', 'normalizedTaxId' => '11222333000181', 'active' => true]];
+		$assembled = $this->assemble('2026-03');
+		self::assertSame([], $assembled['blockers']);
+		$lines = array_column($assembled['lines'], null, 'key');
+		self::assertSame('receipt', $lines['journal:3']['kind']);
+		self::assertSame(C::CUSTOMER, $lines['journal:3']['contactId']);
+		self::assertSame([
+			['entity' => 'event:journal:3', 'field' => 'competence', 'source' => 'custom_field', 'value' => '2026-04'],
+			['entity' => 'event:journal:3', 'field' => 'customerContactId', 'source' => 'custom_field', 'value' => C::CUSTOMER],
+		], $lines['journal:3']['adjustments']);
+		self::assertSame([['entity' => 'event:journal:1', 'field' => 'customerContactId', 'source' => 'override',
+			'value' => C::CUSTOMER]], $lines['journal:1']['adjustments']);
+		self::assertContains(['journal', [1, 3]], $this->customFieldReads);
+		// The returned overrides are the explicit ones only (compared again at approval).
+		self::assertSame(['event:journal:1', 'event:journal:2'], array_keys($assembled['overrides']));
+		self::assertArrayNotHasKey('sources', $assembled['overrides']['event:journal:1']);
+
+		// A custom field changed later changes the hash; an unknown customer blocks.
+		$hash = $assembled['hash'];
+		$this->customFields['journal'][3]['customer_cnpj'] = '99.888.777/0001-66';
+		$changed = $this->assemble('2026-03');
+		self::assertNotSame($hash, $changed['hash']);
+		self::assertSame(['customer_cnpj_unknown:journal:3|customer_cnpj'], self::codes($changed));
+		self::assertNull($changed['input']);
+	}
+
+	public function testPaidInvoiceCountsInItsCustomFieldCompetence(): void {
+		// Invoice 5, due in March and paid in June, has the custom field competence April: its payment
+		// inherits it and counts in April's revenue (worked March), with the document's fixed discount.
+		$this->documents[] = C::document(5, 'invoice', C::SERVICES, '2026-03-20', 400000, 0, 'paid', 400000);
+		$this->events[] = C::event('alloc:5', '2026-06-02', 'in', 400000, 5);
+		$this->customFields['invoice'] = [5 => ['transaction_of_month' => '2026-04', 'discount_percentage' => '10']];
+		$assembled = $this->assemble('2026-03');
+		self::assertSame([], $assembled['blockers']);
+		$lines = array_column($assembled['lines'], null, 'key');
+		self::assertSame('receipt', $lines['document:5']['kind']);
+		self::assertSame(400000, $lines['document:5']['amountCents']);
+		self::assertSame('10', $lines['document:5']['fixedDiscountPercent']);
+		self::assertContains(['entity' => 'event:alloc:5', 'field' => 'competence', 'source' => 'document_custom_field',
+			'value' => '2026-04'], $lines['document:5']['adjustments']);
+		self::assertContains(['invoice', [5]], $this->customFieldReads);
+		self::assertContains(['journal', [1, 5]], $this->customFieldReads);
+		// Not June's money (worked May).
+		self::assertArrayNotHasKey('document:5', array_column($this->assemble('2026-05')['lines'], null, 'key'));
+
+		// The payment journal's own custom field wins over the document's: June.
+		$this->customFields['journal'] = [5 => ['transaction_of_month' => '2026-06']];
+		self::assertArrayNotHasKey('document:5', array_column($this->assemble('2026-03')['lines'], null, 'key'));
+		self::assertSame('receipt', array_column($this->assemble('2026-05')['lines'], null, 'key')['document:5']['kind']);
+		// An explicit override of the payment wins over both: April again.
+		$this->override('alloc:5', '2026-04', null);
+		self::assertSame('receipt', array_column($this->assemble('2026-03')['lines'], null, 'key')['document:5']['kind']);
+	}
+
+	public function testDocumentOverrideMovesItsPaymentsAboveTheDocumentCustomField(): void {
+		// Invoice 7, due in March with the custom field competence May, is paid in June: its payment
+		// counts in May (worked April).
+		$this->documents[] = C::document(7, 'invoice', C::SERVICES, '2026-03-20', 400000, 0, 'paid', 400000);
+		$this->events[] = C::event('alloc:7', '2026-06-02', 'in', 400000, 7);
+		$this->customFields['invoice'] = [7 => ['transaction_of_month' => '2026-05']];
+		self::assertSame('receipt', array_column($this->assemble('2026-04')['lines'], null, 'key')['document:7']['kind']);
+		// An explicit document competence April supersedes the custom field for the document and its payment.
+		$this->override('7', '2026-04', null, null, 'document');
+		$april = $this->assemble('2026-03');
+		self::assertSame([], $april['blockers']);
+		$line = array_column($april['lines'], null, 'key')['document:7'];
+		self::assertSame(['receipt', 400000, ['alloc:7']], [$line['kind'], $line['amountCents'], $line['eventKeys']]);
+		self::assertSame([['entity' => 'document:7', 'field' => 'competence', 'source' => 'override', 'value' => '2026-04']],
+			$line['adjustments']);
+		self::assertArrayNotHasKey('document:7', array_column($this->assemble('2026-04')['lines'], null, 'key'));
+		// The payment journal's own custom field still wins over the document's override: June.
+		$this->customFields['journal'] = [7 => ['transaction_of_month' => '2026-06']];
+		self::assertArrayNotHasKey('document:7', array_column($this->assemble('2026-03')['lines'], null, 'key'));
+		self::assertSame('receipt', array_column($this->assemble('2026-05')['lines'], null, 'key')['document:7']['kind']);
+	}
+
+	public function testDocumentCompetenceFarFromAPaymentBlocksTheRunsThatReadThePayment(): void {
+		// Invoice 8, due in January, has the explicit competence February; its payment is booked in June,
+		// four months later: the runs of February never read it, so the runs that do read it block.
+		$this->documents[] = C::document(8, 'invoice', C::SERVICES, '2026-01-20', 300000, 0, 'paid', 300000);
+		$this->events[] = C::event('alloc:8', '2026-06-10', 'in', 300000, 8);
+		$this->override('8', '2026-02', null, null, 'document');
+		$april = $this->assemble('2026-03');
+		self::assertSame(['competence_out_of_window:event:alloc:8'], self::codes($april));
+		self::assertNull($april['input']);
+		// Worked January (revenue February, reads November to May) does not read the payment: no blocker,
+		// and the payment is not silently counted either.
+		$february = $this->assemble('2026-01');
+		self::assertSame([], self::codes($february));
+		self::assertArrayNotHasKey('document:8', array_column($february['lines'], null, 'key'));
+		// A competence of the payment itself, within the window, settles it.
+		$this->override('alloc:8', '2026-05', null);
+		self::assertSame([], self::codes($this->assemble('2026-03')));
+		self::assertSame('receipt', array_column($this->assemble('2026-04')['lines'], null, 'key')['document:8']['kind']);
+	}
+
+	public function testCustomFieldCompetenceOutOfTheWindowBlocksEveryRunThatReadsTheEntry(): void {
+		// Invoice 6 due in January with the custom field competence June (5 months later); its payment
+		// booked in January inherits it. The runs that read them block, whichever month they calculate.
+		$this->documents[] = C::document(6, 'invoice', C::SERVICES, '2026-01-20', 300000, 0, 'paid', 300000);
+		$this->events[] = C::event('alloc:6', '2026-01-25', 'in', 300000, 6);
+		$this->customFields['invoice'] = [6 => ['transaction_of_month' => '2026-06']];
+		// The document's money counts only through its payment: the payment blocks, the document does not.
+		$expected = ['competence_out_of_window:event:alloc:6'];
+		foreach (['2026-03', '2025-12'] as $worked) {
+			$assembled = $this->assemble($worked);
+			self::assertSame($expected, self::codes($assembled), $worked);
+			self::assertNull($assembled['input']);
+		}
+		// Worked May (revenue June, reads March to September) does not read them: no blocker, and the
+		// payment is not silently counted either.
+		$may = $this->assemble('2026-05');
+		self::assertSame([], self::codes($may));
+		self::assertArrayNotHasKey('document:6', array_column($may['lines'], null, 'key'));
+		// An explicit competence on the document settles both (its payment no longer inherits the field).
+		$this->override('6', '2026-01', null, null, 'document');
+		self::assertSame([], self::codes($this->assemble('2026-03')));
+	}
+
+	public function testADocumentCompetenceOutOfTheWindowBlocksOnlyWhereItCountsMoney(): void {
+		$this->tables['lfcp_settings'][0]['surplus_category_ids'] = json_encode([C::SURPLUS]);
+		// All due in January with the custom field competence June (5 months later), none with a payment
+		// competence of its own far from its booking month (each payment's journal says January).
+		$this->documents = [
+			// Paid at face value without any payment row: counted by its competence.
+			C::document(9, 'invoice', C::SERVICES, '2026-01-20', 100000, 0, 'paid'),
+			// Partially paid, include_pending: its unpaid remainder is counted by its competence.
+			C::document(10, 'invoice', C::SERVICES, '2026-01-21', 300000, 0, 'partially_paid', 100000),
+			// Partially paid without include_pending: only its payment counts.
+			C::document(11, 'invoice', C::SERVICES, '2026-01-22', 300000, 0, 'partially_paid', 100000),
+			// Surplus invoice with a payment: counted at face value by its competence.
+			C::document(12, 'invoice', C::SURPLUS, '2026-01-23', 50000, 0, 'paid', 50000),
+			// Unpaid internal bill: counted by its competence.
+			C::document(13, 'bill', C::INTERNAL, '2026-01-24', 8000, 0, 'issued', 0, 0, 900),
+		];
+		foreach ([10, 11, 12] as $id) {
+			$this->events[] = C::event('alloc:' . $id, '2026-01-26', 'in', $id === 12 ? 50000 : 100000, $id);
+			$this->customFields['journal'][$id] = ['transaction_of_month' => '2026-01'];
+		}
+		foreach ([9, 10, 11, 12] as $id) {
+			$this->customFields['invoice'][$id] = ['transaction_of_month' => '2026-06'];
+		}
+		$this->customFields['bill'][13] = ['transaction_of_month' => '2026-06'];
+		$this->override('10', null, 'include_pending', null, 'document');
+		self::assertSame(['competence_out_of_window:document:10', 'competence_out_of_window:document:12',
+			'competence_out_of_window:document:13', 'competence_out_of_window:document:9'],
+			self::codes($this->assemble('2026-03')));
+	}
+
+	public function testADocumentPaidOutsideTheWindowDoesNotBlockByItsCompetence(): void {
+		// Due in January with the custom field competence July, paid by a payment booked in July: runs
+		// around January read the document but not its payment; its money counts only through the payment.
+		$this->documents[] = C::document(14, 'invoice', C::SERVICES, '2026-01-20', 100000, 0, 'paid', 100000);
+		$this->events[] = C::event('alloc:14', '2026-07-08', 'in', 100000, 14);
+		$this->customFields['invoice'] = [14 => ['transaction_of_month' => '2026-07']];
+		foreach (['2025-12', '2026-01', '2026-02', '2026-07'] as $worked) {
+			self::assertSame([], self::codes($this->assemble($worked)), $worked);
+		}
 	}
 
 	public function testInputHashFollowsTheInputs(): void {

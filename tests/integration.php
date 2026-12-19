@@ -808,4 +808,77 @@ $t->checkModule('viewer cannot replace a closing', $b, $app, 'POST', $base2 . '/
 	$historical('45') + ['replace' => true], 403);
 $t->checkModule('viewer cannot change the retention accounts', $b, $app, 'PUT', $base2 . '/settings/capital-retention',
 	['debitAccountId' => $credit2, 'creditAccountId' => $debit2], 403);
+// Slice 8: legacy entry adjustments kept in core custom fields (as the data import writes them), read as default
+// overrides below the module's own overrides (synthetic fields, tax ids and money).
+$cfDefs = $base . '/custom-fields/journal';
+$cfField = static fn (string $key, string $type, array $extra = []): int => (int)($t->check('core journal custom field ' . $key,
+	$a, 'POST', $cfDefs, ['key' => $key, 'label' => 'Synthetic ' . $key, 'type' => $type] + $extra, 201)['id'] ?? 0);
+$cfMonth = $cfField('transaction_of_month', 'text');
+$cfCnpj = $cfField('customer_cnpj', 'text');
+$cfTreatment = $cfField('production_treatment', 'select',
+	['options' => ['Automático (quando recebido)', 'Incluir mesmo sem pagamento', 'Ignorar na produção']]);
+$cfTax = $checkDigits($seed . '0002');
+$cfTaxInput = substr($cfTax, 0, 2) . '.' . substr($cfTax, 2, 3) . '.' . substr($cfTax, 5, 3) . '/' . substr($cfTax, 8, 4)
+	. '-' . substr($cfTax, 12);
+$cfCustomer = (int)($t->check('customer named by a synthetic tax id', $a, 'POST', $base . '/contacts',
+	['name' => 'Synthetic tax id customer ' . $tag, 'kind' => 'customer', 'taxId' => $cfTaxInput], 201)['id'] ?? 0);
+$t->checkModule('hours of the worked month May 2027', $a, $app, 'POST', $hours . '/2027-05/csv',
+	['csv' => "member_id,customer_contact_id,competence,seconds\n$cnpjMemberId,$cfCustomer,2027-05,360000\n"], 201);
+$cfJournal = static function (string $label, string $date, int $debit, int $credit, int $minor, int $category,
+	array $fields) use ($t, $a, $base, $tag): int {
+	return (int)($t->check('post synthetic journal with custom fields: ' . $label, $a, 'POST', $base . '/journals',
+		['debitId' => $debit, 'creditId' => $credit, 'amountMinor' => $minor, 'date' => $date,
+			'memo' => 'Synthetic ' . $label, 'externalKey' => 'lfcp:cf:' . str_replace(' ', '-', $label) . ':' . $tag,
+			'categoryId' => $category, 'customFields' => $fields], 201)['id'] ?? 0);
+};
+// Booked in May, counted in June by its custom field, as a receipt of the customer named by its tax id.
+$cfReceipt = $cfJournal('moved receipt', '2027-05-28', $chart['1000'], $chart['4000'], 1000000, (int)$income['id'],
+	[(string)$cfMonth => '2027-06', (string)$cfCnpj => $cfTaxInput]);
+$journal('june internal expense', '2027-06-10', $chart['5000'], $chart['1000'], 200000, (int)$intExp['id']);
+$cfIgnored = $cfJournal('ignored income', '2027-06-12', $chart['1000'], $chart['4000'], 300000, (int)$income['id'],
+	[(string)$cfTreatment => 'Ignorar na produção']);
+$cfCost = $cfJournal('cost of an unknown customer', '2027-06-13', $chart['5000'], $chart['1000'], 50000, (int)$custCost['id'],
+	[(string)$cfCnpj => '00.000.000/0001-91']);
+$cfCalc = $base . '/competences/2027-05/runs';
+$t->checkModule('a cost naming an unknown customer tax id blocks', $a, $app, 'POST', $cfCalc, [], 201,
+	static fn (array $v): bool => ($v['run']['status'] ?? null) === 'blocked'
+		&& array_map(static fn (array $b): string => $b['code'] . ':' . $b['reference'], $v['run']['blockers'] ?? [])
+			=== ['customer_cnpj_unknown:journal:' . $cfCost . '|customer_cnpj']
+		&& !str_contains(json_encode($v['run']['blockers']), '00000000000191'));
+$t->checkModule('an explicit override names the customer of the cost', $a, $app, 'PUT', $base . '/overrides',
+	['entityKind' => 'event', 'entityKey' => 'journal:' . $cfCost, 'customerContactId' => $cfCustomer], 200);
+$adjusted = static fn (array $v, string $key, array $expected): bool => array_map(static fn (array $x): string =>
+	$x['field'] . ':' . $x['source'] . ':' . $x['value'], array_values(array_filter($v['lines'] ?? [],
+		static fn (array $l): bool => $l['key'] === $key))[0]['detail']['adjustments'] ?? []) === $expected;
+$cfRun = $t->checkModule('custom fields and overrides apply, each line saying its source', $a, $app, 'POST', $cfCalc, [], 201,
+	static function (array $v) use ($hasLine, $adjusted, $cfReceipt, $cfIgnored, $cfCost, $cfCustomer): bool {
+		$ind = array_column($v['indicators'] ?? [], 'value', 'key');
+		$receipt = array_values(array_filter($v['lines'] ?? [], static fn (array $l): bool => $l['key'] === 'journal:' . $cfReceipt))[0] ?? [];
+		return ($v['run']['status'] ?? null) === 'calculated' && ($ind['total_receipts'] ?? null) === '1000000'
+			&& ($ind['customer_costs'] ?? null) === '50000' && ($ind['internal_expenses'] ?? null) === '200000'
+			&& $hasLine($v, 'journal:' . $cfReceipt, 'receipt') && ($receipt['contactId'] ?? null) === $cfCustomer
+			&& $adjusted($v, 'journal:' . $cfReceipt, ['competence:custom_field:2027-06', 'customerContactId:custom_field:' . $cfCustomer])
+			&& $hasLine($v, 'journal:' . $cfIgnored, 'excluded', 'ignored')
+			&& $adjusted($v, 'journal:' . $cfIgnored, ['treatment:custom_field:ignore'])
+			&& $hasLine($v, 'journal:' . $cfCost, 'customer_cost')
+			&& $adjusted($v, 'journal:' . $cfCost, ['customerContactId:override:' . $cfCustomer]);
+	});
+$cfRunId = (int)($cfRun['run']['id'] ?? 0);
+$treatmentDef = ['label' => 'Synthetic production_treatment', 'required' => false];
+$t->check('deactivate the treatment field after the calculation', $a, 'PUT', $cfDefs . '/' . $cfTreatment,
+	$treatmentDef + ['active' => false], 200);
+$t->checkModule('a custom field changed after the calculation refuses the approval', $a, $app, 'POST',
+	$runs . '/' . $cfRunId . '/approve', [], 409, static fn (array $v): bool => ($v['error'] ?? null) === 'inputs_changed');
+$t->check('reactivate the treatment field', $a, 'PUT', $cfDefs . '/' . $cfTreatment, $treatmentDef + ['active' => true], 200);
+$t->checkModule('with the same custom fields the run is approved', $a, $app, 'POST', $runs . '/' . $cfRunId . '/approve', [], 200,
+	static fn (array $v): bool => ($v['run']['status'] ?? null) === 'approved');
+$t->check('deactivate the treatment field after the approval', $a, 'PUT', $cfDefs . '/' . $cfTreatment,
+	$treatmentDef + ['active' => false], 200);
+$t->checkModule('a custom field changed after the approval only makes a new run', $a, $app, 'POST', $cfCalc, [], 201,
+	static fn (array $v): bool => ($v['run']['id'] ?? 0) !== $cfRunId
+		&& ($v['run']['inputHash'] ?? null) !== ($cfRun['run']['inputHash'] ?? null)
+		&& $hasLine($v, 'journal:' . $cfIgnored, 'general_income'));
+$t->checkModule('the approved run never changes', $a, $app, 'GET', $runs . '/' . $cfRunId, null, 200,
+	static fn (array $v): bool => ($v['run']['status'] ?? null) === 'approved' && ($v['lines'] ?? null) === ($cfRun['lines'] ?? false)
+		&& ($v['run']['inputHash'] ?? null) === ($cfRun['run']['inputHash'] ?? null));
 $t->finish();

@@ -215,6 +215,24 @@ namespace OCA\LibreFinance\PublicAPI {
 			}
 
 			/**
+			 * @param list<int> $entityIds
+			 * @param list<string> $fieldKeys
+			 * @return array<int, array<string, mixed>>
+			 */
+			public function customFieldValues(int $spaceId, string $moduleId, string $entityKind, array $entityIds,
+				array $fieldKeys): array {
+				throw new \LogicException('stub: use a test double');
+			}
+
+			/**
+			 * @param list<string> $taxIds
+			 * @return array<string, mixed>
+			 */
+			public function contactsByTaxIds(int $spaceId, string $moduleId, array $taxIds): array {
+				throw new \LogicException('stub: use a test double');
+			}
+
+			/**
 			 * @param list<array<string, mixed>> $bills
 			 * @return array{replayed: bool, currency: string, bills: list<array<string, mixed>>}
 			 */

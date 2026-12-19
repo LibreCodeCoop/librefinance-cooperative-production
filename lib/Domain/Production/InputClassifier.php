@@ -16,7 +16,10 @@ use OCA\LibreFinanceCooperativeProduction\Domain\Calculation\Decimal;
  * into the kernel inputs: customer receipts and general income, customer cost
  * pools, internal expenses and surplus invoices. Reproduces the selection of
  * the legacy `Movimentacao::loadMovimentacao` (see docs/CALCULATION.md,
- * "Inputs from LibreFinance"): payments count in their own competence, a
+ * "Inputs from LibreFinance"): payments count in their own competence (an
+ * event override, which for a document payment includes the competence
+ * inherited from the document's custom field), else, for a document
+ * payment, the document's competence, else the booking month (eventMonth), a
  * document's payments of the month are grouped, a paid document without any
  * payment and an expense document without any payment count by the
  * document's competence, "include pending" adds the unpaid remainder of a
@@ -25,7 +28,10 @@ use OCA\LibreFinanceCooperativeProduction\Domain\Calculation\Decimal;
  * Conditions worth a look that do not change the money are warnings.
  *
  * Every line read is kept in the output (counted or excluded with a reason),
- * so the calculation memory traces each number to its core ids. Problems that
+ * so the calculation memory traces each number to its core ids; a line whose
+ * entities carry overrides lists them in 'adjustments' (field, value and
+ * source: an explicit module override or a core custom field, see
+ * LegacyFields). Problems that
  * make the month unsafe to calculate are blockers (stable codes), never
  * silently dropped money.
  */
@@ -65,7 +71,10 @@ final class InputClassifier {
 	 * @param list<array<string, mixed>> $dueDocuments FinanceApi::documents due in the window
 	 * @param array<int, array{kind: string, parentId: ?int}> $categories category tree by id
 	 * @param array{production: list<int>, customerCost: list<int>, internalExpense: list<int>, surplus: list<int>, capital: list<int>} $roots
-	 * @param array<string, array{competence: ?string, discountPercent: ?string, treatment: ?string, customerContactId: ?int}> $overrides keyed 'event:<eventKey>' or 'document:<id>'
+	 * @param array<string, array<string, mixed>> $overrides keyed 'event:<eventKey>' or 'document:<id>': competence,
+	 *     discountPercent, treatment, customerContactId; optional 'sources' (field → LegacyFields::SOURCE_*),
+	 *     'issues' (blockers when the entry is read for the month) and 'customerIssue' (blocker when its
+	 *     customer is needed and none is known)
 	 * @param array<string, int> $appropriated cents already appropriated by approved runs of other competences, per identity
 	 * @return array{receipts: list<array<string, mixed>>, customerCosts: array<string, string>, internalExpenses: string,
 	 *     surplus: string, lines: list<array<string, mixed>>, blockers: list<array{code: string, reference: string}>,
@@ -88,8 +97,7 @@ final class InputClassifier {
 		foreach ($events as $event) {
 			$eventKey = (string)$event['eventKey'];
 			$override = $this->override('event:' . $eventKey);
-			$month = $override['competence'] ?? substr((string)$event['bookedOn'], 0, 7);
-			if ($month !== $competence) {
+			if ($this->eventMonth($event) !== $competence) {
 				continue;
 			}
 			$this->seen['event:' . $eventKey] = true;
@@ -158,16 +166,27 @@ final class InputClassifier {
 			}
 			$seenDocuments[$documentId] = true;
 			$override = $this->override('document:' . $documentId);
-			if (($override['competence'] ?? substr((string)$document['dueOn'], 0, 7)) !== $competence) {
+			if (self::documentMonthOf($document, $override) !== $competence) {
 				continue;
 			}
 			$this->seen['document:' . $documentId] = true;
 			$this->dueDocument($document, $override, $payments[$documentId]['cents'] ?? null);
 		}
 
+		$issued = [];
 		foreach ($this->overrides as $key => $override) {
 			if (($override['competence'] ?? null) === $competence && !isset($this->seen[$key])) {
 				$this->blocker('override_outside_window', $key);
+			}
+			if (isset($this->seen[$key])) {
+				// Adjustments that cannot be read safely block the month the entry is read for
+				// (once: a payment inherits its document's issues).
+				foreach ($override['issues'] ?? [] as $issue) {
+					if (!isset($issued[$issue['code'] . '|' . $issue['reference']])) {
+						$issued[$issue['code'] . '|' . $issue['reference']] = true;
+						$this->blocker($issue['code'], $issue['reference']);
+					}
+				}
 			}
 		}
 
@@ -252,6 +271,11 @@ final class InputClassifier {
 			}
 			$line['identity'] = 'event:' . $line['key'];
 			$customer = $override['customerContactId'] ?? null;
+			if ($customer === null && isset($override['customerIssue']) && $this->hasRole($category, 'production')) {
+				// A customer was named but is not known: never general income by accident.
+				$this->blocker($override['customerIssue']['code'], $override['customerIssue']['reference']);
+				return;
+			}
 			if ($customer !== null && $this->hasRole($category, 'production')) {
 				$line['contactId'] = $customer;
 				$line['fixedDiscountPercent'] = $override['discountPercent'] ?? null;
@@ -263,7 +287,7 @@ final class InputClassifier {
 			return;
 		}
 		$line['amountCents'] = -$cents;
-		$this->expense($line, $override['customerContactId'] ?? null);
+		$this->expense($line, $override);
 	}
 
 	/**
@@ -281,7 +305,7 @@ final class InputClassifier {
 				$this->exclude($line, 'refund');
 				return;
 			}
-			$this->expense($line, $override['customerContactId'] ?? null);
+			$this->expense($line, $override);
 			return;
 		}
 		if ($cents <= 0) {
@@ -343,7 +367,7 @@ final class InputClassifier {
 		}
 		if ($document['kind'] === 'bill') {
 			if ($neverPaid && $total > 0 && $classified) {
-				$this->expense($line, $override['customerContactId'] ?? null);
+				$this->expense($line, $override);
 			}
 			return;
 		}
@@ -421,7 +445,7 @@ final class InputClassifier {
 			$override = $this->override('event:' . $key);
 			$entry = ['key' => $key, 'direction' => (string)$event['direction'], 'amount' => (int)$event['amountMinor'],
 				'date' => (string)$event['bookedOn'],
-				'month' => $override['competence'] ?? substr((string)$event['bookedOn'], 0, 7),
+				'month' => $this->eventMonth($event),
 				'ignored' => ($override['treatment'] ?? null) === 'ignore',
 				'distinct' => ($override['treatment'] ?? null) === 'distinct'];
 			if (($event['source'] ?? null) === 'historical_payment' && $event['journalId'] === null) {
@@ -448,7 +472,7 @@ final class InputClassifier {
 			$override = $this->override('document:' . $id);
 			$sources[] = ['key' => 'document:' . $id, 'direction' => $document['kind'] === 'bill' ? 'out' : 'in',
 				'amount' => (int)$document['totalMinor'], 'date' => (string)$document['dueOn'],
-				'month' => $override['competence'] ?? substr((string)$document['dueOn'], 0, 7),
+				'month' => self::documentMonthOf($document, $override),
 				'ignored' => ($override['treatment'] ?? null) === 'ignore',
 				'distinct' => ($override['treatment'] ?? null) === 'distinct'];
 		}
@@ -516,6 +540,10 @@ final class InputClassifier {
 	 * @return array<string, mixed> pending receipt line (counted after the appropriation)
 	 */
 	private function receipt(array $line, array $document, ?array $override, int $cents): array {
+		if (($override['customerContactId'] ?? null) === null && isset($override['customerIssue'])) {
+			// The entry names another customer that is not known: never the document's contact by accident.
+			$this->blocker($override['customerIssue']['code'], $override['customerIssue']['reference']);
+		}
 		$line['contactId'] = $override['customerContactId']
 			?? ($document['contactId'] === null ? null : (int)$document['contactId']);
 		$line['amountCents'] = $cents;
@@ -588,12 +616,17 @@ final class InputClassifier {
 		}
 	}
 
-	/** @param array<string, mixed> $line */
-	private function expense(array $line, ?int $customer): void {
+	/**
+	 * @param array<string, mixed> $line
+	 * @param array<string, mixed>|null $override
+	 */
+	private function expense(array $line, ?array $override): void {
 		$category = $line['categoryId'];
+		$customer = $override['customerContactId'] ?? null;
 		if ($category !== null && $this->hasRole($category, 'customerCost')) {
 			if ($customer === null) {
-				$this->blocker('customer_cost_without_customer', $line['key']);
+				$issue = $override['customerIssue'] ?? ['code' => 'customer_cost_without_customer', 'reference' => $line['key']];
+				$this->blocker($issue['code'], $issue['reference']);
 				return;
 			}
 			$line['contactId'] = $customer;
@@ -615,24 +648,75 @@ final class InputClassifier {
 
 	/** Whether the category or one of its ancestors is a root of the role. */
 	private function hasRole(int $category, string $role): bool {
-		if (!isset($this->roleMemo[$role])) {
-			$this->roleMemo[$role] = [];
-			$roots = array_fill_keys($this->roots[$role] ?? [], true);
-			foreach (array_keys($this->categories) as $id) {
-				$seen = [];
-				for ($cursor = $id; $cursor !== null && !isset($seen[$cursor]); $cursor = $this->categories[$cursor]['parentId'] ?? null) {
-					$seen[$cursor] = true;
-					if (isset($roots[$cursor])) {
-						$this->roleMemo[$role][$id] = true;
-						break;
-					}
+		$this->roleMemo[$role] ??= self::withRole($this->categories, $this->roots[$role] ?? []);
+		return isset($this->roleMemo[$role][$category]);
+	}
+
+	/**
+	 * The categories carrying a role: its roots and every descendant of one.
+	 *
+	 * @param array<int, array{kind: string, parentId: ?int}> $categories category tree by id
+	 * @param list<int> $roots
+	 * @return array<int, true>
+	 */
+	public static function withRole(array $categories, array $roots): array {
+		$roots = array_fill_keys($roots, true);
+		$out = [];
+		foreach (array_keys($categories) as $id) {
+			$seen = [];
+			for ($cursor = $id; $cursor !== null && !isset($seen[$cursor]); $cursor = $categories[$cursor]['parentId'] ?? null) {
+				$seen[$cursor] = true;
+				if (isset($roots[$cursor])) {
+					$out[$id] = true;
+					break;
 				}
 			}
-			foreach (array_keys($roots) as $root) {
-				$this->roleMemo[$role][$root] = true;
-			}
 		}
-		return isset($this->roleMemo[$role][$category]);
+		foreach (array_keys($roots) as $root) {
+			$out[$root] = true;
+		}
+		return $out;
+	}
+
+	/**
+	 * The month a cash event counts in: its own competence (explicit
+	 * override, else its journal's custom field, else the document's custom
+	 * field it inherits), else, for a document payment, its document's
+	 * competence (explicit override, else custom field: a payment counts by
+	 * its document's values, as in the legacy), else its booking month.
+	 *
+	 * @param array<string, mixed> $event
+	 */
+	private function eventMonth(array $event): string {
+		return self::eventMonthOf($event, $this->overrides);
+	}
+
+	/**
+	 * eventMonth under the given merged overrides (LegacyFields::merge), for
+	 * callers that need the month an event would count in without
+	 * classifying (OverrideService).
+	 *
+	 * @param array<string, mixed> $event
+	 * @param array<string, array<string, mixed>> $overrides merged overrides
+	 */
+	public static function eventMonthOf(array $event, array $overrides): string {
+		$own = $overrides['event:' . (string)$event['eventKey']]['competence'] ?? null;
+		if ($own !== null) {
+			return (string)$own;
+		}
+		$document = $event['documentId'] === null ? null : ($overrides['document:' . (int)$event['documentId']] ?? null);
+		return (string)($document['competence'] ?? substr((string)$event['bookedOn'], 0, 7));
+	}
+
+	/**
+	 * The month a document counts in by its own competence: its competence
+	 * (explicit override, else custom field), else its due month.
+	 *
+	 * @param array<string, mixed> $document
+	 * @param array<string, mixed>|null $override merged override of the document
+	 */
+	public static function documentMonthOf(array $document, ?array $override): string {
+		return (string)($override['competence'] ?? substr((string)$document['dueOn'], 0, 7));
 	}
 
 	/** @return array<string, mixed>|null */
@@ -643,12 +727,39 @@ final class InputClassifier {
 	/** @param array<string, mixed> $line */
 	private function count(array $line, string $kind): void {
 		unset($line['documentTotalCents'], $line['documentSubtotalCents'], $line['documentWithheldCents']);
-		$this->lines[] = self::shape($line, $kind, null);
+		$this->lines[] = $this->adjusted(self::shape($line, $kind, null));
 	}
 
 	/** @param array<string, mixed> $line */
 	private function exclude(array $line, string $reason): void {
-		$this->lines[] = self::shape($line, self::KIND_EXCLUDED, $reason);
+		$this->lines[] = $this->adjusted(self::shape($line, self::KIND_EXCLUDED, $reason));
+	}
+
+	/**
+	 * The overrides of the line's document and cash events, with their source
+	 * (only when there is one: lines without adjustments keep their shape).
+	 *
+	 * @param array<string, mixed> $line
+	 * @return array<string, mixed>
+	 */
+	private function adjusted(array $line): array {
+		$keys = $line['documentId'] === null ? [] : ['document:' . $line['documentId']];
+		foreach ($line['eventKeys'] as $eventKey) {
+			$keys[] = 'event:' . $eventKey;
+		}
+		$adjustments = LegacyFields::adjustments($keys, $this->overrides);
+		if ($line['documentId'] !== null) {
+			// A document's money takes its discount and customer from the document (receipt(), expense()):
+			// a payment's own discount or customer is not applied, so the memory does not list it. Values
+			// the payment inherited from the document's custom field are the document's and stay.
+			$adjustments = array_values(array_filter($adjustments, static fn (array $a): bool =>
+				!str_starts_with($a['entity'], 'event:') || $a['source'] === LegacyFields::SOURCE_DOCUMENT_CUSTOM_FIELD
+				|| !in_array($a['field'], ['discountPercent', 'customerContactId'], true)));
+		}
+		if ($adjustments !== []) {
+			$line['adjustments'] = $adjustments;
+		}
+		return $line;
 	}
 
 	/**

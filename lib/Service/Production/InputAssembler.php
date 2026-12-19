@@ -17,6 +17,7 @@ use OCA\LibreFinanceCooperativeProduction\Domain\Member\Competence;
 use OCA\LibreFinanceCooperativeProduction\Domain\Member\TaxId;
 use OCA\LibreFinanceCooperativeProduction\Domain\Production\Formulas;
 use OCA\LibreFinanceCooperativeProduction\Domain\Production\InputClassifier;
+use OCA\LibreFinanceCooperativeProduction\Domain\Production\LegacyFields;
 use OCA\LibreFinanceCooperativeProduction\Service\HoursService;
 use OCA\LibreFinanceCooperativeProduction\Service\MemberService;
 use OCA\LibreFinanceCooperativeProduction\Service\SettingsService;
@@ -31,9 +32,24 @@ use OCA\LibreFinanceCooperativeProduction\Service\SettingsService;
  * from WINDOW_MONTHS before to WINDOW_MONTHS after it, so an override may move
  * an entry by up to that many months; an override for the month whose entry
  * was not read blocks the run (override_outside_window).
+ *
+ * The entry adjustments an import keeps in core custom fields (LegacyFields)
+ * are read for the documents and journals of the window and applied as
+ * default overrides, below the explicit module overrides (a document's
+ * fields also to its payments, below the payment journal's own fields; a
+ * payment without a competence of its own counts in its document's
+ * explicit competence). A custom field competence, or a document competence
+ * a payment counts in, more than WINDOW_MONTHS from the entry's own month
+ * would never be read by the runs of that month: it blocks every run that
+ * reads the entry (competence_out_of_window). The returned
+ * 'overrides' are the explicit ones only (the approval compares them again
+ * under the workspace lock); the applied adjustments, with their source, are
+ * part of the lines and so of the hash.
  */
 final class InputAssembler {
 	public const WINDOW_MONTHS = 3;
+	/** Ids per FinanceApi read (its DOCUMENTS_MAX_IDS). */
+	private const READ_CHUNK = 500;
 	/** Drafts and cancelled documents are read only to show them as excluded lines. */
 	private const DUE_STATUSES = ['draft', 'issued', 'partially_paid', 'paid', 'cancelled'];
 
@@ -136,13 +152,16 @@ final class InputAssembler {
 			$after = $page['nextAfterId'];
 		} while ($after !== null);
 
+		$effective = $this->withCustomFields($spaceId, $overrides, $events, $documents, $due,
+			InputClassifier::withRole($categories, $roles->surplusCategoryIds), $blockers, $warnings);
+
 		$classified = $this->classifier->classify($revenue, $events, $documents, $due, $categories, [
 			'production' => $settings->productionCategoryIds,
 			'customerCost' => $roles->customerCostCategoryIds,
 			'internalExpense' => $roles->internalExpenseCategoryIds,
 			'surplus' => $roles->surplusCategoryIds,
 			'capital' => $roles->capitalCategoryIds,
-		], $overrides, $this->runs->appropriated($spaceId, $competence));
+		], $effective, $this->runs->appropriated($spaceId, $competence));
 		array_push($blockers, ...$classified['blockers']);
 		array_push($warnings, ...$classified['warnings']);
 		$lines = $classified['lines'];
@@ -256,6 +275,176 @@ final class InputAssembler {
 			'hash' => $hash,
 			'overrides' => $overrides,
 		];
+	}
+
+	/**
+	 * Explicit overrides merged with the defaults read from the core custom
+	 * fields of the window's documents (by their kind; applied to the document
+	 * and inherited by each of its cash events, except the fields the
+	 * document's explicit override sets) and journals (applied to every
+	 * cash event of the journal, above the inherited document values),
+	 * customer tax ids resolved to contacts. A custom field competence, or the
+	 * document competence a payment without one of its own counts in, more
+	 * than WINDOW_MONTHS from the entry's own month (booking month of an
+	 * event, due month of a document) adds the blocker
+	 * competence_out_of_window for every entry read (LegacyFields::outOfWindow).
+	 * A core without the read API adds the warning custom_fields_unavailable
+	 * and uses the explicit overrides only (the payment check still applies).
+	 *
+	 * @param array<string, array{competence: ?string, discountPercent: ?string, treatment: ?string, customerContactId: ?int}> $overrides
+	 * @param list<array<string, mixed>> $events
+	 * @param array<int, array<string, mixed>> $documents
+	 * @param list<array<string, mixed>> $due
+	 * @param array<int, true> $surplusCategories categories of the surplus role (InputClassifier::withRole)
+	 * @param list<array{code: string, reference: string}> $blockers
+	 * @param list<array{code: string, reference: string}> $warnings
+	 * @return array<string, array<string, mixed>>
+	 */
+	private function withCustomFields(int $spaceId, array $overrides, array $events, array $documents, array $due,
+		array $surplusCategories, array &$blockers, array &$warnings): array {
+		$ids = ['invoice' => [], 'bill' => [], 'journal' => []];
+		$ownMonths = [];
+		$kindOf = [];
+		$byId = [];
+		foreach ([...array_values($documents), ...$due] as $document) {
+			$kind = (string)$document['kind'];
+			$kindOf[(int)$document['id']] = $kind;
+			$byId[(int)$document['id']] = $document;
+			if (isset($ids[$kind])) {
+				$ids[$kind][(int)$document['id']] = true;
+			}
+			if (($document['dueOn'] ?? null) !== null) {
+				$ownMonths['document:' . (int)$document['id']] = substr((string)$document['dueOn'], 0, 7);
+			}
+		}
+		$eventsOfJournal = [];
+		$eventsOfDocument = [];
+		$documentOf = [];
+		foreach ($events as $event) {
+			$key = (string)$event['eventKey'];
+			$ownMonths['event:' . $key] = substr((string)$event['bookedOn'], 0, 7);
+			if ($event['journalId'] !== null) {
+				$ids['journal'][(int)$event['journalId']] = true;
+				$eventsOfJournal[(int)$event['journalId']][] = $key;
+			}
+			if ($event['documentId'] !== null) {
+				$eventsOfDocument[(int)$event['documentId']][] = $key;
+				$documentOf['event:' . $key] = 'document:' . (int)$event['documentId'];
+			}
+		}
+		if (!method_exists($this->finance, 'customFieldValues') || !method_exists($this->finance, 'contactsByTaxIds')) {
+			$warnings[] = ['code' => 'custom_fields_unavailable', 'reference' => 'core'];
+			$merged = LegacyFields::merge($overrides, [], []);
+			$ownMonths = self::withoutPaymentsOnly($ownMonths, $merged, $byId, $surplusCategories);
+			array_push($blockers, ...LegacyFields::outOfWindow($merged, $ownMonths, self::WINDOW_MONTHS, $documentOf));
+			return $merged;
+		}
+		$defaults = [];
+		$inherited = [];
+		$taxIds = [];
+		foreach ($ids as $kind => $set) {
+			$list = array_keys($set);
+			sort($list);
+			foreach (array_chunk($list, self::READ_CHUNK) as $chunk) {
+				$values = $this->finance->customFieldValues($spaceId, Application::APP_ID, $kind, $chunk, LegacyFields::KEYS);
+				foreach ($chunk as $id) {
+					if (!isset($values[$id])) {
+						continue;
+					}
+					$default = ['entity' => $kind . ':' . $id] + LegacyFields::defaults($kind . ':' . $id, $values[$id]);
+					if ($default['customerTaxId'] !== null) {
+						$taxIds[$default['customerTaxId']] = true;
+					}
+					if ($kind === 'journal') {
+						foreach ($eventsOfJournal[$id] ?? [] as $eventKey) {
+							$defaults['event:' . $eventKey] = $default;
+						}
+						continue;
+					}
+					$defaults['document:' . $id] = $default;
+					if (($kindOf[$id] ?? null) === $kind && isset($eventsOfDocument[$id])) {
+						// Legacy: a document's payments count by the document's values; a field the
+						// document's explicit override sets is not inherited from its custom field.
+						$inherit = self::withoutExplicit($default, $overrides['document:' . $id] ?? null);
+						foreach ($eventsOfDocument[$id] as $eventKey) {
+							$inherited['event:' . $eventKey] = $inherit;
+						}
+					}
+				}
+			}
+		}
+		$contacts = [];
+		$list = array_keys($taxIds);
+		sort($list, SORT_STRING);
+		foreach (array_chunk(array_map('strval', $list), self::READ_CHUNK) as $chunk) {
+			foreach ($this->finance->contactsByTaxIds($spaceId, Application::APP_ID, $chunk)['contacts'] ?? [] as $contact) {
+				$contacts[(string)$contact['normalizedTaxId']][] = (int)$contact['id'];
+			}
+		}
+		$merged = LegacyFields::merge($overrides, $defaults, $contacts, $inherited);
+		$ownMonths = self::withoutPaymentsOnly($ownMonths, $merged, $byId, $surplusCategories);
+		array_push($blockers, ...LegacyFields::outOfWindow($merged, $ownMonths, self::WINDOW_MONTHS, $documentOf));
+		return $merged;
+	}
+
+	/**
+	 * The entries whose own competence can count money: a document's
+	 * competence is not checked against the window when its money counts only
+	 * through its payments (they are checked by their own months). A document
+	 * counts by its competence (InputClassifier::dueDocument) only when it
+	 * has no payment at all (paidMinor + historicalPaymentsMinor = 0: paid at
+	 * face value, an unpaid bill), is include_pending (its unpaid remainder)
+	 * or is a surplus invoice (face value). Whether a payment is read in the
+	 * window does not matter: a paid document whose payments fall outside
+	 * the window still counts only through them.
+	 *
+	 * @param array<string, string> $ownMonths override key → entry's own month
+	 * @param array<string, array<string, mixed>> $merged merged overrides
+	 * @param array<int, array<string, mixed>> $documents by id
+	 * @param array<int, true> $surplusCategories
+	 * @return array<string, string>
+	 */
+	private static function withoutPaymentsOnly(array $ownMonths, array $merged, array $documents,
+		array $surplusCategories): array {
+		foreach ($documents as $id => $document) {
+			$byCompetence = (int)$document['paidMinor'] + (int)$document['historicalPaymentsMinor'] === 0
+				|| ($merged['document:' . $id]['treatment'] ?? null) === 'include_pending'
+				|| ($document['kind'] === 'invoice' && $document['categoryId'] !== null
+					&& isset($surplusCategories[(int)$document['categoryId']]));
+			if (!$byCompetence) {
+				unset($ownMonths['document:' . $id]);
+			}
+		}
+		return $ownMonths;
+	}
+
+	/**
+	 * A document's custom field defaults without the fields its explicit
+	 * override sets (the person superseded them for the document and so for
+	 * what its payments inherit).
+	 *
+	 * @param array<string, mixed> $default
+	 * @param array<string, mixed>|null $explicit
+	 * @return array<string, mixed>
+	 */
+	public static function withoutExplicit(array $default, ?array $explicit): array {
+		if ($explicit === null) {
+			return $default;
+		}
+		foreach (['competence', 'discountPercent'] as $field) {
+			if (($explicit[$field] ?? null) !== null) {
+				$default[$field] = null;
+			}
+		}
+		// "distinct" only acknowledges a duplicate pairing: a custom field treatment stays.
+		if (!in_array($explicit['treatment'] ?? null, [null, 'distinct'], true)) {
+			$default['treatment'] = null;
+		}
+		if (($explicit['customerContactId'] ?? null) !== null) {
+			$default['customerTaxId'] = null;
+			$default['customerSector'] = null;
+		}
+		return $default;
 	}
 
 	/**
