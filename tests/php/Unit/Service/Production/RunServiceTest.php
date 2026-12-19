@@ -49,6 +49,8 @@ final class RunServiceTest extends DatabaseTestCase {
 	/** @var list<array<string, mixed>> */
 	private array $documents = [];
 	private int $cashEventCalls = 0;
+	/** @var array<int, array{kind: string, parentId: ?int}> categories besides InputClassifierTest::categories() */
+	private array $extraCategories = [];
 	/** @var array<string, array<int, array<string, mixed>>> core custom field values by entity kind and id */
 	private array $customFields = [];
 	private HoursService $hours;
@@ -101,9 +103,9 @@ final class RunServiceTest extends DatabaseTestCase {
 
 	private function finance(): FinanceApi {
 		$finance = $this->createStub(FinanceApi::class);
-		$finance->method('categoryTree')->willReturnCallback(static function (): array {
+		$finance->method('categoryTree')->willReturnCallback(function (): array {
 			$categories = [];
-			foreach (C::categories() as $id => $c) {
+			foreach (C::categories() + $this->extraCategories as $id => $c) {
 				$categories[] = ['id' => $id, 'code' => 'C' . $id, 'name' => 'Synthetic ' . $id, 'kind' => $c['kind'],
 					'parentId' => $c['parentId'], 'active' => true];
 			}
@@ -204,6 +206,66 @@ final class RunServiceTest extends DatabaseTestCase {
 		self::assertSame([0, 0, $cnpj['productionCents']], [$cnpj['inssCents'], $cnpj['irpfCents'], $cnpj['netCents']]);
 		// Surplus goes to the members with hours on the internal customer only.
 		self::assertSame(0, $cnpj['surplusCents']);
+	}
+
+	public function testMemberDeductionsReduceOnlyTheNetAndCloseWithTheApprovedRun(): void {
+		$baseline = self::members($this->service()->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run']);
+		$this->extraCategories = [60 => ['kind' => 'expense', 'parentId' => null], 61 => ['kind' => 'expense', 'parentId' => null]];
+		$this->tables['lfcp_settings'][0]['liquid_discount_category_ids'] = json_encode([60]);
+		$this->tables['lfcp_settings'][0]['member_advance_category_ids'] = json_encode([61]);
+		// Revenue month April: a liquid discount of member 1 (issued bill), advances paid to members 1 and 2,
+		// and an advance bill still unpaid (not deducted, legacy status paid only).
+		$this->documents[] = C::document(10, 'bill', 60, '2026-04-08', 12000, 0, 'issued', 0, 0, 500);
+		$this->documents[] = C::document(11, 'bill', 61, '2026-04-09', 30000, 0, 'paid', 30000, 0, 500);
+		$this->documents[] = C::document(12, 'bill', 61, '2026-04-10', 7000, 0, 'paid', 7000, 0, 501);
+		$this->documents[] = C::document(13, 'bill', 61, '2026-04-11', 900, 0, 'issued', 0, 0, 500);
+		$this->events[] = C::event('alloc:11', '2026-04-09', 'out', 30000, 11);
+		$service = $this->service();
+		$run = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run'];
+		self::assertSame('calculated', $run['run']['status'], json_encode($run['run']['blockers']));
+		$members = self::members($run);
+		$cpf = $members[1];
+		// The deductions never change the base, the gross nor the withholding (legacy Values::calculaLiquido).
+		foreach (['productionCents', 'grossCents', 'taxableCents', 'inssCents', 'irpfBaseCents', 'irpfCents', 'allowanceCents'] as $key) {
+			self::assertSame($baseline[1][$key], $cpf[$key], $key);
+		}
+		self::assertSame([12000, 30000, 5000 + 42000, 5000], [$cpf['liquidDiscountCents'], $cpf['advancesCents'],
+			$cpf['otherDiscountsCents'], $cpf['capitalCents']]);
+		self::assertSame($baseline[1]['netCents'] - 42000, $cpf['netCents']);
+		self::assertSame($cpf['productionCents'] - $cpf['netCents'], $cpf['discountsCents']);
+		self::assertSame([0, 7000, $baseline[2]['netCents'] - 7000], [$members[2]['liquidDiscountCents'],
+			$members[2]['advancesCents'], $members[2]['netCents']]);
+		$ind = self::indicators($run);
+		self::assertSame(['12000', '37000'], [$ind['liquid_discount_total'], $ind['advances_total']]);
+		$lines = array_column($run['lines'], null, 'key');
+		self::assertSame(['liquid_discount', 1, 12000], [$lines['liquid-discount:document:10']['kind'],
+			$lines['liquid-discount:document:10']['memberId'], $lines['liquid-discount:document:10']['amountCents']]);
+		self::assertSame(['member_advance', 2, 7000], [$lines['advance:document:12']['kind'],
+			$lines['advance:document:12']['memberId'], $lines['advance:document:12']['amountCents']]);
+		self::assertSame(['excluded', 'unpaid'], [$lines['advance:document:13']['kind'],
+			$lines['advance:document:13']['detail']['reason']]);
+		// The advance's payment is not money of the production.
+		self::assertSame(['excluded', 'not_classified'], [$lines['document:11']['kind'], $lines['document:11']['detail']['reason']]);
+
+		$statement = $service->statement(self::SPACE, $run['run']['id'], 1);
+		self::assertSame(['liquid-discount:document:10', 'advance:document:11', 'advance:document:13'],
+			array_column($statement['deductions'], 'key'));
+		self::assertSame([], array_values(array_filter(array_column($statement['work'], 'key'),
+			static fn (string $k): bool => !str_starts_with($k, 'work:'))));
+		self::assertSame(12000, $statement['member']['liquidDiscountCents']);
+
+		// Read by the approved run: its overrides are closed like any other entry read.
+		$service->approve(self::SPACE, $run['run']['id'], false, 'synthetic-approver');
+		foreach (['10', '11'] as $document) {
+			$this->expectDomain('competence_closed', fn () => $this->overrideService()->save(self::SPACE, 'document', $document,
+				null, null, 'ignore', null, 'x'));
+		}
+		// A document changed after the approval makes a new run; the approved one keeps its deductions.
+		$this->documents[4]['status'] = 'paid';
+		$next = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager');
+		self::assertTrue($next['created']);
+		self::assertSame(30900, self::members($next['run'])[1]['advancesCents']);
+		self::assertSame(30000, self::members($service->get(self::SPACE, $run['run']['id']))[1]['advancesCents']);
 	}
 
 	public function testSameInputsReturnTheSameRun(): void {

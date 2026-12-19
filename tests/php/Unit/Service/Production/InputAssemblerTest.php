@@ -408,6 +408,35 @@ final class InputAssemblerTest extends DatabaseTestCase {
 		}
 	}
 
+	public function testMemberDeductionRolesAreInTheHashOnlyWhenConfigured(): void {
+		$hash = $this->assemble('2026-03')['hash'];
+		// A bill of a supplier naming the member in a line: a liquid discount once the role is configured.
+		$bill = C::document(20, 'bill', C::UNCLASSIFIED_EXPENSE, '2026-04-10', 2500, 0, 'issued', 0, 0, 999);
+		$bill['lines'] = [['lineNo' => 1, 'description' => 'Cooperado: Synthetic, CPF: 123.456.789-09', 'quantity' => 1,
+			'unitPriceMinor' => 2500, 'baseMinor' => 2500, 'taxMinor' => 0, 'withheldMinor' => 0, 'totalMinor' => 2500,
+			'taxRuleId' => null]];
+		$this->documents[] = $bill;
+		$this->tables['lfcp_settings'][0]['liquid_discount_category_ids'] = '[]';
+		$this->tables['lfcp_settings'][0]['member_advance_category_ids'] = '[]';
+		$none = $this->assemble('2026-03');
+		self::assertSame([], $none['deductions']);
+		// The bill is an unclassified expense either way; without the roles the run keeps its earlier hash.
+		$this->documents = [];
+		self::assertSame($hash, $this->assemble('2026-03')['hash']);
+		$this->documents[] = $bill;
+
+		$this->tables['lfcp_settings'][0]['liquid_discount_category_ids'] = json_encode([C::UNCLASSIFIED_EXPENSE]);
+		$with = $this->assemble('2026-03');
+		self::assertSame([], $with['blockers']);
+		self::assertSame([1 => ['liquidDiscountCents' => 2500, 'advancesCents' => []]], $with['deductions']);
+		$line = array_column($with['lines'], null, 'key')['liquid-discount:document:20:1'];
+		self::assertSame(['liquid_discount', 1, 999, 2500], [$line['kind'], $line['memberId'], $line['contactId'],
+			$line['amountCents']]);
+		self::assertNotSame($none['hash'], $with['hash']);
+		// Another month's run does not read it.
+		self::assertSame([], $this->assemble('2026-11')['deductions']);
+	}
+
 	public function testInputHashFollowsTheInputs(): void {
 		$hash = $this->assemble('2026-03')['hash'];
 		self::assertSame($hash, $this->assemble('2026-03')['hash']);

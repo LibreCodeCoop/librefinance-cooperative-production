@@ -19,6 +19,7 @@ use OCA\LibreFinanceCooperativeProduction\Domain\Member\TaxId;
 use OCA\LibreFinanceCooperativeProduction\Domain\Production\Formulas;
 use OCA\LibreFinanceCooperativeProduction\Domain\Production\InputClassifier;
 use OCA\LibreFinanceCooperativeProduction\Domain\Production\LegacyFields;
+use OCA\LibreFinanceCooperativeProduction\Domain\Production\MemberDeductions;
 use OCA\LibreFinanceCooperativeProduction\Service\HoursService;
 use OCA\LibreFinanceCooperativeProduction\Service\MemberService;
 use OCA\LibreFinanceCooperativeProduction\Service\SectorContactService;
@@ -67,6 +68,7 @@ final class InputAssembler {
 		private ProductionEntryService $entries,
 		private SectorContactService $sectors,
 		private InputClassifier $classifier = new InputClassifier(),
+		private MemberDeductions $deductions = new MemberDeductions(),
 	) {
 	}
 
@@ -81,6 +83,7 @@ final class InputAssembler {
 	 *     lines: list<array<string, mixed>>, blockers: list<array{code: string, reference: string}>,
 	 *     warnings: list<array{code: string, reference: string}>,
 	 *     members: array<int, array{taxId: string, dependents: int, weight: string, capitalDeductionMinor: int}>,
+	 *     deductions: array<int, array{liquidDiscountCents: int, advancesCents: list<int>}>,
 	 *     policy: array{frraDivisor: int, allowancePercent: string}, hash: string,
 	 *     overrides: ?array<string, array{competence: ?string, discountPercent: ?string, treatment: ?string, customerContactId: ?int}>}
 	 */
@@ -231,6 +234,22 @@ final class InputAssembler {
 				'capitalDeductionMinor' => $entry['version']['capitalDeductionMinor']];
 		}
 		ksort($members);
+
+		// Member deductions (legacy atualizaDescontosLiquido / atualizaAdiantamentos): liquid
+		// discounts and advances of the revenue month, deducted from the net of the members settled.
+		$memberOfContact = [];
+		$memberOfTaxId = [];
+		foreach ($terms as $memberId => $entry) {
+			$memberOfContact[(int)$entry['member']['contactId']] = (int)$memberId;
+			$memberOfTaxId[TaxId::parse($entry['member']['taxId'])->digits] = (int)$memberId;
+		}
+		$deductions = $this->deductions->select($revenue, $events, [...array_values($documents), ...$due], $categories,
+			['liquidDiscount' => $roles->liquidDiscountCategoryIds, 'memberAdvance' => $roles->memberAdvanceCategoryIds],
+			$effective, $memberOfContact, $memberOfTaxId, $members);
+		array_push($lines, ...$deductions['lines']);
+		array_push($blockers, ...$deductions['blockers']);
+		array_push($warnings, ...$deductions['warnings']);
+
 		$internalMembers = array_keys($internalMembers);
 		sort($internalMembers, SORT_STRING);
 		$internalMembers = array_map('strval', $internalMembers);
@@ -267,7 +286,8 @@ final class InputAssembler {
 			'revenueCompetence' => $revenue,
 			// The model is implied by the kernel: runs calculated before it existed keep their hash.
 			'settings' => array_diff_key($settings->toArray(), ['productionModel' => true]),
-			'roles' => $roles->toArray(),
+			// The member deduction roles only when configured: other runs keep their hash.
+			'roles' => $roles->hashArray(),
 			'receipts' => $classified['receipts'],
 			'customerCosts' => $classified['customerCosts'],
 			'internalExpenses' => $classified['internalExpenses'],
@@ -293,6 +313,7 @@ final class InputAssembler {
 			'blockers' => $blockers,
 			'warnings' => $warnings,
 			'members' => $members,
+			'deductions' => $deductions['members'],
 			'policy' => $policy,
 			'hash' => $hash,
 			'overrides' => $overrides,
@@ -404,6 +425,7 @@ final class InputAssembler {
 			'blockers' => $blockers,
 			'warnings' => $warnings,
 			'members' => $members,
+			'deductions' => [],
 			'policy' => ['frraDivisor' => $settings->frraDivisor, 'allowancePercent' => $settings->allowancePercent],
 			'hash' => $hash,
 			'overrides' => null,

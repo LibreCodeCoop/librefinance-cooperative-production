@@ -1726,6 +1726,8 @@
                     "irpfBaseCents",
                     "irpfCents",
                     "otherDiscountsCents",
+                    "liquidDiscountCents",
+                    "advancesCents",
                     "capitalCents",
                     "discountsCents",
                     "netCents",
@@ -1808,6 +1810,16 @@
                         "format": "int64",
                         "nullable": true
                     },
+                    "liquidDiscountCents": {
+                        "type": "integer",
+                        "format": "int64",
+                        "nullable": true
+                    },
+                    "advancesCents": {
+                        "type": "integer",
+                        "format": "int64",
+                        "nullable": true
+                    },
                     "capitalCents": {
                         "type": "integer",
                         "format": "int64"
@@ -1863,6 +1875,7 @@
                     "run",
                     "member",
                     "work",
+                    "deductions",
                     "formulas"
                 ],
                 "properties": {
@@ -1873,6 +1886,12 @@
                         "$ref": "#/components/schemas/RunMember"
                     },
                     "work": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/RunLine"
+                        }
+                    },
+                    "deductions": {
                         "type": "array",
                         "items": {
                             "$ref": "#/components/schemas/RunLine"
@@ -2002,6 +2021,8 @@
                     "internalExpenseCategoryIds",
                     "surplusCategoryIds",
                     "capitalCategoryIds",
+                    "liquidDiscountCategoryIds",
+                    "memberAdvanceCategoryIds",
                     "updatedBy",
                     "updatedAt"
                 ],
@@ -2074,6 +2095,20 @@
                         }
                     },
                     "capitalCategoryIds": {
+                        "type": "array",
+                        "items": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    "liquidDiscountCategoryIds": {
+                        "type": "array",
+                        "items": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    "memberAdvanceCategoryIds": {
                         "type": "array",
                         "items": {
                             "type": "integer",
@@ -7770,6 +7805,24 @@
                                             "valued_entries"
                                         ],
                                         "description": "How the members' production is obtained: revenue_distribution (default; the next month's receipts distributed by worked hours) or valued_entries (the valued production entries posted for the month, see docs/PRODUCTION-ENTRIES.md)"
+                                    },
+                                    "liquidDiscountCategoryIds": {
+                                        "type": "array",
+                                        "default": [],
+                                        "description": "Expense categories (roots of subtrees) of the bills deducted from the net of the member that is their contact (desconto líquido), at most 50",
+                                        "items": {
+                                            "type": "integer",
+                                            "format": "int64"
+                                        }
+                                    },
+                                    "memberAdvanceCategoryIds": {
+                                        "type": "array",
+                                        "default": [],
+                                        "description": "Expense categories (roots of subtrees) of the advances paid to members (adiantamento), deducted from the net, at most 50",
+                                        "items": {
+                                            "type": "integer",
+                                            "format": "int64"
+                                        }
                                     }
                                 }
                             }
