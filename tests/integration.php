@@ -56,10 +56,14 @@ $t->checkModule('settings default to the legacy policy', $a, $app, 'GET', $base 
 		&& ($v['frraDivisor'] ?? null) === 12 && ($v['allowancePercent'] ?? null) === '20');
 $internal = $t->check('create synthetic internal customer', $a, 'POST', $base . '/contacts',
 	['name' => 'Synthetic cooperative ' . $tag, 'kind' => 'customer'], 201);
+$chart = [];
+foreach ($t->check('read synthetic chart of accounts', $a, 'GET', $base . '/accounts', null, 200)['accounts'] ?? [] as $acc) {
+	$chart[(string)$acc['code']] = (int)$acc['id'];
+}
 $income = $t->check('create synthetic production income category', $a, 'POST', $base . '/categories',
-	['code' => 'LFCPI' . strtoupper($tag), 'name' => 'Synthetic production ' . $tag, 'kind' => 'income', 'color' => '#336699'], 201);
+	['code' => 'LFCPI' . strtoupper($tag), 'name' => 'Synthetic production ' . $tag, 'kind' => 'income', 'color' => '#336699', 'accountId' => $chart['4000']], 201);
 $expense = $t->check('create synthetic expense category', $a, 'POST', $base . '/categories',
-	['code' => 'LFCPE' . strtoupper($tag), 'name' => 'Synthetic expense ' . $tag, 'kind' => 'expense', 'color' => '#996633'], 201);
+	['code' => 'LFCPE' . strtoupper($tag), 'name' => 'Synthetic expense ' . $tag, 'kind' => 'expense', 'color' => '#996633', 'accountId' => $chart['5000']], 201);
 // Decimals are sent with leading/trailing zeros and stored canonical.
 $settings = ['referencePercent' => '030.00', 'capMultiplier' => '2.50', 'hoursPerDay' => 6, 'frraDivisor' => 12,
 	'allowancePercent' => '20.', 'internalContactIds' => [(int)$internal['id']],
@@ -332,4 +336,162 @@ $t->check('disable cooperative production', $a, 'PUT', $base . '/modules/' . $ap
 $t->checkModule('disabled module denies access', $a, $app, 'GET', $base . '/members', null, 403);
 $t->checkModule('disabled module denies hours import', $a, $app, 'POST', $hours . '/2026-05/csv', ['csv' => $csv], 403);
 $t->check('reactivate cooperative production', $a, 'PUT', $base . '/modules/' . $app, ['enabled' => true], 200);
+
+// Slice 5: production runs from LibreFinance data, calculation memory and historical closings (synthetic).
+$intExp = $t->check('create synthetic internal expense category', $a, 'POST', $base . '/categories',
+	['code' => 'LFCPD' . strtoupper($tag), 'name' => 'Synthetic internal expenses ' . $tag, 'kind' => 'expense', 'color' => '#663399', 'accountId' => $chart['5000']], 201);
+$custCost = $t->check('create synthetic customer cost category', $a, 'POST', $base . '/categories',
+	['code' => 'LFCPC' . strtoupper($tag), 'name' => 'Synthetic customer costs ' . $tag, 'kind' => 'expense', 'color' => '#339966', 'accountId' => $chart['5000']], 201);
+$capital = $t->check('create synthetic capital category', $a, 'POST', $base . '/categories',
+	['code' => 'LFCPK' . strtoupper($tag), 'name' => 'Synthetic capital ' . $tag, 'kind' => 'income', 'color' => '#999933', 'accountId' => $chart['4000']], 201);
+$roles = ['customerCostCategoryIds' => [(int)$custCost['id']], 'internalExpenseCategoryIds' => [(int)$intExp['id']],
+	'surplusCategoryIds' => [], 'capitalCategoryIds' => [(int)$capital['id']]];
+$t->checkModule('save settings with category roles', $a, $app, 'PUT', $base . '/settings', $settings + $roles, 200,
+	static fn (array $v): bool => ($v['customerCostCategoryIds'] ?? null) === [(int)$custCost['id']]
+		&& ($v['internalExpenseCategoryIds'] ?? null) === [(int)$intExp['id']]
+		&& ($v['capitalCategoryIds'] ?? null) === [(int)$capital['id']] && ($v['surplusCategoryIds'] ?? null) === []);
+$t->checkModule('income category cannot be an internal expense role', $a, $app, 'PUT', $base . '/settings',
+	$settings + array_replace($roles, ['internalExpenseCategoryIds' => [(int)$income['id']]]), 422,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'category_kind_mismatch');
+$t->checkModule('unknown role category refused', $a, $app, 'PUT', $base . '/settings',
+	$settings + array_replace($roles, ['capitalCategoryIds' => [99999999]]), 404);
+$t->checkModule('roles kept after refused saves', $a, $app, 'GET', $base . '/settings', null, 200,
+	static fn (array $v): bool => ($v['customerCostCategoryIds'] ?? null) === [(int)$custCost['id']]);
+
+$internalId = (int)$internal['id'];
+$t->checkModule('import hours of the worked month June', $a, $app, 'POST', $hours . '/2026-06/csv',
+	['csv' => "member_id,customer_contact_id,competence,seconds\n$memberId,$cA,2026-06,360000\n"
+		. "$cnpjMemberId,$cA,2026-06,180000\n$memberId,$internalId,2026-06,72000\n$cnpjMemberId,$cB,2026-06,36000\n"], 201);
+$journal = static function (string $label, string $date, int $debit, int $credit, int $minor, int $category)
+	use ($t, $a, $base, $tag): int {
+	return (int)($t->check('post synthetic journal ' . $label, $a, 'POST', $base . '/journals', ['debitId' => $debit,
+		'creditId' => $credit, 'amountMinor' => $minor, 'date' => $date, 'memo' => 'Synthetic ' . $label,
+		'externalKey' => 'lfcp:' . str_replace(' ', '-', $label) . ':' . $tag, 'categoryId' => $category], 201)['id'] ?? 0);
+};
+// Revenue month July 2026: a customer receipt, general income, capital, internal expenses and customer costs.
+$receiptJ = $journal('customer receipt', '2026-07-10', $chart['1000'], $chart['4000'], 2000000, (int)$income['id']);
+$generalJ = $journal('general income', '2026-07-11', $chart['1000'], $chart['4000'], 100000, (int)$income['id']);
+$capitalJ = $journal('capital', '2026-07-12', $chart['1000'], $chart['4000'], 500000, (int)$capital['id']);
+$journal('internal expense', '2026-07-13', $chart['5000'], $chart['1000'], 300000, (int)$intExp['id']);
+$costJ = $journal('customer cost', '2026-07-14', $chart['5000'], $chart['1000'], 50000, (int)$custCost['id']);
+$runs = $base . '/runs';
+$calc = $base . '/competences/2026-06/runs';
+$blockedCost = $t->checkModule('customer cost without a customer blocks the run', $a, $app, 'POST', $calc, [], 201,
+	static fn (array $v): bool => ($v['run']['status'] ?? null) === 'blocked'
+		&& ($v['run']['blockers'][0]['code'] ?? null) === 'customer_cost_without_customer'
+		&& ($v['run']['blockers'][0]['reference'] ?? null) === 'journal:' . $costJ
+		&& ($v['members'] ?? null) === [] && ($v['indicators'] ?? null) === []);
+$t->checkModule('override: customer of the receipt journal', $a, $app, 'PUT', $base . '/overrides',
+	['entityKind' => 'event', 'entityKey' => 'journal:' . $receiptJ, 'customerContactId' => $cA], 200,
+	static fn (array $v): bool => ($v['customerContactId'] ?? null) === $cA && ($v['entityKey'] ?? null) === 'journal:' . $receiptJ);
+$costOverride = $t->checkModule('override: customer of the cost journal', $a, $app, 'PUT', $base . '/overrides',
+	['entityKind' => 'event', 'entityKey' => 'journal:' . $costJ, 'customerContactId' => $cA], 200);
+$t->checkModule('override: include pending only for documents', $a, $app, 'PUT', $base . '/overrides',
+	['entityKind' => 'event', 'entityKey' => 'journal:' . $costJ, 'treatment' => 'include_pending'], 422,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'invalid_treatment');
+$t->checkModule('override: unknown customer refused', $a, $app, 'PUT', $base . '/overrides',
+	['entityKind' => 'event', 'entityKey' => 'journal:' . $costJ, 'customerContactId' => 99999999], 404);
+$t->checkModule('override: list', $a, $app, 'GET', $base . '/overrides', null, 200,
+	static fn (array $v): bool => count($v['overrides'] ?? []) === 2);
+$hasLine = static fn (array $v, string $key, string $kind, ?string $reason = null): bool => count(array_filter($v['lines'] ?? [],
+	static fn (array $l): bool => $l['key'] === $key && $l['kind'] === $kind
+		&& ($reason === null || ($l['detail']['reason'] ?? null) === $reason))) === 1;
+$first = $t->checkModule('calculate June from July money', $a, $app, 'POST', $calc, [], 201,
+	static function (array $v) use ($hasLine, $receiptJ, $generalJ, $capitalJ, $cB, $cnpjMemberId, $memberId, $blockedCost): bool {
+		$ind = array_column($v['indicators'] ?? [], 'value', 'key');
+		$members = array_column($v['members'] ?? [], null, 'memberId');
+		return ($v['run']['status'] ?? null) === 'calculated' && ($v['run']['revenueCompetence'] ?? null) === '2026-07'
+			&& ($ind['total_receipts'] ?? null) === '2100000' && ($ind['customer_costs'] ?? null) === '50000'
+			&& ($ind['internal_expenses'] ?? null) === '300000' && ($ind['administrative_fee'] ?? null) === '615000'
+			&& ($ind['production_base'] ?? null) === '1435000'
+			&& $hasLine($v, 'journal:' . $receiptJ, 'receipt') && $hasLine($v, 'journal:' . $generalJ, 'general_income')
+			&& $hasLine($v, 'journal:' . $capitalJ, 'excluded', 'capital')
+			&& $hasLine($v, 'work:' . $cB . ':' . $cnpjMemberId, 'excluded', 'no_countable_income')
+			&& isset($members[$memberId], $members[$cnpjMemberId])
+			&& $members[$memberId]['productionCents'] + $members[$cnpjMemberId]['productionCents'] === (int)$ind['distributed_total']
+			&& $members[$memberId]['inssCents'] > 0 && $members[$cnpjMemberId]['inssCents'] === 0
+			&& $members[$memberId]['netCents'] === $members[$memberId]['grossCents'] - $members[$memberId]['inssCents']
+				- $members[$memberId]['irpfCents'] + $members[$memberId]['allowanceCents']
+			&& $members[$memberId]['taxYear'] === 2026 && $members[$memberId]['taxMonth'] === 6
+			&& ($blockedCost['run']['id'] ?? 0) < ($v['run']['id'] ?? 0);
+	});
+$firstId = (int)($first['run']['id'] ?? 0);
+$t->checkModule('the blocked run was superseded by the new calculation', $a, $app, 'GET', $runs . '/' . (int)($blockedCost['run']['id'] ?? 0),
+	null, 200, static fn (array $v): bool => ($v['run']['status'] ?? null) === 'superseded' && ($v['run']['supersededBy'] ?? null) === $firstId);
+$t->checkModule('same inputs return the same run', $a, $app, 'POST', $calc, [], 200,
+	static fn (array $v): bool => ($v['run']['id'] ?? null) === $firstId
+		&& ($v['run']['inputHash'] ?? null) === ($first['run']['inputHash'] ?? ''));
+$t->checkModule('member statement', $a, $app, 'GET', $runs . '/' . $firstId . '/members/' . $memberId, null, 200,
+	static fn (array $v): bool => ($v['member']['memberId'] ?? null) === $memberId && ($v['member']['dependents'] ?? null) === 2
+		&& count($v['work'] ?? []) === 2 && isset($v['formulas']['net']));
+$t->checkModule('statement of a member outside the run', $a, $app, 'GET', $runs . '/' . $firstId . '/members/99999999', null, 404);
+$t->checkModule('unknown run', $a, $app, 'GET', $runs . '/99999999', null, 404,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'run_not_found');
+$t->checkModule('approve the June run', $a, $app, 'POST', $runs . '/' . $firstId . '/approve', [], 200,
+	static fn (array $v): bool => ($v['run']['status'] ?? null) === 'approved' && ($v['run']['approvedBy'] ?? null) === $a);
+$t->checkModule('approved competence refuses hours imports', $a, $app, 'POST', $hours . '/2026-06/csv',
+	['csv' => "member_id,customer_contact_id,competence,seconds\n$memberId,$cA,2026-06,60\n"], 409,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'competence_closed');
+$t->checkModule('hours summary shows the closed competence', $a, $app, 'GET', $hours . '/2026-06', null, 200,
+	static fn (array $v): bool => ($v['closed'] ?? null) === true);
+$t->checkModule('an approved run is not approved again', $a, $app, 'POST', $runs . '/' . $firstId . '/approve',
+	['supersede' => true], 409, static fn (array $v): bool => ($v['error'] ?? null) === 'run_already_approved');
+$journal('late general income', '2026-07-20', $chart['1000'], $chart['4000'], 10000, (int)$income['id']);
+$second = $t->checkModule('recalculate after new money', $a, $app, 'POST', $calc, [], 201,
+	static fn (array $v): bool => ($v['run']['status'] ?? null) === 'calculated' && ($v['run']['id'] ?? 0) !== $firstId
+		&& (array_column($v['indicators'] ?? [], 'value', 'key')['total_receipts'] ?? null) === '2110000');
+$secondId = (int)($second['run']['id'] ?? 0);
+$t->checkModule('the approved run stays until an explicit supersede', $a, $app, 'POST', $runs . '/' . $secondId . '/approve',
+	[], 409, static fn (array $v): bool => ($v['error'] ?? null) === 'competence_already_approved');
+$t->checkModule('approve with supersede', $a, $app, 'POST', $runs . '/' . $secondId . '/approve', ['supersede' => true], 200,
+	static fn (array $v): bool => ($v['run']['status'] ?? null) === 'approved');
+$t->checkModule('the first run is superseded', $a, $app, 'GET', $runs . '/' . $firstId, null, 200,
+	static fn (array $v): bool => ($v['run']['status'] ?? null) === 'superseded' && ($v['run']['supersededBy'] ?? null) === $secondId
+		&& count($v['members'] ?? []) === 2);
+$t->checkModule('a month without money is blocked', $a, $app, 'POST', $base . '/competences/2026-08/runs', [], 201,
+	static fn (array $v): bool => ($v['run']['status'] ?? null) === 'blocked'
+		&& ($v['run']['blockers'][0]['code'] ?? null) === 'no_eligible_receipts'
+		&& is_string($v['run']['blockers'][0]['message'] ?? null) && ($v['members'] ?? null) === []);
+$t->checkModule('list runs of June', $a, $app, 'GET', $runs . '?competence=2026-06', null, 200,
+	static fn (array $v): bool => array_column($v['runs'] ?? [], 'status') === ['approved', 'superseded', 'superseded']);
+$t->checkModule('invalid run competence refused', $a, $app, 'POST', $base . '/competences/2026-13/runs', [], 422);
+$t->checkModule('remove an override', $a, $app, 'DELETE', $base . '/overrides/' . (int)($costOverride['id'] ?? 0), null, 200);
+
+$formatted = substr($cpf, 0, 3) . '.' . substr($cpf, 3, 3) . '.' . substr($cpf, 6, 3) . '-' . substr($cpf, 9);
+$closingCsv = "Competência;Cooperado;Plantões;Horas;Produção;Descontos;Líquido;Repasse\n"
+	. "2026-01;$formatted;4;48;1.200,00;200,00;1.000,00;950,00\n2026-01;$cnpjMemberId;;12,5;300,00;0,00;300,00;300,00\n";
+$imported = $t->checkModule('import a historical closing', $a, $app, 'POST', $base . '/closings/import',
+	['source' => 'coop-na-mao', 'csv' => $closingCsv], 201,
+	static fn (array $v): bool => ($v['closings'][0]['competence'] ?? null) === '2026-01'
+		&& ($v['closings'][0]['replayed'] ?? null) === false && ($v['closings'][0]['memberCount'] ?? null) === 2);
+$t->checkModule('replay of the same closing', $a, $app, 'POST', $base . '/closings/import',
+	['source' => 'coop-na-mao', 'csv' => $closingCsv], 200,
+	static fn (array $v): bool => ($v['closings'][0]['replayed'] ?? null) === true
+		&& ($v['closings'][0]['runId'] ?? null) === ($imported['closings'][0]['runId'] ?? -1));
+$t->checkModule('different content under the same key conflicts', $a, $app, 'POST', $base . '/closings/import',
+	['source' => 'coop-na-mao', 'csv' => str_replace('950,00', '951,00', $closingCsv)], 409,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'import_conflict');
+$t->checkModule('closing with an unknown member refused whole', $a, $app, 'POST', $base . '/closings/import',
+	['source' => 'coop-na-mao', 'closings' => [['competence' => '2026-02', 'members' => [
+		['memberId' => $memberId, 'hours' => '1', 'production' => '10', 'net' => '10'],
+		['memberId' => 99999999, 'hours' => '1', 'production' => '10', 'net' => '10']]]]], 422,
+	static fn (array $v): bool => $hasError($v, 2, 'member_not_found'));
+$t->checkModule('closing with inconsistent net refused', $a, $app, 'POST', $base . '/closings/import',
+	['source' => 'coop-na-mao', 'closings' => [['competence' => '2026-02', 'members' => [
+		['memberId' => $memberId, 'hours' => '1', 'production' => '10', 'discounts' => '1', 'net' => '10']]]]], 422,
+	static fn (array $v): bool => $hasError($v, 1, 'inconsistent_net'));
+$t->checkModule('imported closing is an approved run', $a, $app, 'GET', $runs . '/' . (int)($imported['closings'][0]['runId'] ?? 0), null, 200,
+	static fn (array $v): bool => ($v['run']['source'] ?? null) === 'imported' && ($v['run']['status'] ?? null) === 'approved'
+		&& ($v['run']['importSource'] ?? null) === 'coop-na-mao'
+		&& (array_column($v['indicators'] ?? [], 'value', 'key')['imported_transfer'] ?? null) === '125000'
+		&& array_column($v['members'] ?? [], 'transferCents', 'memberId') === [$memberId => 95000, $cnpjMemberId => 30000]);
+$t->checkModule('imported competence refuses hours imports', $a, $app, 'POST', $hours . '/2026-01/csv',
+	['csv' => "member_id,customer_contact_id,competence,seconds\n$memberId,$cA,2026-01,60\n"], 409,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'competence_closed');
+$t->check('grant B viewer again', $a, 'POST', $base . '/members', ['uid' => $b, 'role' => 'viewer'], 200);
+$t->checkModule('viewer cannot read runs', $b, $app, 'GET', $runs, null, 403);
+$t->checkModule('viewer cannot calculate', $b, $app, 'POST', $calc, [], 403);
+$t->checkModule('viewer cannot import closings', $b, $app, 'POST', $base . '/closings/import',
+	['source' => 'coop-na-mao', 'csv' => $closingCsv], 403);
+$t->checkModule('runs of an unknown workspace', $a, $app, 'GET', '/spaces/99999999/runs', null, 404);
 $t->finish();
