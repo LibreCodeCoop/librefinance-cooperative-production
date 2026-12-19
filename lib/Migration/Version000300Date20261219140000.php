@@ -67,7 +67,8 @@ final class Version000300Date20261219140000 extends SimpleMigrationStep {
 			$t->addColumn('source', 'string', ['notnull' => true, 'length' => 8]);
 			$t->addColumn('updated_by', 'string', ['notnull' => true, 'length' => 64]);
 			$t->addColumn('updated_at', 'bigint', ['notnull' => true]);
-			$t->setPrimaryKey(['space_id', 'competence', 'contact_id']);
+			// One contract per source: a manual one shadows the Kimai-derived one.
+			$t->setPrimaryKey(['space_id', 'competence', 'contact_id', 'source']);
 		}
 
 		if (!$schema->hasTable('lfcp_customer_map')) {

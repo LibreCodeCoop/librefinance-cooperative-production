@@ -246,6 +246,10 @@ $t->checkModule('save contracted hours', $a, $app, 'PUT', $hours . '/2026-05/con
 		['contactId' => min($cA, $cB), 'seconds' => $cA < $cB ? 0 : 7200, 'contractedSeconds' => $cA < $cB ? 3600 : 36000, 'contractSource' => 'manual'],
 		['contactId' => max($cA, $cB), 'seconds' => $cA < $cB ? 7200 : 0, 'contractedSeconds' => $cA < $cB ? 36000 : 3600, 'contractSource' => 'manual'],
 	]);
+$t->checkModule('empty contract list removes the manual contracts', $a, $app, 'PUT', $hours . '/2026-05/contracted',
+	['contracts' => []], 200,
+	static fn (array $v): bool => array_column($v['customers'] ?? [], 'contractedSeconds') === [null]
+		&& array_column($v['customers'] ?? [], 'contractSource') === [null]);
 
 $t->checkModule('Kimai not configured', $a, $app, 'GET', $base . '/kimai', null, 200,
 	static fn (array $v): bool => ($v['configured'] ?? null) === false && ($v['tokenSet'] ?? null) === false);
@@ -268,6 +272,21 @@ $t->checkModule('Kimai token is never returned', $a, $app, 'GET', $base . '/kima
 $t->checkModule('saving without token keeps it', $a, $app, 'PUT', $base . '/kimai',
 	['baseUrl' => 'https://kimai.example.invalid', 'userField' => 'id'], 200,
 	static fn (array $v): bool => ($v['tokenSet'] ?? null) === true && ($v['userField'] ?? null) === 'id');
+// The stored token is never sent to another address: a new base URL needs a token in the same request.
+$t->checkModule('changing the Kimai address without a token refused', $a, $app, 'PUT', $base . '/kimai',
+	['baseUrl' => 'https://other-kimai.example.invalid', 'userField' => 'username'], 422,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'kimai_token_required');
+$t->checkModule('refused address change kept the connection', $a, $app, 'GET', $base . '/kimai', null, 200,
+	static fn (array $v): bool => ($v['baseUrl'] ?? null) === 'https://kimai.example.invalid'
+		&& ($v['userField'] ?? null) === 'id' && ($v['tokenSet'] ?? null) === true);
+$otherToken = 'synthetic-' . bin2hex(random_bytes(12));
+$t->checkModule('changing the Kimai address with a new token', $a, $app, 'PUT', $base . '/kimai',
+	['baseUrl' => 'https://other-kimai.example.invalid', 'userField' => 'id', 'token' => $otherToken], 200,
+	static fn (array $v): bool => ($v['baseUrl'] ?? null) === 'https://other-kimai.example.invalid'
+		&& ($v['tokenSet'] ?? null) === true && !str_contains(json_encode($v), $otherToken));
+$t->checkModule('back to the first Kimai address with its token', $a, $app, 'PUT', $base . '/kimai',
+	['baseUrl' => 'https://kimai.example.invalid', 'userField' => 'id', 'token' => $kimaiToken], 200,
+	static fn (array $v): bool => ($v['baseUrl'] ?? null) === 'https://kimai.example.invalid' && ($v['tokenSet'] ?? null) === true);
 $t->checkModule('link member to Kimai user', $a, $app, 'PUT', $member . '/kimai', ['kimaiUser' => '17'], 200,
 	static fn (array $v): bool => ($v['kimaiUser'] ?? null) === '17');
 $t->checkModule('Kimai user linked once', $a, $app, 'PUT', $base . '/members/' . $cnpjMemberId . '/kimai',

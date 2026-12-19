@@ -89,7 +89,7 @@ final class HoursController extends ModuleApiController {
 	 *
 	 * @param int $spaceId Workspace identifier
 	 * @param string $competence Worked competence YYYY-MM
-	 * @param bool $contracted Also derive the contracted hours of the imported external customers from the Kimai time budgets and worked time, per project as the legacy ETL (manual contracts are kept)
+	 * @param bool $contracted Also derive the contracted hours of the imported external customers from the Kimai time budgets and worked time, per project as the legacy ETL (a manual contract of the same customer takes precedence)
 	 * @return JSONResponse<Http::STATUS_CREATED, LibreFinanceCooperativeProductionHoursImport, array{}>|JSONResponse<Http::STATUS_UNAUTHORIZED|Http::STATUS_FORBIDDEN|Http::STATUS_NOT_FOUND|Http::STATUS_CONFLICT|Http::STATUS_BAD_GATEWAY, LibreFinanceCooperativeProductionError, array{}>|JSONResponse<Http::STATUS_UNPROCESSABLE_ENTITY, LibreFinanceCooperativeProductionImportError, array{}>
 	 *
 	 * 201: Hours stored; earlier Kimai rows of the competence replaced
@@ -113,7 +113,7 @@ final class HoursController extends ModuleApiController {
 	 *
 	 * @param int $spaceId Workspace identifier
 	 * @param string $competence Worked competence YYYY-MM
-	 * @param list<array{contactId: int, seconds: int}> $contracts Contracted seconds per active customer contact, at most 500; an empty list removes the manual contracts
+	 * @param list<array{contactId: int, seconds: int}> $contracts Contracted seconds per active customer contact, at most 500; an empty list removes the manual contracts. A Kimai-derived contract of the same customer is kept, shadowed by the manual one, and applies again once the manual one is removed
 	 * @return JSONResponse<Http::STATUS_OK, LibreFinanceCooperativeProductionHoursSummary, array{}>|JSONResponse<Http::STATUS_UNAUTHORIZED|Http::STATUS_FORBIDDEN|Http::STATUS_NOT_FOUND|Http::STATUS_CONFLICT|Http::STATUS_UNPROCESSABLE_ENTITY, LibreFinanceCooperativeProductionError, array{}>
 	 *
 	 * 200: Contracts saved; the competence summary

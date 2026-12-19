@@ -12,8 +12,11 @@ namespace OCA\LibreFinanceCooperativeProduction\Domain\Hours;
  * its customer are expanded objects) to member × LibreFinance customer
  * entries. No I/O: members and customers come as lookup tables.
  *
- * Like the legacy ETL, running entries (no end) are not imported, and a
- * timesheet belongs to the competence of its begin. Every unlinked Kimai
+ * Like the legacy ETL, running entries (no end) are not imported. A
+ * timesheet belongs to the competence of its begin, whole, even when it ends
+ * after the month: this deviates from the legacy, whose queries require
+ * `t.end <= last day` and so drop such an entry from both months (see
+ * docs/CALCULATION.md, "Deviations from the legacy"). Every unlinked Kimai
  * user and unmapped Kimai customer is reported once; any error rejects the
  * competence. Which entries count and the contracts follow
  * {@see LegacyHoursRules}.

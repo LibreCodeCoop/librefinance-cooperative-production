@@ -1,0 +1,164 @@
+<?php
+/**
+ * SPDX-FileCopyrightText: 2026 LibreCode Coop and contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+declare(strict_types=1);
+
+// Minimal OCP database, time and credentials interfaces, the app bootstrap
+// types (services read Application::APP_ID) and the LibreFinance FinanceApi,
+// for service unit tests outside Nextcloud. Like
+// ocp-http-client.php they declare only what this app calls, are skipped when
+// the real ones are loaded, and are used through PHPUnit doubles only.
+
+namespace OCP\DB\QueryBuilder {
+	if (!interface_exists(IExpressionBuilder::class)) {
+		interface IExpressionBuilder {
+			public function eq($x, $y, $type = null);
+
+			public function in($x, $y, $type = null);
+		}
+	}
+
+	if (!interface_exists(IQueryBuilder::class)) {
+		interface IQueryBuilder {
+			public const PARAM_NULL = 0;
+			public const PARAM_INT = 1;
+			public const PARAM_STR = 2;
+			public const PARAM_BOOL = 5;
+			public const PARAM_INT_ARRAY = 101;
+			public const PARAM_STR_ARRAY = 102;
+
+			public function expr();
+
+			public function select(...$selects);
+
+			public function from($from, $alias = null);
+
+			public function insert($insert = null);
+
+			public function update($update = null, $alias = null);
+
+			public function delete($delete = null, $alias = null);
+
+			public function where(...$predicates);
+
+			public function andWhere(...$where);
+
+			public function orderBy($sort, $order = null);
+
+			public function addOrderBy($sort, $order = null);
+
+			public function setMaxResults($maxResults);
+
+			public function forUpdate();
+
+			public function values(array $values);
+
+			public function set($key, $value);
+
+			public function setValue($column, $value);
+
+			public function createNamedParameter($value, $type = self::PARAM_STR, $placeHolder = null);
+
+			public function executeQuery();
+
+			public function executeStatement();
+
+			public function getLastInsertId();
+		}
+	}
+}
+
+namespace OCP\DB {
+	if (!interface_exists(IResult::class)) {
+		interface IResult {
+			public function fetchAssociative();
+
+			public function fetchAllAssociative();
+		}
+	}
+
+	if (!class_exists(Exception::class)) {
+		class Exception extends \Exception {
+			public const REASON_UNIQUE_CONSTRAINT_VIOLATION = 14;
+
+			public function getReason(): ?int {
+				return null;
+			}
+		}
+	}
+}
+
+namespace OCP {
+	if (!interface_exists(IDBConnection::class)) {
+		interface IDBConnection {
+			public function getQueryBuilder(): DB\QueryBuilder\IQueryBuilder;
+
+			public function beginTransaction();
+
+			public function commit();
+
+			public function rollBack();
+		}
+	}
+}
+
+namespace OCP\AppFramework\Bootstrap {
+	if (!interface_exists(IRegistrationContext::class)) {
+		interface IRegistrationContext {
+		}
+	}
+
+	if (!interface_exists(IBootContext::class)) {
+		interface IBootContext {
+		}
+	}
+
+	if (!interface_exists(IBootstrap::class)) {
+		interface IBootstrap {
+			public function register(IRegistrationContext $context): void;
+
+			public function boot(IBootContext $context): void;
+		}
+	}
+}
+
+namespace OCP\AppFramework {
+	if (!class_exists(App::class)) {
+		class App {
+			public function __construct(string $appName, array $urlParams = []) {
+			}
+		}
+	}
+}
+
+namespace OCP\AppFramework\Utility {
+	if (!interface_exists(ITimeFactory::class)) {
+		interface ITimeFactory {
+			public function getTime(): int;
+		}
+	}
+}
+
+namespace OCP\Security {
+	if (!interface_exists(ICredentialsManager::class)) {
+		interface ICredentialsManager {
+			public function store(string $userId, string $identifier, $credentials): void;
+
+			public function retrieve(string $userId, string $identifier);
+
+			public function delete(string $userId, string $identifier): int;
+		}
+	}
+}
+
+namespace OCA\LibreFinance\PublicAPI {
+	if (!class_exists(FinanceApi::class)) {
+		class FinanceApi {
+			public function requireActiveContact(int $spaceId, string $moduleId, int $contactId): void {
+				throw new \LogicException('stub: use a test double');
+			}
+		}
+	}
+}

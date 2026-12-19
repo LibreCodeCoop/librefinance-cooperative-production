@@ -37,6 +37,26 @@ final class KimaiTimesheetMapperTest extends TestCase {
 		self::assertSame(2, $result['skipped']);
 	}
 
+	/**
+	 * Deviation from the legacy (docs/CALCULATION.md): an entry that crosses
+	 * the month end counts whole in the competence of its begin; the legacy
+	 * (t.end <= last day) drops it from both months.
+	 */
+	public function testEntryCrossingMonthEndCountsWholeInItsBeginMonth(): void {
+		$crossing = self::sheet(1, 10, 100, 1000, 4 * 3600, '2026-03-31T22:00:00-0300', '2026-04-01T02:00:00-0300');
+		$result = KimaiTimesheetMapper::map([$crossing, self::sheet(2, 10, 100, 1000, 3600)], '2026-03', 'id',
+			['10' => 7], ['1000' => 50]);
+		self::assertSame([[1, 4 * 3600], [2, 3600]], array_map(static fn (array $e): array => [$e['row'], $e['seconds']],
+			$result['entries']));
+		self::assertSame(0, $result['skipped']);
+		try {
+			KimaiTimesheetMapper::map([$crossing], '2026-04', 'id', ['10' => 7], ['1000' => 50]);
+			self::fail('expected ImportErrors');
+		} catch (ImportErrors $e) {
+			self::assertSame([['row' => 1, 'column' => 'begin', 'code' => 'outside_competence', 'reference' => '1']], $e->errors);
+		}
+	}
+
 	public function testUserFieldIdAcceptsNonExpandedUser(): void {
 		$sheet = self::sheet(1, 10, 100, 1000, 60);
 		$sheet['user'] = 10;

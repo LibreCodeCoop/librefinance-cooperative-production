@@ -81,6 +81,23 @@ implemented in `lib/Domain/Hours/LegacyHoursRules.php`:
 | Customer contract = contract of the customer's first hours row: lowest Kimai customer ID, then smallest user alias, then (our tie-break) lowest project ID | order at lines 402-403; `akaunting-module/Domain/Calculation/ProductionDistributionPlanner.php:77` |
 | Internal customer contract = the month's total on all internal customers (a manual contract takes precedence) | lines 242-250, 264 |
 | Kimai `budgetType` (monthly or lifetime budget) is ignored: `timeBudget` is the month's budget | `src/Service/Kimai/Source/Projects.php:66-69`, `Customers.php:69-72` |
+| Customer contract when a manual one exists: the manual contract takes precedence; the Kimai-derived one is kept underneath and applies again once the manual one is cleared (`lib/Domain/Hours/ContractedHours.php`) | not in the legacy (no manual contracts) |
+
+Deviations from the legacy (intended):
+
+| Rule | Legacy | Here |
+| --- | --- | --- |
+| Entry that begins in the month and ends after its last second (crosses the month end) | dropped: every hours query requires `t.begin >= first day` and `t.end <= last day 23:59:59` (lines 248-249, 270-271, 364-365, 391-392), so the hours are lost in both months | counted whole in the competence of its begin (`KimaiTimesheetMapper`) |
+| Ordering of user aliases for the customer's first row | MariaDB `ORDER BY` with the table's case-insensitive collation (`*_general_ci`: case- and accent-insensitive weights) | `mb_strtolower` then byte order (`strcmp`), ties by user ID (`LegacyHoursRules::contracts`): same order for ASCII aliases; aliases that differ only by accents or by letters the collation folds differently may sort differently |
+
+Open for the calculation slice (slice 5):
+
+- Revenue filter on external hours: the legacy counts external hours only of
+  customers with an income in the revenue month (`clientesContabilizaveis`,
+  lines 299-309, used at line 390: `c.vat_id IN (contabilizaveis)`, receipts
+  from `Movimentacao::getEntradasClientes`). The hours import stores every
+  external customer's countable hours; the filter needs the eligible
+  receipts and belongs to the slice that reads them for the kernel.
 
 Questions for the maintainer (legacy kept as is until decided):
 

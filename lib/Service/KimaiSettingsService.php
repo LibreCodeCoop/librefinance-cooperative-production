@@ -54,17 +54,26 @@ final class KimaiSettingsService {
 
 	/**
 	 * Save the connection. A null token keeps the stored one, an empty token
-	 * removes it.
+	 * removes it. A stored token is never reused for another address: when
+	 * the base URL changes while a token is stored, the same request must send
+	 * a new token (or an empty one to remove it), else kimai_token_required.
 	 *
 	 * @return LibreFinanceCooperativeProductionKimaiSettings
+	 * @throws DomainException invalid_base_url, invalid_user_field, invalid_token, kimai_token_required, concurrent_change
 	 */
-	public function save(int $spaceId, string $baseUrl, string $userField, ?string $token, string $uid): array {
+	public function save(int $spaceId, string $baseUrl, string $userField,
+		#[\SensitiveParameter] ?string $token, string $uid): array {
 		$baseUrl = self::baseUrl($baseUrl);
 		if (!in_array($userField, KimaiTimesheetMapper::USER_FIELDS, true)) {
 			throw new DomainException('invalid_user_field');
 		}
 		if ($token !== null && $token !== '' && (strlen($token) > 1024 || !preg_match('/^[\x21-\x7E]+$/D', $token))) {
 			throw new DomainException('invalid_token');
+		}
+		$row = $this->row($spaceId);
+		if (self::tokenRequired($row === null ? null : (string)$row['base_url'], $this->token($spaceId) !== null,
+			$baseUrl, $token)) {
+			throw new DomainException('kimai_token_required');
 		}
 		$values = [
 			'base_url' => [$baseUrl, IQueryBuilder::PARAM_STR],
@@ -201,6 +210,20 @@ final class KimaiSettingsService {
 			throw new DomainException('invalid_base_url');
 		}
 		return preg_replace('~/api$~D', '', $value) ?? $value;
+	}
+
+	/**
+	 * Whether a save must carry a token: a token is stored, the request keeps
+	 * it (null) and the normalized base URL differs from the stored one. The
+	 * stored token was issued for the stored host; sending it to another one
+	 * would leak it.
+	 *
+	 * @param ?string $storedBaseUrl normalized base URL saved before, null when not configured
+	 * @param string $baseUrl normalized base URL of the request
+	 */
+	public static function tokenRequired(?string $storedBaseUrl, bool $tokenStored, string $baseUrl,
+		#[\SensitiveParameter] ?string $token): bool {
+		return $token === null && $tokenStored && $storedBaseUrl !== null && $storedBaseUrl !== $baseUrl;
 	}
 
 	/** @return 'id'|'username'|'accountNumber' */

@@ -36,7 +36,7 @@ final class KimaiClient {
 	 *
 	 * @return list<array<string, mixed>>
 	 */
-	public function timesheets(string $baseUrl, string $token, string $competence): array {
+	public function timesheets(string $baseUrl, #[\SensitiveParameter] string $token, string $competence): array {
 		$first = new DateTimeImmutable($competence . '-01T00:00:00');
 		return $this->collection($baseUrl, $token, '/api/timesheets', [
 			'user' => 'all',
@@ -49,12 +49,12 @@ final class KimaiClient {
 	}
 
 	/** @return array<string, mixed> Customer detail (has timeBudget) */
-	public function customer(string $baseUrl, string $token, int $id): array {
+	public function customer(string $baseUrl, #[\SensitiveParameter] string $token, int $id): array {
 		return $this->detail($baseUrl, $token, '/api/customers/' . $id);
 	}
 
 	/** @return array<string, mixed> Project detail (has timeBudget) */
-	public function project(string $baseUrl, string $token, int $id): array {
+	public function project(string $baseUrl, #[\SensitiveParameter] string $token, int $id): array {
 		return $this->detail($baseUrl, $token, '/api/projects/' . $id);
 	}
 
@@ -62,7 +62,7 @@ final class KimaiClient {
 	 * @param array<string, string> $query
 	 * @return list<array<string, mixed>>
 	 */
-	private function collection(string $baseUrl, string $token, string $path, array $query): array {
+	private function collection(string $baseUrl, #[\SensitiveParameter] string $token, string $path, array $query): array {
 		$all = [];
 		for ($page = 1; $page <= self::MAX_PAGES; $page++) {
 			$response = $this->get($baseUrl, $token, $path, $query + ['page' => (string)$page, 'size' => (string)self::PAGE_SIZE]);
@@ -97,7 +97,7 @@ final class KimaiClient {
 	}
 
 	/** @return array<string, mixed> */
-	private function detail(string $baseUrl, string $token, string $path): array {
+	private function detail(string $baseUrl, #[\SensitiveParameter] string $token, string $path): array {
 		$records = $this->decode($this->get($baseUrl, $token, $path, []));
 		if (array_is_list($records) && $records !== []) {
 			throw new DomainException('kimai_invalid_response');
@@ -106,7 +106,7 @@ final class KimaiClient {
 	}
 
 	/** @param array<string, string> $query */
-	private function get(string $baseUrl, string $token, string $path, array $query): IResponse {
+	private function get(string $baseUrl, #[\SensitiveParameter] string $token, string $path, array $query): IResponse {
 		try {
 			return $this->clients->newClient()->get(rtrim($baseUrl, '/') . $path, [
 				'query' => $query,

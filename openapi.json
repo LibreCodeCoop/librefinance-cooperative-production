@@ -1380,7 +1380,7 @@
                                     "contracted": {
                                         "type": "boolean",
                                         "default": true,
-                                        "description": "Also derive the contracted hours of the imported external customers from the Kimai time budgets and worked time, per project as the legacy ETL (manual contracts are kept)"
+                                        "description": "Also derive the contracted hours of the imported external customers from the Kimai time budgets and worked time, per project as the legacy ETL (a manual contract of the same customer takes precedence)"
                                     }
                                 }
                             }
@@ -1532,7 +1532,7 @@
                                     "contracts": {
                                         "type": "array",
                                         "default": [],
-                                        "description": "Contracted seconds per active customer contact, at most 500; an empty list removes the manual contracts",
+                                        "description": "Contracted seconds per active customer contact, at most 500; an empty list removes the manual contracts. A Kimai-derived contract of the same customer is kept, shadowed by the manual one, and applies again once the manual one is removed",
                                         "items": {
                                             "type": "object",
                                             "required": [
@@ -1798,7 +1798,7 @@
                                         "type": "string",
                                         "nullable": true,
                                         "default": null,
-                                        "description": "Kimai API token, stored encrypted in the Nextcloud credentials manager; null keeps the stored token, an empty string removes it"
+                                        "description": "Kimai API token, stored encrypted in the Nextcloud credentials manager; null keeps the stored token (refused with kimai_token_required when the base URL changes while a token is stored), an empty string removes it"
                                     }
                                 }
                             }
@@ -1894,7 +1894,7 @@
                         }
                     },
                     "422": {
-                        "description": "Invalid base URL, user field or token",
+                        "description": "Invalid base URL, user field or token, or a new base URL without a token",
                         "content": {
                             "application/json": {
                                 "schema": {

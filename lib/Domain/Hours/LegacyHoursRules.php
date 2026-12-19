@@ -87,7 +87,10 @@ final class LegacyHoursRules {
 	 * A contact mapped from several Kimai customers takes the lowest Kimai
 	 * customer ID (legacy rows ordered by c.id, keyed by customer reference).
 	 * Within that customer, the first row is the user with the smallest alias
-	 * (case-insensitive, as the MariaDB collation; ties by user ID). When that
+	 * (case-insensitive; ties by user ID). The MariaDB *_general_ci collation
+	 * of the legacy is approximated with mb_strtolower and byte order: equal
+	 * for ASCII aliases, but accented aliases may sort differently (the
+	 * collation also folds accents; see docs/CALCULATION.md). When that
 	 * user worked projects of different contracts the legacy order is
 	 * undefined (rows grouped by contract, not ordered by it); the lowest
 	 * project ID is taken.

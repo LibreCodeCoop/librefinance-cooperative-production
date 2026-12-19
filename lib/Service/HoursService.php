@@ -10,6 +10,7 @@ namespace OCA\LibreFinanceCooperativeProduction\Service;
 use DomainException;
 use OCA\LibreFinance\PublicAPI\FinanceApi;
 use OCA\LibreFinanceCooperativeProduction\AppInfo\Application;
+use OCA\LibreFinanceCooperativeProduction\Domain\Hours\ContractedHours;
 use OCA\LibreFinanceCooperativeProduction\Domain\Hours\Duration;
 use OCA\LibreFinanceCooperativeProduction\Domain\Hours\HoursCsvParser;
 use OCA\LibreFinanceCooperativeProduction\Domain\Hours\ImportErrors;
@@ -106,8 +107,10 @@ final class HoursService {
 	 * time budget or inactive in the month are skipped (counted in
 	 * skippedCount). With $contracted, the contracted hours of the imported
 	 * external customers are derived per project from the Kimai time budgets
-	 * and worked time ({@see LegacyHoursRules::contracts}), except where a
-	 * manual contract exists. Kimai's budgetType is ignored, as in the legacy.
+	 * and worked time ({@see LegacyHoursRules::contracts}) and replace the
+	 * competence's Kimai contracts; a manual contract of the same customer
+	 * takes precedence ({@see ContractedHours}). Kimai's budgetType is
+	 * ignored, as in the legacy.
 	 *
 	 * @return LibreFinanceCooperativeProductionHoursImport
 	 */
@@ -161,8 +164,10 @@ final class HoursService {
 	}
 
 	/**
-	 * Replace the manually contracted hours of the competence (a Kimai-derived
-	 * contract of the same customer is replaced as well).
+	 * Replace the manually contracted hours of the competence. A Kimai-derived
+	 * contract of the same customer is kept but shadowed by the manual one
+	 * ({@see ContractedHours}); it applies again once the manual contract is
+	 * cleared.
 	 *
 	 * @param list<mixed> $contracts list of {contactId, seconds}
 	 * @return LibreFinanceCooperativeProductionHoursSummary
@@ -195,17 +200,8 @@ final class HoursService {
 				->andWhere($delete->expr()->eq('competence', $delete->createNamedParameter($competence)))
 				->andWhere($delete->expr()->eq('source', $delete->createNamedParameter('manual')));
 			$delete->executeStatement();
-			if ($seconds !== []) {
-				$drop = $this->db->getQueryBuilder();
-				$drop->delete(self::CONTRACTED)
-					->where($drop->expr()->eq('space_id', $drop->createNamedParameter($spaceId, IQueryBuilder::PARAM_INT)))
-					->andWhere($drop->expr()->eq('competence', $drop->createNamedParameter($competence)))
-					->andWhere($drop->expr()->in('contact_id',
-						$drop->createNamedParameter(array_keys($seconds), IQueryBuilder::PARAM_INT_ARRAY)));
-				$drop->executeStatement();
-			}
 			foreach ($seconds as $contactId => $value) {
-				$this->insertContract($spaceId, $competence, $contactId, $value, 'manual', $uid, $now);
+				$this->insertContract($spaceId, $competence, $contactId, $value, ContractedHours::MANUAL, $uid, $now);
 			}
 			$this->db->commit();
 		} catch (DbException $e) {
@@ -246,9 +242,8 @@ final class HoursService {
 		$customers = [];
 		foreach ($customerIds as $contactId) {
 			$customers[] = ['contactId' => $contactId, 'seconds' => $perCustomer[$contactId] ?? 0,
-				'contractedSeconds' => isset($contracts[$contactId]) ? (int)$contracts[$contactId]['seconds'] : null,
-				'contractSource' => isset($contracts[$contactId])
-					? ((string)$contracts[$contactId]['source'] === 'kimai' ? 'kimai' : 'manual') : null];
+				'contractedSeconds' => $contracts[$contactId]['seconds'] ?? null,
+				'contractSource' => $contracts[$contactId]['source'] ?? null];
 		}
 		$members = [];
 		foreach ($perMember as $memberId => $seconds) {
@@ -271,14 +266,14 @@ final class HoursService {
 	 * (contact and member IDs), weight of the member's terms valid in the
 	 * competence, and the customer's contracted seconds (0 when none; for an
 	 * internal customer without a stored contract, the competence's total on
-	 * all internal customers, as the legacy ETL).
+	 * all internal customers, as the legacy ETL); a manual contract takes
+	 * precedence over a Kimai-derived one ({@see ContractedHours}).
 	 *
 	 * @return list<array{customer: string, member: string, seconds: int, weight: string, contractedSeconds: int}>
 	 */
 	public function kernelWork(int $spaceId, string $competence): array {
 		$competence = Competence::parse($competence);
 		$members = $this->activeMembers($spaceId, $competence);
-		$contracts = array_map(static fn (array $c): int => (int)$c['seconds'], $this->contractRows($spaceId, $competence));
 		$rows = $this->hourRows($spaceId, $competence);
 		$byContact = [];
 		foreach ($rows as $r) {
@@ -286,7 +281,8 @@ final class HoursService {
 		}
 		// Legacy parity: an internal customer's contract is the month's total
 		// on all internal customers, unless a contract was entered for it.
-		$contracts += LegacyHoursRules::internalContracts($byContact, $this->internalContacts($spaceId));
+		$contracts = ContractedHours::forKernel($this->contractRows($spaceId, $competence), $byContact,
+			$this->internalContacts($spaceId));
 		$work = [];
 		foreach ($rows as $r) {
 			$key = $r['contact_id'] . ':' . $r['member_id'];
@@ -427,7 +423,8 @@ final class HoursService {
 	}
 
 	/**
-	 * Replace the contracts of a source; customers with a manual contract keep it.
+	 * Replace the contracts of a source. Rows of the other source stay: a
+	 * manual contract keeps shadowing the new Kimai one ({@see ContractedHours}).
 	 *
 	 * @param array<int, int> $contracts
 	 */
@@ -439,11 +436,8 @@ final class HoursService {
 			->andWhere($delete->expr()->eq('competence', $delete->createNamedParameter($competence)))
 			->andWhere($delete->expr()->eq('source', $delete->createNamedParameter($source)));
 		$delete->executeStatement();
-		$existing = $this->contractRows($spaceId, $competence);
 		foreach ($contracts as $contactId => $seconds) {
-			if (!isset($existing[$contactId])) {
-				$this->insertContract($spaceId, $competence, $contactId, $seconds, $source, $uid, $now);
-			}
+			$this->insertContract($spaceId, $competence, $contactId, $seconds, $source, $uid, $now);
 		}
 	}
 
@@ -471,17 +465,13 @@ final class HoursService {
 		return $q->executeQuery()->fetchAllAssociative();
 	}
 
-	/** @return array<int, array<string, mixed>> contact ID → row */
+	/** @return array<int, array{seconds: int, source: 'manual'|'kimai'}> contact ID → effective contract */
 	private function contractRows(int $spaceId, string $competence): array {
 		$q = $this->db->getQueryBuilder();
 		$q->select('*')->from(self::CONTRACTED)
 			->where($q->expr()->eq('space_id', $q->createNamedParameter($spaceId, IQueryBuilder::PARAM_INT)))
 			->andWhere($q->expr()->eq('competence', $q->createNamedParameter($competence)));
-		$rows = [];
-		foreach ($q->executeQuery()->fetchAllAssociative() as $r) {
-			$rows[(int)$r['contact_id']] = $r;
-		}
-		return $rows;
+		return ContractedHours::effective($q->executeQuery()->fetchAllAssociative());
 	}
 
 	/** @return list<array{id: int, source: 'csv'|'kimai', rowCount: int, entryCount: int, skippedCount: int, totalSeconds: int, createdBy: string, createdAt: int}> */

@@ -46,9 +46,9 @@ Hours are stored per competence, member and customer contact in seconds, with th
 | `GET /hours/{YYYY-MM}` | Totals per member and per customer, rows per source, current batch per source and contracted seconds per customer |
 | `POST /hours/{YYYY-MM}/csv` | CSV as `csv` text (JSON) or multipart `file`: `member_id` or `member_tax_id`; `customer_contact_id` or `customer_ref`; `date` or `competence`; `seconds` or `duration` (`h:mm[:ss]`); `,` `;` or tab |
 | `POST /hours/{YYYY-MM}/kimai` | Fetch the month's finished timesheets from Kimai (`GET /api/timesheets?user=all&full=true`, paginated, Bearer token) and, with `contracted` (default), the contracted hours from the Kimai time budgets |
-| `PUT /hours/{YYYY-MM}/contracted` | Manual contracted seconds per customer (take precedence over Kimai budgets) |
+| `PUT /hours/{YYYY-MM}/contracted` | Manual contracted seconds per customer (take precedence over Kimai budgets; the Kimai-derived contract is kept and applies again when the manual one is removed) |
 | `GET`, `PUT /customer-mappings`, `DELETE /customer-mappings/{id}` | External customer (`csv` reference or `kimai` customer ID) → active LibreFinance contact |
-| `GET`, `PUT /kimai` | Kimai HTTPS base URL, member link field (`id`, `username` or `accountNumber`) and API token; the token is kept encrypted in the Nextcloud credentials manager and only `tokenSet` is returned |
+| `GET`, `PUT /kimai` | Kimai HTTPS base URL, member link field (`id`, `username` or `accountNumber`) and API token; the token is kept encrypted in the Nextcloud credentials manager and only `tokenSet` is returned; changing the base URL while a token is stored requires a token in the same request (`422 kimai_token_required`) |
 | `GET /kimai/links`, `PUT /members/{memberId}/kimai` | Link of each member to the Kimai user value of the configured field |
 
 Kimai imports follow the legacy ETL (see [docs/CALCULATION.md](docs/CALCULATION.md#worked-and-contracted-hours-kimai)): external customers' hours count only on projects with a time budget that are active in the month, internal customers' on every project; the contract of a project is the greatest of its worked time, its budget and its customer's budget, and a customer takes the contract of its first legacy row. Kimai's `budgetType` is ignored, as in the legacy.

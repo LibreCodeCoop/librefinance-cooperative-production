@@ -61,7 +61,7 @@ final class KimaiController extends ModuleApiController {
 	 * @param int $spaceId Workspace identifier
 	 * @param string $baseUrl HTTPS address of the Kimai installation, without /api, query or credentials
 	 * @param string $userField Kimai user attribute stored in the member links: id, username or accountNumber
-	 * @param ?string $token Kimai API token, stored encrypted in the Nextcloud credentials manager; null keeps the stored token, an empty string removes it
+	 * @param ?string $token Kimai API token, stored encrypted in the Nextcloud credentials manager; null keeps the stored token (refused with kimai_token_required when the base URL changes while a token is stored), an empty string removes it
 	 * @return JSONResponse<Http::STATUS_OK, LibreFinanceCooperativeProductionKimaiSettings, array{}>|JSONResponse<Http::STATUS_UNAUTHORIZED|Http::STATUS_FORBIDDEN|Http::STATUS_NOT_FOUND|Http::STATUS_CONFLICT|Http::STATUS_UNPROCESSABLE_ENTITY, LibreFinanceCooperativeProductionError, array{}>
 	 *
 	 * 200: Connection saved
@@ -69,12 +69,13 @@ final class KimaiController extends ModuleApiController {
 	 * 403: Manager role required or module disabled
 	 * 404: Workspace or module not found
 	 * 409: Concurrent first save
-	 * 422: Invalid base URL, user field or token
+	 * 422: Invalid base URL, user field or token, or a new base URL without a token
 	 */
 	#[OpenAPI(scope: OpenAPI::SCOPE_DEFAULT)]
 	#[NoAdminRequired]
 	#[FrontpageRoute(verb: 'PUT', url: '/api/spaces/{spaceId}/kimai')]
-	public function update(int $spaceId, string $baseUrl, string $userField = 'id', ?string $token = null): JSONResponse {
+	public function update(int $spaceId, string $baseUrl, string $userField = 'id',
+		#[\SensitiveParameter] ?string $token = null): JSONResponse {
 		return $this->gated($spaceId, fn (string $uid): array => $this->kimai->save($spaceId, $baseUrl, $userField,
 			$token, $uid));
 	}
