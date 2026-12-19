@@ -793,6 +793,16 @@ $t->checkModule('the refused replacement changed nothing', $a, $app, 'GET', $run
 		&& array_column($v['members'] ?? [], 'capitalCents', 'memberId') === [$member2 => 4000]);
 $t->checkModule('the superseded closing cannot retain capital', $a, $app, 'POST', $runs2 . '/' . $oldRun . '/capital-retention',
 	[], 409, static fn (array $v): bool => ($v['error'] ?? null) === 'run_not_approved');
+$withLedger = static fn (array $appropriations): array => ['source' => 'coop-na-mao', 'closings' => [['competence' => '2026-03',
+	'externalKey' => 'cnm-2026-03', 'members' => [['memberId' => $member2, 'hours' => '40', 'production' => '1000',
+		'net' => '1000']], 'appropriations' => $appropriations]]];
+$ledgerRun = (int)($t->checkModule('import a historical closing with appropriations', $a, $app, 'POST',
+	$base2 . '/closings/import', $withLedger([['eventKey' => 'journal:999999901', 'cents' => 100000]]), 201)['closings'][0]['runId'] ?? 0);
+$t->checkModule('a replacement without the appropriations is refused', $a, $app, 'POST', $base2 . '/closings/import',
+	$withLedger([]) + ['replace' => true], 409,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'closing_appropriations_changed');
+$t->checkModule('the closing with appropriations stays approved', $a, $app, 'GET', $runs2 . '/' . $ledgerRun, null, 200,
+	static fn (array $v): bool => ($v['run']['status'] ?? null) === 'approved');
 $t->check('grant B viewer in the closings-only workspace', $a, 'POST', $base2 . '/members', ['uid' => $b, 'role' => 'viewer'], 200);
 $t->checkModule('viewer cannot replace a closing', $b, $app, 'POST', $base2 . '/closings/import',
 	$historical('45') + ['replace' => true], 403);

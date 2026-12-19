@@ -55,7 +55,7 @@ final class ClosingController extends ModuleApiController {
 	 * 401: Authentication required
 	 * 403: Manager role required or module disabled
 	 * 404: Workspace or module not found
-	 * 409: Same key with different content without replace (import_conflict), competence already approved without replace (competence_already_approved), replace of a calculated run (closing_not_imported), of a closing with an active capital retention (closing_has_retention) or publication (closing_published), or concurrent import
+	 * 409: Same key with different content without replace (import_conflict), competence already approved without replace (competence_already_approved), replace of a calculated run (closing_not_imported), of a closing with an active capital retention (closing_has_retention) or publication (closing_published), with other appropriations than the replaced closing (closing_appropriations_changed), or concurrent import
 	 * 422: Invalid source or file; errors lists each rejected row with its column, code and competence
 	 */
 	#[OpenAPI(scope: OpenAPI::SCOPE_DEFAULT)]

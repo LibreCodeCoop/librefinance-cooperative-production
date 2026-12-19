@@ -26,10 +26,11 @@ use Throwable;
  * (superseded_by), as an approval with supersede does; refused when the old
  * run is not imported (closing_not_imported), has an active capital
  * retention (closing_has_retention) or an active publication
- * (closing_published). Every closing of the request is validated and
- * checked before anything is written, and all are written in one
- * transaction (all-or-nothing). Callers pass the FinanceApi module gate
- * first.
+ * (closing_published), or when the replacement does not repeat its
+ * appropriations (closing_appropriations_changed). Every closing of the
+ * request is validated and checked before anything is written, and all
+ * are written in one transaction (all-or-nothing). Callers pass the
+ * FinanceApi module gate first.
  *
  * @psalm-import-type LibreFinanceCooperativeProductionClosingImport from ResponseDefinitions
  * @psalm-import-type LibreFinanceCooperativeProductionClosingResult from ResponseDefinitions
@@ -74,9 +75,15 @@ final class HistoricalClosingService {
 
 	/**
 	 * The approved run a replacement supersedes must be an imported closing
-	 * with no active capital retention and no active publication.
+	 * with no active capital retention and no active publication, and the
+	 * replacement must repeat its appropriations: the superseded run's ledger
+	 * lines stop counting (RunRepository::appropriated reads approved runs
+	 * only), so a different ledger would let receipts be distributed again
+	 * or skip the face-value check of an approval.
+	 *
+	 * @param list<array{identity: string, documentId: ?int, cents: int}> $appropriations
 	 */
-	private function requireReplaceable(int $spaceId, int $runId): void {
+	private function requireReplaceable(int $spaceId, int $runId, array $appropriations): void {
 		$run = $this->runs->run($spaceId, $runId);
 		if ($run['source'] !== RunRepository::SOURCE_IMPORTED || $run['status'] !== RunRepository::APPROVED) {
 			throw new DomainException('closing_not_imported');
@@ -86,6 +93,18 @@ final class HistoricalClosingService {
 		}
 		if ($this->runs->hasActive('lfcp_publications', $spaceId, $runId, PublicationService::VOIDED)) {
 			throw new DomainException('closing_published');
+		}
+		$old = [];
+		foreach ($this->runs->rows('lfcp_run_lines', $spaceId, $runId) as $line) {
+			if (str_starts_with((string)$line['line_key'], 'appropriation:')) {
+				$old[(string)$line['identity']] = (int)$line['amount_cents'];
+			}
+		}
+		$new = array_column($appropriations, 'cents', 'identity');
+		ksort($old, SORT_STRING);
+		ksort($new, SORT_STRING);
+		if ($old !== $new) {
+			throw new DomainException('closing_appropriations_changed');
 		}
 	}
 
@@ -157,7 +176,7 @@ final class HistoricalClosingService {
 				if (!$replace) {
 					throw new DomainException('competence_already_approved');
 				}
-				$this->requireReplaceable($spaceId, (int)$approved['id']);
+				$this->requireReplaceable($spaceId, (int)$approved['id'], $plan['appropriations']);
 			}
 			$new[] = $plan;
 		}
@@ -186,7 +205,7 @@ final class HistoricalClosingService {
 						throw new DomainException('competence_already_approved');
 					}
 					// Checked again under the guard row: retain and publish lock it too.
-					$this->requireReplaceable($spaceId, $replaced);
+					$this->requireReplaceable($spaceId, $replaced, $plan['appropriations']);
 				}
 				$runId = $this->runs->insertRun($spaceId, [
 					'competence' => $plan['competence'],

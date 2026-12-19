@@ -93,7 +93,7 @@ The runs need the LibreFinance core read API for modules (`FinanceApi::cashEvent
 
 ## Upgrade notes
 
-- 0.6.1: the capital retention accounts move to the table `lfcp_retention_settings` (accounts saved in 0.6.0 are copied by the migration) and no longer need the production settings (`PUT /settings/capital-retention` no longer answers `422 settings_not_configured`); calculation runs still use the production settings. `POST /closings/import` accepts `replace: true` to replace an imported closing (the old run becomes `superseded`; refused with `409 closing_has_retention`, `closing_published` or `closing_not_imported`); the response lists `replacedRunId`. The external key of imported runs is no longer a unique index (`lfcp_run_ext` becomes `lfcp_run_extkey`), so the superseded run keeps its key.
+- 0.6.1: the capital retention accounts move to the table `lfcp_retention_settings` (accounts saved in 0.6.0 are copied by the migration) and no longer need the production settings (`PUT /settings/capital-retention` no longer answers `422 settings_not_configured`); calculation runs still use the production settings. `POST /closings/import` accepts `replace: true` to replace an imported closing (the old run becomes `superseded`; refused with `409 closing_has_retention`, `closing_published`, `closing_not_imported` or `closing_appropriations_changed`); the response lists `replacedRunId`. The external key of imported runs is no longer a unique index (`lfcp_run_ext` becomes `lfcp_run_extkey`), so the superseded run keeps its key.
 
 - 0.6.0: adds the capital retention settings and the table `lfcp_capital_retentions`; nothing is posted until the accounts are configured and a retention is requested.
 

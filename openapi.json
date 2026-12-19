@@ -2537,7 +2537,7 @@
                         }
                     },
                     "409": {
-                        "description": "Same key with different content without replace (import_conflict), competence already approved without replace (competence_already_approved), replace of a calculated run (closing_not_imported), of a closing with an active capital retention (closing_has_retention) or publication (closing_published), or concurrent import",
+                        "description": "Same key with different content without replace (import_conflict), competence already approved without replace (competence_already_approved), replace of a calculated run (closing_not_imported), of a closing with an active capital retention (closing_has_retention) or publication (closing_published), with other appropriations than the replaced closing (closing_appropriations_changed), or concurrent import",
                         "content": {
                             "application/json": {
                                 "schema": {

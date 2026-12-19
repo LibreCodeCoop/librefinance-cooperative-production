@@ -90,6 +90,13 @@ another external key. For each competence of the request:
   `409 closing_has_retention`; void it first) and no active publication
   (`409 closing_published`; imported runs are never published, so this only
   guards future data);
+- the replacement must repeat the old run's `appropriations` identically
+  (same receipts, same cents; `409 closing_appropriations_changed`
+  otherwise): the superseded run's appropriation ledger stops counting, so
+  a different one would let receipts it already distributed be distributed
+  again. The CSV form cannot carry appropriations, so a closing imported
+  with appropriations can only be replaced by JSON with the same
+  appropriations;
 - a competence closed by a **calculated** run is refused
   (`409 closing_not_imported`); a competence without an approved run is
   simply imported.

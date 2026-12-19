@@ -262,6 +262,43 @@ final class HistoricalClosingServiceTest extends DatabaseTestCase {
 		self::assertSame(['approved'], array_column($this->tables['lfcp_runs'], 'status'));
 	}
 
+	public function testReplaceMustRepeatTheAppropriations(): void {
+		$service = $this->service();
+		$ledger = [['documentId' => 77, 'cents' => 150000], ['eventKey' => 'journal:12', 'cents' => 30000]];
+		$closing = static fn (string $capital, ?array $appropriations): array => [self::closing($capital)[0]
+			+ ($appropriations === null ? [] : ['appropriations' => $appropriations])];
+		$runId = $service->import(self::SPACE, 'coop-na-mao', $closing('0', $ledger), null, null, null,
+			'x')['result']['closings'][0]['runId'];
+		$before = $this->tables;
+		// Missing, partial, other cents or another receipt: refused, nothing written.
+		foreach ([null, [], [$ledger[0]], [$ledger[0], ['eventKey' => 'journal:12', 'cents' => 30001]],
+			[$ledger[0], ['eventKey' => 'journal:13', 'cents' => 30000]],
+			[...$ledger, ['documentId' => 78, 'cents' => 1]]] as $appropriations) {
+			try {
+				$service->import(self::SPACE, 'coop-na-mao', $closing('50', $appropriations), null, null, null, 'x', true);
+				self::fail('expected closing_appropriations_changed');
+			} catch (DomainException $e) {
+				self::assertSame('closing_appropriations_changed', $e->getMessage());
+			}
+			self::assertSame($before, $this->tables);
+		}
+		// The CSV form carries no appropriations.
+		$csv = "Competência;Cooperado;Plantões;Horas;Produção;Descontos;Líquido;Repasse\n"
+			. "2025-05;1;;10;1.200,00;200,00;1.000,00;1.000,00\n";
+		try {
+			$service->import(self::SPACE, 'coop-na-mao', null, $csv, null, 'cnm-2025-05', 'x', true);
+			self::fail('expected closing_appropriations_changed');
+		} catch (DomainException $e) {
+			self::assertSame('closing_appropriations_changed', $e->getMessage());
+		}
+		// The same appropriations, in any order: replaced, the new run carries the ledger.
+		$replaced = $service->import(self::SPACE, 'coop-na-mao', $closing('50', array_reverse($ledger)), null, null, null,
+			'x', true)['result']['closings'][0];
+		self::assertSame($runId, $replaced['replacedRunId']);
+		self::assertSame(['document:77' => 150000, 'event:journal:12' => 30000],
+			(new RunRepository($this->db()))->appropriated(self::SPACE, '2025-06'));
+	}
+
 	public function testOnlyAnImportedClosingIsReplaced(): void {
 		$this->tables['lfcp_runs'] = [['id' => 40, 'space_id' => self::SPACE, 'competence' => '2025-05', 'source' => 'calculated',
 			'status' => 'approved', 'input_hash' => str_repeat('0', 64), 'import_source' => null, 'external_key' => null]];
