@@ -9,6 +9,7 @@ namespace OCA\LibreFinanceCooperativeProduction\Domain\Settlement;
 
 use Impostos\Service\INSS;
 use Impostos\Service\IRPF;
+use OCA\LibreFinanceCooperativeProduction\AppInfo\Dependencies;
 use OCA\LibreFinanceCooperativeProduction\Domain\Calculation\Decimal;
 
 /**
@@ -20,6 +21,7 @@ use OCA\LibreFinanceCooperativeProduction\Domain\Calculation\Decimal;
  */
 final class ImpostosPayrollTaxes implements PayrollTaxes {
 	public function withhold(int $taxableGrossCents, int $dependents, int $year, int $month): array {
+		Dependencies::require();
 		$taxable = $taxableGrossCents / 100;
 		$inss = Decimal::cents((new INSS($year))->calcula($taxable));
 		$irpf = new IRPF($year, $month);

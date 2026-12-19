@@ -10,6 +10,7 @@ namespace OCA\LibreFinanceCooperativeProduction\Controller;
 use DomainException;
 use OCA\LibreFinance\PublicAPI\FinanceApi;
 use OCA\LibreFinanceCooperativeProduction\AppInfo\Application;
+use OCA\LibreFinanceCooperativeProduction\AppInfo\Dependencies;
 use OCA\LibreFinanceCooperativeProduction\Domain\Hours\ImportErrors;
 use OCP\AppFramework\Controller;
 use OCP\AppFramework\Http\JSONResponse;
@@ -47,7 +48,8 @@ abstract class ModuleApiController extends Controller {
 			return new JSONResponse(['error' => $e->getMessage(), 'errors' => $e->errors], 422);
 		} catch (DomainException $e) {
 			$code = $e->getMessage();
-			return new JSONResponse(['error' => $code], self::status($code));
+			return new JSONResponse($code === Dependencies::ERROR ? ['error' => $code, 'message' => Dependencies::MESSAGE]
+				: ['error' => $code], self::status($code));
 		}
 	}
 
@@ -64,6 +66,7 @@ abstract class ModuleApiController extends Controller {
 			'competence_already_published', 'idempotency_conflict', 'invoice_number_conflict', 'fiscal_period_closed',
 			'invoice_not_cancellable', 'invoice_has_dependents', 'tax_year_boundary',
 			'frra_annual_settlement' => 409,
+			Dependencies::ERROR => 500,
 			'kimai_request_failed', 'kimai_unauthorized', 'kimai_invalid_response', 'kimai_too_many_pages' => 502,
 			default => 422,
 		};

@@ -142,6 +142,9 @@
                 "properties": {
                     "error": {
                         "type": "string"
+                    },
+                    "message": {
+                        "type": "string"
                     }
                 }
             },
@@ -5188,6 +5191,16 @@
                                 }
                             }
                         }
+                    },
+                    "500": {
+                        "description": "The app's PHP dependencies are not installed (module_dependencies_missing, with a fixed message)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
                     }
                 }
             }
@@ -5857,7 +5870,7 @@
                         }
                     },
                     "422": {
-                        "description": "Invalid setting, or a production category that is not a leaf income category",
+                        "description": "Invalid setting, a production category that is not a leaf income category, overlapping category roles, or (with two or more roles) the core read API unavailable (core_read_api_unavailable)",
                         "content": {
                             "application/json": {
                                 "schema": {

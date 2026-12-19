@@ -90,6 +90,20 @@ The runs need the LibreFinance core read API for modules (`FinanceApi::cashEvent
 
 Nextcloud 35–36, PHP 8.3–8.5 with `bcmath`, and the LibreFinance core app.
 
+## Installation
+
+The app needs its PHP dependencies (`librecodecoop/impostos`, the INSS and IRPF tables) in its `vendor/` directory. A release package already contains them; build one with `make appstore` (`build/artifacts/librefinance_coop_production.tar.gz`: the app with `composer install --no-dev`, without tests and development tools) and extract it into a Nextcloud apps directory.
+
+From a git checkout, install the dependencies before enabling the app:
+
+```sh
+cd apps/librefinance_coop_production   # or custom_apps/
+composer install --no-dev
+occ app:enable librefinance_coop_production
+```
+
+Without `vendor/` the app still loads, but the Nextcloud setup check (administration overview, `occ setupchecks`) reports the missing packages and a calculation answers `500 {error: module_dependencies_missing, message}` instead of failing with a fatal error.
+
 ## Development
 
 ```sh

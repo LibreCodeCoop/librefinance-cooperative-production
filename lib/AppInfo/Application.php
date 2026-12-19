@@ -9,6 +9,7 @@ namespace OCA\LibreFinanceCooperativeProduction\AppInfo;
 
 use OCA\LibreFinance\PublicAPI\RegisterModulesEvent;
 use OCA\LibreFinanceCooperativeProduction\Listener\ModuleRegistrationListener;
+use OCA\LibreFinanceCooperativeProduction\SetupCheck\DependenciesSetupCheck;
 use OCP\AppFramework\App;
 use OCP\AppFramework\Bootstrap\IBootContext;
 use OCP\AppFramework\Bootstrap\IBootstrap;
@@ -22,10 +23,14 @@ final class Application extends App implements IBootstrap {
 	}
 
 	public function register(IRegistrationContext $context): void {
+		// Release packages ship vendor/ (composer install --no-dev). Without it the app still loads:
+		// the setup check reports the missing packages and the features that need them answer
+		// module_dependencies_missing (Dependencies) instead of a fatal class-not-found.
 		$vendor = __DIR__ . '/../../vendor/autoload.php';
 		if (is_file($vendor)) {
 			require_once $vendor;
 		}
+		$context->registerSetupCheck(DependenciesSetupCheck::class);
 		$context->registerEventListener(RegisterModulesEvent::class, ModuleRegistrationListener::class);
 	}
 

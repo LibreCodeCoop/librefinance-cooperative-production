@@ -10,7 +10,7 @@ namespace OCA\LibreFinanceCooperativeProduction;
 /**
  * Native OpenAPI response types of the cooperative production module.
  *
- * @psalm-type LibreFinanceCooperativeProductionError = array{error: string}
+ * @psalm-type LibreFinanceCooperativeProductionError = array{error: string, message?: string}
  *
  * @psalm-type LibreFinanceCooperativeProductionSettings = array{
  *     configured: bool,
