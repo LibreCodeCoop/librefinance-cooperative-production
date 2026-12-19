@@ -109,7 +109,8 @@ final class CompetenceCalculator {
 		}
 		$fee = $this->rate->evaluate($adminBase, $expenses, $input->referencePercent, $input->capMultiplier);
 		$effectivePercent = Decimal::isPositive($expenses) ? $fee['effectivePercent'] : '0';
-		if (Decimal::cmp($effectivePercent, '100.000001') > 0) {
+		if (Decimal::cmp($effectivePercent, '100.000001') > 0
+			|| (Decimal::isPositive($expenses) && Decimal::cmp(Decimal::fromCents($fee['rateCents']), $adminBase) > 0)) {
 			throw new DomainException(sprintf(
 				'Capital elegível insuficiente na competência %s: a base administrativa após custos por cliente é R$ %s, '
 				. 'mas os dispêndios internos somam R$ %s. A taxa necessária seria %s%%, acima de 100%%. '

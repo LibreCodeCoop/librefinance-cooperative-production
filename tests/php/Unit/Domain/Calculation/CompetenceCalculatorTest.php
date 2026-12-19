@@ -178,6 +178,41 @@ final class CompetenceCalculatorTest extends TestCase {
 		self::assertSame(['m1' => 10001], $result->plan->amountsCents);
 	}
 
+	public function testUnderworkProrationKeepsPoolTiesExact(): void {
+		// A=300 D=200 -> factor 1/3; variable net 20.02 x 1/3 x 3/4 = 5.005 -> 5.01.
+		$result = (new CompetenceCalculator())->calculate(self::input([
+			'receipts' => [
+				['key' => 'a', 'customer' => 'c1', 'amount' => '20.02'],
+				['key' => 'g', 'general' => true, 'amount' => '279.98'],
+				['key' => 'f', 'customer' => 'cf', 'amount' => '100.05', 'fixedDiscountPercent' => '10'],
+			],
+			'customerCosts' => [],
+			'internalExpenses' => '200.00',
+			'work' => [
+				['customer' => 'c1', 'member' => 'm1', 'seconds' => 3, 'weight' => 1, 'contractedSeconds' => 4],
+				['customer' => 'c1', 'member' => 'm2', 'seconds' => 0, 'weight' => 1, 'contractedSeconds' => 4],
+				['customer' => 'cf', 'member' => 'm2', 'seconds' => 10, 'weight' => 1, 'contractedSeconds' => 10],
+				['customer' => 'int', 'member' => 'm1', 'seconds' => 5, 'weight' => 1, 'contractedSeconds' => 5],
+			],
+			'internalMembers' => ['m1'],
+		]));
+
+		self::assertSame(1001, $result->indicators['month_surplus']);
+		self::assertSame(5742, $result->memberBasesCents['m1']);
+	}
+
+	public function testFeeAboveTheAdministrativeBaseBlocks(): void {
+		$this->expectException(DomainException::class);
+		$this->expectExceptionMessage('Capital elegível insuficiente');
+		(new CompetenceCalculator())->calculate(self::input([
+			'receipts' => [['key' => 'a', 'customer' => 'c1', 'amount' => '1000000.00']],
+			'customerCosts' => [],
+			'internalExpenses' => '1000000.01',
+			'work' => [['customer' => 'c1', 'member' => 'm1', 'seconds' => 1, 'weight' => 1, 'contractedSeconds' => 1]],
+			'internalMembers' => ['m1'],
+		]));
+	}
+
 	public function testFloatInputsDoNotLeakBinaryNoise(): void {
 		// Legacy rows arrive as floats; 21986.5 x 25% = 5496.625 must round to 5496.63.
 		$result = (new CompetenceCalculator())->calculate(self::input([
