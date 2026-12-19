@@ -269,7 +269,7 @@ final class BillPlannerTest extends TestCase {
 				['number' => 'FRRA_' . self::CPF . '-2026-10-M', 'cents' => 21667]],
 		]];
 		$plan = (new BillPlanner())->plan($october, [self::members()[0], self::settled()], self::CONTACTS, self::settings(),
-			null, '2026-11-20', 1, $annual);
+			null, '2026-11-20', 1, annual: $annual);
 		// No FRRA bill in the settlement month (legacy FRRA::save refuses): the reserve is in the production bill.
 		self::assertSame(['PDC_' . self::CPF . '-2026-11', 'PDC_' . self::CNPJ . '-2026-11', 'INSS_2026-11', 'IRRF_2026-11'],
 			array_column($plan['bills'], 'number'));
@@ -300,7 +300,7 @@ final class BillPlannerTest extends TestCase {
 			'gross_cents' => 5000, 'inss_cents' => 6000, 'irpf_cents' => 1000, 'other_discounts_cents' => 0,
 			'capital_cents' => 0, 'annual_frra_cents' => 41667, 'net_cents' => 5000 + 41667 - 7000]);
 		$plan = (new BillPlanner())->plan($october, [$small], self::CONTACTS, self::settings(), null, '2026-11-20', 1,
-			[1 => ['lines' => $annual[1]['lines'], 'offsets' => []]]);
+			annual: [1 => ['lines' => $annual[1]['lines'], 'offsets' => []]]);
 		self::assertSame([
 			['description' => 'Bruto produção', 'amountMinor' => 5000, 'withholdings' => [
 				['code' => 'INSS', 'label' => 'INSS', 'amountMinor' => 5000]]],
@@ -310,6 +310,29 @@ final class BillPlannerTest extends TestCase {
 			['description' => 'FRRA Referente ao ano/mês: 2026-10', 'amountMinor' => 21667],
 		], $plan['bills'][0]['lines']);
 		self::assertSame(39667, self::total($plan['bills'][0]));
+	}
+
+	public function testTheSettlementMonthKeepsTheDeductionLines(): void {
+		$october = ['id' => 12, 'competence' => '2026-10', 'revenueCompetence' => '2026-11'];
+		$member = self::settled() + ['liquid_discount_cents' => 1500, 'advances_cents' => 500];
+		$deductions = [1 => [
+			['kind' => 'liquid_discount', 'amountCents' => 1500, 'number' => 'PLAN-7', 'date' => '2026-11-10', 'journalId' => null],
+			['kind' => 'member_advance', 'amountCents' => 500, 'number' => 'ADV-1', 'date' => '2026-11-05', 'journalId' => null],
+		]];
+		$annual = [1 => [
+			'lines' => [['revenue' => '2026-09', 'cents' => 20000], ['revenue' => '2026-10', 'cents' => 21667]],
+			'offsets' => [['number' => 'FRRA_' . self::CPF . '-2026-09-M', 'cents' => 20000]],
+		]];
+		$pdc = (new BillPlanner())->plan($october, [$member], self::CONTACTS, self::settings(), null, '2026-11-20', 1,
+			$deductions, $annual)['bills'][0];
+		self::assertSame([
+			['description' => 'Ajuda de custo', 'amountMinor' => 20000],
+			['description' => 'Desconto líquido - Número: PLAN-7, data: 2026-11-10', 'amountMinor' => -1500],
+			['description' => 'Adiantamento - Número: ADV-1, data: 2026-11-05', 'amountMinor' => -500],
+			['description' => 'Integralização de cota parte', 'amountMinor' => -3000],
+			['description' => 'FRRA pago na fatura FRRA_' . self::CPF . '-2026-09-M', 'amountMinor' => -20000],
+		], array_slice($pdc['lines'], 4));
+		self::assertSame(114667 - 20000, self::total($pdc));
 	}
 
 	public function testTheSettlementMustMatchTheRun(): void {
@@ -327,7 +350,7 @@ final class BillPlannerTest extends TestCase {
 		];
 		foreach ($cases as $code => [$run, $member, $annual]) {
 			try {
-				(new BillPlanner())->plan($run, [$member], self::CONTACTS, self::settings(), null, '2026-07-20', 1, $annual);
+				(new BillPlanner())->plan($run, [$member], self::CONTACTS, self::settings(), null, '2026-07-20', 1, annual: $annual);
 				self::fail('expected ' . $code);
 			} catch (DomainException $e) {
 				self::assertSame($code, $e->getMessage());

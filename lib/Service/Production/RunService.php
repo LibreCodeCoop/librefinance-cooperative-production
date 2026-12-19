@@ -462,7 +462,7 @@ final class RunService {
 			$whole = isset($shifts[$memberId]) && bccomp($shifts[$memberId], bcadd($shifts[$memberId], '0', 0), 6) === 0
 				? (int)bcadd($shifts[$memberId], '0', 0) : null;
 			$out[] = $this->settle((int)$memberId, $terms, (int)$cents, 0, $seconds[$memberId] ?? 0, $whole,
-				$year, $month, $policy, $assembled['annualFrra'] ?? null, $releases[(int)$memberId] ?? 0);
+				$year, $month, $policy, null, $assembled['annualFrra'] ?? null, $releases[(int)$memberId] ?? 0);
 		}
 		return $out;
 	}

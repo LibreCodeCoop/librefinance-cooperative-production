@@ -933,6 +933,33 @@ final class RunServiceTest extends DatabaseTestCase {
 		self::assertSame('approved', $approved['run']['status']);
 	}
 
+	public function testTheFrraSettlementMonthKeepsTheMemberDeductionsOnTheNetOnly(): void {
+		$this->frraPaidIn(5);
+		$this->approvedRun(900, '2025-11', [1 => [self::CPF, 7000], 2 => [self::CNPJ, 0]]);
+		$baseline = self::members($this->service()->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run'])[1];
+		self::assertSame(7000 + $baseline['frraCents'], $baseline['annualFrraCents']);
+		$this->extraCategories = [60 => ['kind' => 'expense', 'parentId' => null], 61 => ['kind' => 'expense', 'parentId' => null]];
+		$this->tables['lfcp_settings'][0]['liquid_discount_category_ids'] = json_encode([60]);
+		$this->tables['lfcp_settings'][0]['member_advance_category_ids'] = json_encode([61]);
+		$this->documents[] = C::document(10, 'bill', 60, '2026-04-08', 12000, 0, 'issued', 0, 0, 500);
+		$this->documents[] = C::document(11, 'bill', 61, '2026-04-09', 30000, 0, 'paid', 30000, 0, 500);
+		$this->events[] = C::event('alloc:11', '2026-04-09', 'out', 30000, 11);
+		$run = $this->service()->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run'];
+		self::assertSame('calculated', $run['run']['status'], json_encode($run['run']['blockers']));
+		$cpf = self::members($run)[1];
+		// The release and its taxation (payment month tables) do not see the deductions.
+		foreach (['productionCents', 'grossCents', 'annualFrraCents', 'taxableCents', 'inssCents', 'irpfCents',
+			'allowanceCents', 'taxYear', 'taxMonth'] as $key) {
+			self::assertSame($baseline[$key], $cpf[$key], $key);
+		}
+		self::assertSame([12000, 30000, 5000 + 42000], [$cpf['liquidDiscountCents'], $cpf['advancesCents'],
+			$cpf['otherDiscountsCents']]);
+		self::assertSame($baseline['netCents'] - 42000, $cpf['netCents']);
+		self::assertSame($cpf['grossCents'] + $cpf['annualFrraCents'] - $cpf['inssCents'] - $cpf['irpfCents']
+			+ $cpf['allowanceCents'] - $cpf['otherDiscountsCents'], $cpf['netCents']);
+		self::assertSame($cpf['productionCents'] + $cpf['annualFrraCents'] - $cpf['netCents'], $cpf['discountsCents']);
+	}
+
 	public function testTheSettlementApprovalReadsTheYearAgain(): void {
 		$this->frraPaidIn(5);
 		$service = $this->service();
