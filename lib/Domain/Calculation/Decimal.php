@@ -39,6 +39,21 @@ final class Decimal {
 		return $value;
 	}
 
+	/**
+	 * Canonical text of a non-negative decimal: no leading zeros (except a
+	 * lone "0" integer part), no trailing fractional zeros, no trailing dot.
+	 * "007.50" → "7.5", "1." → "1", "0.000" → "0". Null when the text is not
+	 * an unsigned decimal with at least one integer digit.
+	 */
+	public static function canonical(string $value): ?string {
+		if (!preg_match('/^([0-9]+)(?:\.([0-9]*))?$/D', $value, $parts)) {
+			return null;
+		}
+		$integer = ltrim($parts[1], '0');
+		$fraction = rtrim($parts[2] ?? '', '0');
+		return ($integer === '' ? '0' : $integer) . ($fraction === '' ? '' : '.' . $fraction);
+	}
+
 	private static function fromFloat(float $value): string {
 		if (!is_finite($value)) {
 			throw new InvalidArgumentException('Valor monetário não finito.');

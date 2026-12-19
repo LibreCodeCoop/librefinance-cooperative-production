@@ -30,7 +30,7 @@ JSON API under `/apps/librefinance_coop_production/api/spaces/{spaceId}` ([opena
 | --- | --- |
 | `GET`, `PUT /settings` | Reference percent (25), fee cap multiplier (2), hours per day (8), FRRA divisor (12), allowance percent (20), internal customer contacts, production categories, payment day. `PUT` replaces all settings; omitted fields take the defaults |
 | `GET /members[?competence=YYYY-MM]` | Members with the terms valid in the competence (or the latest terms) |
-| `POST /members` | Register a member linked to an active LibreFinance contact, with CPF/CNPJ (check digits verified) and its first terms |
+| `POST /members` | Register a member linked to an active LibreFinance contact, with CPF or numeric/alphanumeric CNPJ (check digits verified) and its first terms |
 | `GET /members/{memberId}` | Member and the full history of its terms |
 | `POST /members/{memberId}/versions` | New terms effective from a competence after every existing version (append-only) |
 | `GET /members/{memberId}/competences/{YYYY-MM}` | Terms valid in a competence and whether the membership covers it |

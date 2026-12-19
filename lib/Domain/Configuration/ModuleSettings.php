@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace OCA\LibreFinanceCooperativeProduction\Domain\Configuration;
 
 use DomainException;
+use OCA\LibreFinanceCooperativeProduction\Domain\Calculation\Decimal;
 use OCA\LibreFinanceCooperativeProduction\Domain\Settlement\SettlementPolicy;
 
 /**
@@ -17,6 +18,11 @@ use OCA\LibreFinanceCooperativeProduction\Domain\Settlement\SettlementPolicy;
 final readonly class ModuleSettings {
 	public const MAX_IDS = 50;
 
+	/** Canonical decimal strings (see Decimal::canonical()). */
+	public string $referencePercent;
+	public string $capMultiplier;
+	public string $allowancePercent;
+
 	/**
 	 * @param list<int> $internalContactIds LibreFinance contacts that are the cooperative itself
 	 * @param list<int> $productionCategoryIds LibreFinance categories of the production
@@ -24,18 +30,18 @@ final readonly class ModuleSettings {
 	 * @throws DomainException with a stable error code
 	 */
 	public function __construct(
-		public string $referencePercent = '25',
-		public string $capMultiplier = '2',
+		string $referencePercent = '25',
+		string $capMultiplier = '2',
 		public int $hoursPerDay = 8,
 		public int $frraDivisor = 12,
-		public string $allowancePercent = '20',
+		string $allowancePercent = '20',
 		public array $internalContactIds = [],
 		public array $productionCategoryIds = [],
 		public ?int $paymentDay = null,
 	) {
-		self::decimal($referencePercent, '100', 'invalid_reference_percent');
-		self::decimal($capMultiplier, '100', 'invalid_cap_multiplier');
-		if (bccomp($capMultiplier, '1', 6) < 0) {
+		$this->referencePercent = self::decimal($referencePercent, '100', 'invalid_reference_percent');
+		$this->capMultiplier = self::decimal($capMultiplier, '100', 'invalid_cap_multiplier');
+		if (bccomp($this->capMultiplier, '1', 6) < 0) {
 			throw new DomainException('invalid_cap_multiplier');
 		}
 		if ($hoursPerDay < 1 || $hoursPerDay > 24) {
@@ -44,7 +50,7 @@ final readonly class ModuleSettings {
 		if ($frraDivisor < 1 || $frraDivisor > 120) {
 			throw new DomainException('invalid_frra_divisor');
 		}
-		self::decimal($allowancePercent, '100', 'invalid_allowance_percent');
+		$this->allowancePercent = self::decimal($allowancePercent, '100', 'invalid_allowance_percent');
 		self::ids($internalContactIds, 'invalid_internal_contacts');
 		self::ids($productionCategoryIds, 'invalid_production_categories');
 		if ($paymentDay !== null && ($paymentDay < 1 || $paymentDay > 31)) {
@@ -74,11 +80,13 @@ final readonly class ModuleSettings {
 		];
 	}
 
-	/** Non-negative decimal string, at most 6 fraction digits, not above $max. */
-	private static function decimal(string $value, string $max, string $error): void {
-		if (!preg_match('/^[0-9]{1,6}(\.[0-9]{1,6})?$/D', $value) || bccomp($value, $max, 6) > 0) {
+	/** Canonical non-negative decimal string, at most 6 fraction digits, not above $max. */
+	private static function decimal(string $value, string $max, string $error): string {
+		$value = Decimal::canonical($value);
+		if ($value === null || !preg_match('/^[0-9]{1,6}(\.[0-9]{1,6})?$/D', $value) || bccomp($value, $max, 6) > 0) {
 			throw new DomainException($error);
 		}
+		return $value;
 	}
 
 	/** @param array<mixed> $ids */

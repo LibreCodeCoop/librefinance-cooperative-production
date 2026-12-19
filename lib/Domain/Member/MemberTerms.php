@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace OCA\LibreFinanceCooperativeProduction\Domain\Member;
 
 use DomainException;
+use OCA\LibreFinanceCooperativeProduction\Domain\Calculation\Decimal;
 
 /**
  * The versioned terms of a cooperative member, valid from one competence on
@@ -24,7 +25,8 @@ final readonly class MemberTerms {
 	public ?string $activeThrough;
 
 	/**
-	 * @param string $weight Positive decimal string, up to 6 integer and 6 fraction digits
+	 * @param string $weight Positive decimal string, up to 6 integer and 6 fraction digits once
+	 *        canonical (see Decimal::canonical(): "01.50" is stored as "1.5")
 	 * @throws DomainException with a stable error code
 	 */
 	public function __construct(
@@ -40,8 +42,8 @@ final readonly class MemberTerms {
 		if ($dependents < 0 || $dependents > self::MAX_DEPENDENTS) {
 			throw new DomainException('invalid_dependents');
 		}
-		$weight = trim($weight);
-		if (!preg_match('/^[0-9]{1,6}(\.[0-9]{1,6})?$/D', $weight) || bccomp($weight, '0', 6) <= 0) {
+		$weight = Decimal::canonical(trim($weight));
+		if ($weight === null || !preg_match('/^[0-9]{1,6}(\.[0-9]{1,6})?$/D', $weight) || bccomp($weight, '0', 6) <= 0) {
 			throw new DomainException('invalid_weight');
 		}
 		$this->weight = $weight;
@@ -58,6 +60,19 @@ final readonly class MemberTerms {
 		$this->activeThrough = $activeThrough;
 		if ($capitalDeductionMinor < 0) {
 			throw new DomainException('invalid_capital_deduction');
+		}
+	}
+
+	/**
+	 * The first version of a member must already apply when the membership
+	 * starts: otherwise the competences from activeFrom up to effectiveFrom
+	 * would be active without any terms.
+	 *
+	 * @throws DomainException invalid_effective_from
+	 */
+	public function requireFirstVersion(): void {
+		if ($this->effectiveFrom > $this->activeFrom) {
+			throw new DomainException('invalid_effective_from');
 		}
 	}
 

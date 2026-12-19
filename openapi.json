@@ -329,7 +329,7 @@
                 ],
                 "responses": {
                     "200": {
-                        "description": "Members; version is null for a member without terms in the competence",
+                        "description": "Members; version is null for a member without terms in the competence; without a competence, the latest version and whether it covers the current month",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -430,11 +430,11 @@
                                     },
                                     "taxId": {
                                         "type": "string",
-                                        "description": "CPF (11 digits) or CNPJ (14 digits) with valid check digits; punctuation is ignored"
+                                        "description": "CPF (11 digits) or CNPJ (14 characters, numeric or alphanumeric per IN RFB 2.229/2024) with valid check digits; punctuation is ignored and letters are uppercased"
                                     },
                                     "weight": {
                                         "type": "string",
-                                        "description": "Positive decimal weight, up to 6 fraction digits"
+                                        "description": "Positive decimal weight, up to 6 fraction digits, stored canonical (no leading or trailing zeros)"
                                     },
                                     "contractedHours": {
                                         "type": "integer",
@@ -467,7 +467,7 @@
                                         "type": "string",
                                         "nullable": true,
                                         "default": null,
-                                        "description": "Competence from which these terms apply; defaults to activeFrom"
+                                        "description": "Competence from which these terms apply, not after activeFrom; defaults to activeFrom"
                                     }
                                 }
                             }
@@ -563,7 +563,7 @@
                         }
                     },
                     "422": {
-                        "description": "Invalid tax identifier or terms",
+                        "description": "Invalid tax identifier or terms, or effectiveFrom after activeFrom",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -715,7 +715,7 @@
                                     },
                                     "weight": {
                                         "type": "string",
-                                        "description": "Positive decimal weight, up to 6 fraction digits"
+                                        "description": "Positive decimal weight, up to 6 fraction digits, stored canonical (no leading or trailing zeros)"
                                     },
                                     "contractedHours": {
                                         "type": "integer",
@@ -1104,12 +1104,12 @@
                                     "referencePercent": {
                                         "type": "string",
                                         "default": "25",
-                                        "description": "Reference percent P of the administrative fee, decimal 0..100 (default 25)"
+                                        "description": "Reference percent P of the administrative fee, decimal 0..100 (default 25), stored canonical (no leading or trailing zeros)"
                                     },
                                     "capMultiplier": {
                                         "type": "string",
                                         "default": "2",
-                                        "description": "Fee cap multiplier, decimal 1..100 (default 2)"
+                                        "description": "Fee cap multiplier, decimal 1..100 (default 2), stored canonical"
                                     },
                                     "hoursPerDay": {
                                         "type": "integer",
@@ -1126,7 +1126,7 @@
                                     "allowancePercent": {
                                         "type": "string",
                                         "default": "20",
-                                        "description": "Allowance percent of the base, decimal 0..100 (default 20)"
+                                        "description": "Allowance percent of the base, decimal 0..100 (default 20), stored canonical"
                                     },
                                     "internalContactIds": {
                                         "type": "array",
@@ -1140,7 +1140,7 @@
                                     "productionCategoryIds": {
                                         "type": "array",
                                         "default": [],
-                                        "description": "LibreFinance category identifiers of the production, at most 50",
+                                        "description": "Active leaf income categories of the workspace (those that classify sales invoices) that make up the production, at most 50",
                                         "items": {
                                             "type": "integer",
                                             "format": "int64"
@@ -1227,7 +1227,7 @@
                         }
                     },
                     "404": {
-                        "description": "Workspace, module or internal contact not found",
+                        "description": "Workspace, module, internal contact or production category not found",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -1247,7 +1247,7 @@
                         }
                     },
                     "422": {
-                        "description": "Invalid setting",
+                        "description": "Invalid setting, or a production category that is not a leaf income category",
                         "content": {
                             "application/json": {
                                 "schema": {

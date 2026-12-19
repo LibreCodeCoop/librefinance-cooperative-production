@@ -15,6 +15,7 @@ use OCA\LibreFinanceCooperativeProduction\Domain\Member\MemberHistory;
 use OCA\LibreFinanceCooperativeProduction\Domain\Member\MemberTerms;
 use OCA\LibreFinanceCooperativeProduction\Domain\Member\TaxId;
 use OCA\LibreFinanceCooperativeProduction\ResponseDefinitions;
+use OCP\AppFramework\Utility\ITimeFactory;
 use OCP\DB\Exception as DbException;
 use OCP\DB\QueryBuilder\IQueryBuilder;
 use OCP\IDBConnection;
@@ -37,12 +38,14 @@ final class MemberService {
 	public function __construct(
 		private IDBConnection $db,
 		private FinanceApi $finance,
+		private ITimeFactory $time,
 	) {
 	}
 
 	/**
 	 * Members with the version valid in a competence, or their latest version
-	 * when no competence is given.
+	 * when no competence is given; then `active` refers to the current
+	 * competence (the month of the server clock).
 	 *
 	 * @return LibreFinanceCooperativeProductionMemberList
 	 */
@@ -63,7 +66,7 @@ final class MemberService {
 			$members[] = [
 				'member' => self::member($row),
 				'version' => $version,
-				'active' => $version !== null && self::active($version, $competence),
+				'active' => $version !== null && $this->active($version, $competence),
 			];
 		}
 		return ['competence' => $competence, 'members' => $members];
@@ -91,7 +94,7 @@ final class MemberService {
 			'competence' => $competence,
 			'member' => self::member($member),
 			'version' => $version,
-			'active' => self::active($version, $competence),
+			'active' => $this->active($version, $competence),
 		];
 	}
 
@@ -103,8 +106,9 @@ final class MemberService {
 	 */
 	public function create(int $spaceId, int $contactId, string $taxId, MemberTerms $terms, string $uid): array {
 		$tax = TaxId::parse($taxId);
+		$terms->requireFirstVersion();
 		$this->finance->requireActiveContact($spaceId, Application::APP_ID, $contactId);
-		$now = time();
+		$now = $this->time->getTime();
 		$this->db->beginTransaction();
 		try {
 			$q = $this->db->getQueryBuilder();
@@ -134,20 +138,41 @@ final class MemberService {
 	/**
 	 * Append a version effective from a competence after every stored one.
 	 *
+	 * The member row is locked first (a same-value UPDATE, as the core does for
+	 * categories) so concurrent appends to one member are serialized on every
+	 * supported database; the versions are then re-read under that lock before
+	 * the append-only rule is checked and the row inserted.
+	 *
 	 * @return LibreFinanceCooperativeProductionMemberVersion
 	 */
 	public function addVersion(int $spaceId, int $memberId, MemberTerms $terms, string $uid): array {
-		$this->memberRow($spaceId, $memberId);
-		MemberHistory::requireAppendable(
-			array_map(static fn (array $row): string => (string)$row['effective_from'],
-				$this->versionRows($spaceId, $memberId)),
-			$terms->effectiveFrom);
+		$this->db->beginTransaction();
 		try {
-			$id = $this->insertVersion($spaceId, $memberId, $terms, $uid, time());
+			$lock = $this->db->getQueryBuilder();
+			$lock->update(self::MEMBERS)
+				->set('space_id', $lock->createNamedParameter($spaceId, IQueryBuilder::PARAM_INT))
+				->where($lock->expr()->eq('space_id', $lock->createNamedParameter($spaceId, IQueryBuilder::PARAM_INT)))
+				->andWhere($lock->expr()->eq('id', $lock->createNamedParameter($memberId, IQueryBuilder::PARAM_INT)));
+			// Matched rows (Nextcloud enables MYSQL_ATTR_FOUND_ROWS): 0 means no such member here.
+			if ($lock->executeStatement() !== 1) {
+				throw new DomainException('member_not_found');
+			}
+			// Locking read: on MySQL/MariaDB REPEATABLE READ a plain SELECT could reuse an older
+			// snapshot; SQLite serializes writers on the database lock taken by the UPDATE.
+			MemberHistory::requireAppendable(
+				array_map(static fn (array $row): string => (string)$row['effective_from'],
+					$this->versionRows($spaceId, $memberId, $this->lockingReads())),
+				$terms->effectiveFrom);
+			$id = $this->insertVersion($spaceId, $memberId, $terms, $uid, $this->time->getTime());
+			$this->db->commit();
 		} catch (DbException $e) {
+			$this->db->rollBack();
 			if ($e->getReason() === DbException::REASON_UNIQUE_CONSTRAINT_VIOLATION) {
 				throw new DomainException('version_not_after_latest', previous: $e);
 			}
+			throw $e;
+		} catch (Throwable $e) {
+			$this->db->rollBack();
 			throw $e;
 		}
 		foreach ($this->versionRows($spaceId, $memberId) as $row) {
@@ -156,6 +181,10 @@ final class MemberService {
 			}
 		}
 		throw new DomainException('member_version_not_found');
+	}
+
+	private function lockingReads(): bool {
+		return $this->db->getDatabaseProvider() !== IDBConnection::PLATFORM_SQLITE;
 	}
 
 	private function insertVersion(int $spaceId, int $memberId, MemberTerms $terms, string $uid, int $now): int {
@@ -199,7 +228,7 @@ final class MemberService {
 	}
 
 	/** @return list<array<string, mixed>> Ordered by member, then competence */
-	private function versionRows(int $spaceId, ?int $memberId): array {
+	private function versionRows(int $spaceId, ?int $memberId, bool $forUpdate = false): array {
 		$q = $this->db->getQueryBuilder();
 		$q->select('*')->from(self::VERSIONS)
 			->where($q->expr()->eq('space_id', $q->createNamedParameter($spaceId, IQueryBuilder::PARAM_INT)))
@@ -208,15 +237,21 @@ final class MemberService {
 		if ($memberId !== null) {
 			$q->andWhere($q->expr()->eq('member_id', $q->createNamedParameter($memberId, IQueryBuilder::PARAM_INT)));
 		}
+		if ($forUpdate) {
+			$q->forUpdate();
+		}
 		return $q->executeQuery()->fetchAllAssociative();
 	}
 
-	/** @param LibreFinanceCooperativeProductionMemberVersion $version */
-	private static function active(array $version, ?string $competence): bool {
-		if ($competence === null) {
-			return $version['activeThrough'] === null;
-		}
-		return MemberHistory::covers($version['activeFrom'], $version['activeThrough'], $competence);
+	/**
+	 * Whether the membership period of a version covers the competence, or the
+	 * current competence (month of the injectable clock) when none is given.
+	 *
+	 * @param LibreFinanceCooperativeProductionMemberVersion $version
+	 */
+	private function active(array $version, ?string $competence): bool {
+		return MemberHistory::covers($version['activeFrom'], $version['activeThrough'],
+			$competence ?? Competence::of($this->time->getDateTime()));
 	}
 
 	/**

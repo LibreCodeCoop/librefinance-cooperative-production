@@ -11,8 +11,14 @@ use DomainException;
 
 /**
  * Brazilian tax identifier of a member: CPF (11 digits, natural person) or
- * CNPJ (14 digits, legal person), with both check digits verified.
+ * CNPJ (14 characters, legal person), with both check digits verified.
  * Punctuation (".", "-", "/", spaces) is accepted on input and never stored.
+ *
+ * The CNPJ may be alphanumeric (IN RFB 2.229/2024): 12 characters [0-9A-Z]
+ * followed by 2 numeric check digits. Each character is worth its ASCII code
+ * minus 48 (so digits keep their value and A = 17 … Z = 42) and the modulus-11
+ * weights are those of the numeric CNPJ, which therefore stays valid as is.
+ * Letters are normalized to uppercase. A CPF is always numeric.
  */
 final readonly class TaxId {
 	public const CPF = 'cpf';
@@ -26,13 +32,10 @@ final readonly class TaxId {
 
 	/** @throws DomainException invalid_tax_id */
 	public static function parse(string $value): self {
-		$digits = preg_replace('/[\s.\-\/]/', '', $value) ?? '';
-		if (!preg_match('/^[0-9]+$/D', $digits)) {
-			throw new DomainException('invalid_tax_id');
-		}
-		$kind = match (strlen($digits)) {
-			11 => self::CPF,
-			14 => self::CNPJ,
+		$digits = strtoupper(preg_replace('/[\s.\-\/]/', '', $value) ?? '');
+		$kind = match (true) {
+			(bool)preg_match('/^[0-9]{11}$/D', $digits) => self::CPF,
+			(bool)preg_match('/^[0-9A-Z]{12}[0-9]{2}$/D', $digits) => self::CNPJ,
 			default => throw new DomainException('invalid_tax_id'),
 		};
 		// Repeated digits pass the modulus test but are never issued.
@@ -55,10 +58,13 @@ final readonly class TaxId {
 		}
 	}
 
-	/** The two check digits for a 9-digit CPF body or a 12-digit CNPJ body. */
+	/**
+	 * The two check digits for a 9-digit CPF body or a 12-character CNPJ body
+	 * ([0-9A-Z], uppercase).
+	 */
 	public static function checkDigits(string $body, string $kind): string {
-		$expected = $kind === self::CPF ? 9 : 12;
-		if (strlen($body) !== $expected || !preg_match('/^[0-9]+$/D', $body)) {
+		$pattern = $kind === self::CPF ? '/^[0-9]{9}$/D' : '/^[0-9A-Z]{12}$/D';
+		if (!preg_match($pattern, $body)) {
 			throw new DomainException('invalid_tax_id');
 		}
 		for ($round = 0; $round < 2; $round++) {
@@ -68,7 +74,8 @@ final readonly class TaxId {
 				$weight = $kind === self::CPF
 					? $length + 1 - $i
 					: (($length - 1 - $i) % 8) + 2;
-				$sum += (int)$body[$i] * $weight;
+				// ASCII code − 48: the digit's value for 0-9, 17..42 for A-Z.
+				$sum += (ord($body[$i]) - 48) * $weight;
 			}
 			$rest = $sum % 11;
 			$body .= (string)($rest < 2 ? 0 : 11 - $rest);

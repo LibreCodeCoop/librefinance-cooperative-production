@@ -7,6 +7,8 @@ declare(strict_types=1);
 
 namespace OCA\LibreFinanceCooperativeProduction\Tests\Unit\Domain\Member;
 
+use DateTimeImmutable;
+use DateTimeZone;
 use DomainException;
 use OCA\LibreFinanceCooperativeProduction\Domain\Member\Competence;
 use OCA\LibreFinanceCooperativeProduction\Domain\Member\MemberHistory;
@@ -73,6 +75,32 @@ final class MemberHistoryTest extends TestCase {
 		self::assertTrue(MemberHistory::covers('2026-02', null, '2099-12'));
 	}
 
+	public function testCompetenceOfAnInstant(): void {
+		self::assertSame('2026-12', Competence::of(new DateTimeImmutable('2026-12-31 23:59:59', new DateTimeZone('UTC'))));
+		self::assertSame('2027-01', Competence::of(new DateTimeImmutable('2027-01-01 00:00:00', new DateTimeZone('UTC'))));
+		// The instant's own time zone decides the month.
+		self::assertSame('2026-12', Competence::of(
+			(new DateTimeImmutable('2027-01-01 01:00:00', new DateTimeZone('UTC')))->setTimezone(new DateTimeZone('America/Sao_Paulo'))));
+	}
+
+	public function testFirstVersionMustApplyFromActiveFrom(): void {
+		(new MemberTerms('2026-03', 0, '1', 0, '2026-03', null, 0))->requireFirstVersion();
+		(new MemberTerms('2026-01', 0, '1', 0, '2026-03', null, 0))->requireFirstVersion();
+		$this->expectException(DomainException::class);
+		$this->expectExceptionMessage('invalid_effective_from');
+		(new MemberTerms('2026-04', 0, '1', 0, '2026-03', null, 0))->requireFirstVersion();
+	}
+
+	#[TestWith(['1', '1'])]
+	#[TestWith(['01.50', '1.5'])]
+	#[TestWith(['1.000000', '1'])]
+	#[TestWith(['2.', '2'])]
+	#[TestWith(['0.250', '0.25'])]
+	#[TestWith(['000123.000100', '123.0001'])]
+	public function testWeightIsCanonical(string $input, string $stored): void {
+		self::assertSame($stored, (new MemberTerms('2026-01', 0, $input, 0, '2026-01', null, 0))->weight);
+	}
+
 	public function testValidTermsAreNormalised(): void {
 		$terms = new MemberTerms('2026-01', 2, ' 1.25 ', 0, '2026-01', null, 15000);
 		self::assertSame('1.25', $terms->weight);
@@ -91,6 +119,9 @@ final class MemberHistoryTest extends TestCase {
 		yield 'weight comma' => [array_replace($ok, [2 => '1,5']), 'invalid_weight'];
 		yield 'weight exponent' => [array_replace($ok, [2 => '1e2']), 'invalid_weight'];
 		yield 'weight precision' => [array_replace($ok, [2 => '1.1234567']), 'invalid_weight'];
+		yield 'weight zero canonical' => [array_replace($ok, [2 => '000.000']), 'invalid_weight'];
+		yield 'weight only dot' => [array_replace($ok, [2 => '.5']), 'invalid_weight'];
+		yield 'weight too large' => [array_replace($ok, [2 => '1234567']), 'invalid_weight'];
 		yield 'hours negative' => [array_replace($ok, [3 => -1]), 'invalid_contracted_hours'];
 		yield 'hours too many' => [array_replace($ok, [3 => 745]), 'invalid_contracted_hours'];
 		yield 'active from' => [array_replace($ok, [4 => '2026']), 'invalid_competence'];

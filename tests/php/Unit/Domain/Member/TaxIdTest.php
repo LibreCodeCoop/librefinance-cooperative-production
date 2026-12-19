@@ -62,6 +62,37 @@ final class TaxIdTest extends TestCase {
 		}
 	}
 
+	public function testAlphanumericCnpjCheckDigits(): void {
+		// Official example of the alphanumeric CNPJ (IN RFB 2.229/2024): 12.ABC.345/01DE-35.
+		self::assertSame('35', TaxId::checkDigits('12ABC34501DE', TaxId::CNPJ));
+		// Computed here: A=17, B=18, C=19, D=20; first digit 8 (rest 3), second 4 (rest 7).
+		self::assertSame('84', TaxId::checkDigits('AB12CD340001', TaxId::CNPJ));
+		$official = TaxId::parse('12.ABC.345/01DE-35');
+		self::assertSame('12ABC34501DE35', $official->digits);
+		self::assertSame(TaxId::CNPJ, $official->kind);
+		self::assertSame('AB12CD34000184', TaxId::parse('ab.12c.d34/0001-84')->digits);
+	}
+
+	public function testAlphanumericCnpjWrongCheckDigitsAreRejected(): void {
+		for ($digit = 0; $digit <= 9; $digit++) {
+			$candidate = 'AB12CD3400018' . $digit;
+			self::assertSame($digit === 4, TaxId::isValid($candidate), $candidate);
+		}
+		// A changed letter changes the check digits.
+		self::assertFalse(TaxId::isValid('AC12CD34000184'));
+	}
+
+	#[TestWith(['AB12CD340001A4'])]
+	#[TestWith(['AB12CD3400018A'])]
+	#[TestWith(['1234567890A'])]
+	#[TestWith(['AB12CD34000'])]
+	#[TestWith(['AB12CD34ÇÇ0184'])]
+	public function testAlphanumericOnlyInCnpjBody(string $value): void {
+		$this->expectException(DomainException::class);
+		$this->expectExceptionMessage('invalid_tax_id');
+		TaxId::parse($value);
+	}
+
 	#[TestWith([''])]
 	#[TestWith(['1234567890'])]
 	#[TestWith(['123456789012'])]

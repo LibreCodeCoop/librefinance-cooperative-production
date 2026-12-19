@@ -56,22 +56,22 @@ final class SettingsController extends ModuleApiController {
 	 * Replace the cooperative production settings of a workspace; omitted fields take their defaults
 	 *
 	 * @param int $spaceId Workspace identifier
-	 * @param string $referencePercent Reference percent P of the administrative fee, decimal 0..100 (default 25)
-	 * @param string $capMultiplier Fee cap multiplier, decimal 1..100 (default 2)
+	 * @param string $referencePercent Reference percent P of the administrative fee, decimal 0..100 (default 25), stored canonical (no leading or trailing zeros)
+	 * @param string $capMultiplier Fee cap multiplier, decimal 1..100 (default 2), stored canonical
 	 * @param int $hoursPerDay Working hours per business day, 1..24 (default 8)
 	 * @param int $frraDivisor FRRA divisor, 1..120 (default 12)
-	 * @param string $allowancePercent Allowance percent of the base, decimal 0..100 (default 20)
+	 * @param string $allowancePercent Allowance percent of the base, decimal 0..100 (default 20), stored canonical
 	 * @param list<int> $internalContactIds Active LibreFinance contacts that represent the cooperative itself, at most 50
-	 * @param list<int> $productionCategoryIds LibreFinance category identifiers of the production, at most 50
+	 * @param list<int> $productionCategoryIds Active leaf income categories of the workspace (those that classify sales invoices) that make up the production, at most 50
 	 * @param ?int $paymentDay Day of month of the member payment, 1..31, or null
 	 * @return JSONResponse<Http::STATUS_OK, LibreFinanceCooperativeProductionSettings, array{}>|JSONResponse<Http::STATUS_UNAUTHORIZED|Http::STATUS_FORBIDDEN|Http::STATUS_NOT_FOUND|Http::STATUS_CONFLICT|Http::STATUS_UNPROCESSABLE_ENTITY, LibreFinanceCooperativeProductionError, array{}>
 	 *
 	 * 200: Settings saved
 	 * 401: Authentication required
 	 * 403: Manager role required or module disabled
-	 * 404: Workspace, module or internal contact not found
+	 * 404: Workspace, module, internal contact or production category not found
 	 * 409: Concurrent first save
-	 * 422: Invalid setting
+	 * 422: Invalid setting, or a production category that is not a leaf income category
 	 */
 	#[OpenAPI(scope: OpenAPI::SCOPE_DEFAULT)]
 	#[NoAdminRequired]

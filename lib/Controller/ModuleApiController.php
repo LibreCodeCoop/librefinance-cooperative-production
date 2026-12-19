@@ -52,7 +52,7 @@ abstract class ModuleApiController extends Controller {
 		return match ($code) {
 			'authentication_required' => 401,
 			'permission_denied', 'module_disabled' => 403,
-			'space_not_found', 'module_not_found', 'contact_not_found',
+			'space_not_found', 'module_not_found', 'contact_not_found', 'category_not_found',
 			'member_not_found', 'member_version_not_found' => 404,
 			'member_conflict', 'version_not_after_latest', 'concurrent_change' => 409,
 			default => 422,

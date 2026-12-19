@@ -12,6 +12,7 @@ use OCA\LibreFinance\PublicAPI\FinanceApi;
 use OCA\LibreFinanceCooperativeProduction\AppInfo\Application;
 use OCA\LibreFinanceCooperativeProduction\Domain\Configuration\ModuleSettings;
 use OCA\LibreFinanceCooperativeProduction\ResponseDefinitions;
+use OCP\AppFramework\Utility\ITimeFactory;
 use OCP\DB\Exception as DbException;
 use OCP\DB\QueryBuilder\IQueryBuilder;
 use OCP\IDBConnection;
@@ -28,6 +29,7 @@ final class SettingsService {
 	public function __construct(
 		private IDBConnection $db,
 		private FinanceApi $finance,
+		private ITimeFactory $time,
 	) {
 	}
 
@@ -50,13 +52,22 @@ final class SettingsService {
 
 	/**
 	 * Replace the settings of the workspace. Internal contacts must be active
-	 * contacts of the workspace (checked through FinanceApi).
+	 * contacts of the workspace, and production categories categories of the
+	 * workspace that can classify the production's income (checked through
+	 * FinanceApi).
 	 *
 	 * @return LibreFinanceCooperativeProductionSettings
 	 */
 	public function save(int $spaceId, ModuleSettings $settings, string $uid): array {
 		foreach ($settings->internalContactIds as $contactId) {
 			$this->finance->requireActiveContact($spaceId, Application::APP_ID, $contactId);
+		}
+		foreach ($settings->productionCategoryIds as $categoryId) {
+			// The production is the cooperative's revenue: each category must be an active,
+			// leaf income category of this workspace, i.e. one that may classify a sales
+			// invoice ('invoice'). Missing or foreign ids: category_not_found (404); an expense
+			// category: category_kind_mismatch, a parent: category_not_leaf (422).
+			$this->finance->requireDocumentCategory($spaceId, Application::APP_ID, $categoryId, 'invoice');
 		}
 		$values = [
 			'reference_percent' => [$settings->referencePercent, IQueryBuilder::PARAM_STR],
@@ -68,7 +79,7 @@ final class SettingsService {
 			'production_category_ids' => [json_encode($settings->productionCategoryIds, JSON_THROW_ON_ERROR), IQueryBuilder::PARAM_STR],
 			'payment_day' => [$settings->paymentDay, $settings->paymentDay === null ? IQueryBuilder::PARAM_NULL : IQueryBuilder::PARAM_INT],
 			'updated_by' => [$uid, IQueryBuilder::PARAM_STR],
-			'updated_at' => [time(), IQueryBuilder::PARAM_INT],
+			'updated_at' => [$this->time->getTime(), IQueryBuilder::PARAM_INT],
 		];
 		$update = $this->db->getQueryBuilder();
 		$update->update(self::TABLE);

@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace OCA\LibreFinanceCooperativeProduction\Domain\Member;
 
+use DateTimeInterface;
 use DomainException;
 
 /**
@@ -20,5 +21,10 @@ final class Competence {
 			throw new DomainException('invalid_competence');
 		}
 		return $value;
+	}
+
+	/** The competence (calendar month) of an instant, in the instant's own time zone. */
+	public static function of(DateTimeInterface $moment): string {
+		return self::parse($moment->format('Y-m'));
 	}
 }

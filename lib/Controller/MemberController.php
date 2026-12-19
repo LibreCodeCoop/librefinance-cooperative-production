@@ -44,7 +44,7 @@ final class MemberController extends ModuleApiController {
 	 * @param ?string $competence Optional competence YYYY-MM
 	 * @return JSONResponse<Http::STATUS_OK, LibreFinanceCooperativeProductionMemberList, array{}>|JSONResponse<Http::STATUS_UNAUTHORIZED|Http::STATUS_FORBIDDEN|Http::STATUS_NOT_FOUND|Http::STATUS_UNPROCESSABLE_ENTITY, LibreFinanceCooperativeProductionError, array{}>
 	 *
-	 * 200: Members; version is null for a member without terms in the competence
+	 * 200: Members; version is null for a member without terms in the competence; without a competence, the latest version and whether it covers the current month
 	 * 401: Authentication required
 	 * 403: Manager role required or module disabled
 	 * 404: Workspace or module not found
@@ -62,14 +62,14 @@ final class MemberController extends ModuleApiController {
 	 *
 	 * @param int $spaceId Workspace identifier
 	 * @param int $contactId Active LibreFinance contact of the workspace
-	 * @param string $taxId CPF (11 digits) or CNPJ (14 digits) with valid check digits; punctuation is ignored
-	 * @param string $weight Positive decimal weight, up to 6 fraction digits
+	 * @param string $taxId CPF (11 digits) or CNPJ (14 characters, numeric or alphanumeric per IN RFB 2.229/2024) with valid check digits; punctuation is ignored and letters are uppercased
+	 * @param string $weight Positive decimal weight, up to 6 fraction digits, stored canonical (no leading or trailing zeros)
 	 * @param int $contractedHours Contracted hours per month, 0..744
 	 * @param string $activeFrom First active competence YYYY-MM
 	 * @param ?string $activeThrough Last active competence YYYY-MM, or null while active
 	 * @param int $dependents Number of dependents, 0..99
 	 * @param int $capitalDeductionMinor Fixed monthly capital deduction in minor units, not negative
-	 * @param ?string $effectiveFrom Competence from which these terms apply; defaults to activeFrom
+	 * @param ?string $effectiveFrom Competence from which these terms apply, not after activeFrom; defaults to activeFrom
 	 * @return JSONResponse<Http::STATUS_CREATED, LibreFinanceCooperativeProductionMemberDetail, array{}>|JSONResponse<Http::STATUS_UNAUTHORIZED|Http::STATUS_FORBIDDEN|Http::STATUS_NOT_FOUND|Http::STATUS_CONFLICT|Http::STATUS_UNPROCESSABLE_ENTITY, LibreFinanceCooperativeProductionError, array{}>
 	 *
 	 * 201: Member registered with version 1
@@ -77,7 +77,7 @@ final class MemberController extends ModuleApiController {
 	 * 403: Manager role required or module disabled
 	 * 404: Workspace, module or contact not found
 	 * 409: Contact or tax identifier already registered
-	 * 422: Invalid tax identifier or terms
+	 * 422: Invalid tax identifier or terms, or effectiveFrom after activeFrom
 	 */
 	#[OpenAPI(scope: OpenAPI::SCOPE_DEFAULT)]
 	#[NoAdminRequired]
@@ -115,7 +115,7 @@ final class MemberController extends ModuleApiController {
 	 * @param int $spaceId Workspace identifier
 	 * @param int $memberId Cooperative member identifier
 	 * @param string $effectiveFrom Competence YYYY-MM from which these terms apply
-	 * @param string $weight Positive decimal weight, up to 6 fraction digits
+	 * @param string $weight Positive decimal weight, up to 6 fraction digits, stored canonical (no leading or trailing zeros)
 	 * @param int $contractedHours Contracted hours per month, 0..744
 	 * @param string $activeFrom First active competence YYYY-MM
 	 * @param ?string $activeThrough Last active competence YYYY-MM, or null while active

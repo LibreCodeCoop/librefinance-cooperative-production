@@ -33,7 +33,8 @@ $checkDigits = static function (string $body): string {
 		$length = strlen($body);
 		for ($i = 0; $i < $length; $i++) {
 			$weight = $length < 11 ? $length + 1 - $i : (($length - 1 - $i) % 8) + 2;
-			$sum += (int)$body[$i] * $weight;
+			// ASCII code − 48: digits keep their value, A-Z (alphanumeric CNPJ) are 17..42.
+			$sum += (ord($body[$i]) - 48) * $weight;
 		}
 		$rest = $sum % 11;
 		$body .= (string)($rest < 2 ? 0 : 11 - $rest);
@@ -44,6 +45,10 @@ $seed = (string)random_int(10000000, 99999999);
 $cpf = $checkDigits('9' . $seed);
 $cnpj = $checkDigits($seed . '0001');
 $wrongCpf = substr($cpf, 0, 10) . (string)(((int)$cpf[10] + 1) % 10);
+// Alphanumeric CNPJ (IN RFB 2.229/2024), sent in lowercase with punctuation.
+$alphaCnpj = $checkDigits('LF' . substr($seed, 0, 6) . '0001');
+$alphaInput = strtolower(substr($alphaCnpj, 0, 2) . '.' . substr($alphaCnpj, 2, 3) . '.' . substr($alphaCnpj, 5, 3)
+	. '/' . substr($alphaCnpj, 8, 4) . '-' . substr($alphaCnpj, 12));
 
 $t->checkModule('settings default to the legacy policy', $a, $app, 'GET', $base . '/settings', null, 200,
 	static fn (array $v): bool => ($v['configured'] ?? null) === false && ($v['referencePercent'] ?? null) === '25'
@@ -51,12 +56,19 @@ $t->checkModule('settings default to the legacy policy', $a, $app, 'GET', $base 
 		&& ($v['frraDivisor'] ?? null) === 12 && ($v['allowancePercent'] ?? null) === '20');
 $internal = $t->check('create synthetic internal customer', $a, 'POST', $base . '/contacts',
 	['name' => 'Synthetic cooperative ' . $tag, 'kind' => 'customer'], 201);
-$settings = ['referencePercent' => '30', 'capMultiplier' => '2.5', 'hoursPerDay' => 6, 'frraDivisor' => 12,
-	'allowancePercent' => '20', 'internalContactIds' => [(int)$internal['id']], 'productionCategoryIds' => [],
-	'paymentDay' => 10];
+$income = $t->check('create synthetic production income category', $a, 'POST', $base . '/categories',
+	['code' => 'LFCPI' . strtoupper($tag), 'name' => 'Synthetic production ' . $tag, 'kind' => 'income', 'color' => '#336699'], 201);
+$expense = $t->check('create synthetic expense category', $a, 'POST', $base . '/categories',
+	['code' => 'LFCPE' . strtoupper($tag), 'name' => 'Synthetic expense ' . $tag, 'kind' => 'expense', 'color' => '#996633'], 201);
+// Decimals are sent with leading/trailing zeros and stored canonical.
+$settings = ['referencePercent' => '030.00', 'capMultiplier' => '2.50', 'hoursPerDay' => 6, 'frraDivisor' => 12,
+	'allowancePercent' => '20.', 'internalContactIds' => [(int)$internal['id']],
+	'productionCategoryIds' => [(int)$income['id']], 'paymentDay' => 10];
 $t->checkModule('save settings', $a, $app, 'PUT', $base . '/settings', $settings, 200,
 	static fn (array $v): bool => ($v['configured'] ?? null) === true && ($v['referencePercent'] ?? null) === '30'
-		&& ($v['internalContactIds'] ?? null) === [(int)$internal['id']] && ($v['paymentDay'] ?? null) === 10);
+		&& ($v['allowancePercent'] ?? null) === '20'
+		&& ($v['internalContactIds'] ?? null) === [(int)$internal['id']]
+		&& ($v['productionCategoryIds'] ?? null) === [(int)$income['id']] && ($v['paymentDay'] ?? null) === 10);
 $t->checkModule('settings persisted', $a, $app, 'GET', $base . '/settings', null, 200,
 	static fn (array $v): bool => ($v['hoursPerDay'] ?? null) === 6 && ($v['capMultiplier'] ?? null) === '2.5');
 $t->checkModule('invalid reference percent refused', $a, $app, 'PUT', $base . '/settings',
@@ -64,12 +76,20 @@ $t->checkModule('invalid reference percent refused', $a, $app, 'PUT', $base . '/
 	static fn (array $v): bool => ($v['error'] ?? null) === 'invalid_reference_percent');
 $t->checkModule('unknown internal contact refused', $a, $app, 'PUT', $base . '/settings',
 	array_replace($settings, ['internalContactIds' => [99999999]]), 404);
+$t->checkModule('unknown production category refused', $a, $app, 'PUT', $base . '/settings',
+	array_replace($settings, ['productionCategoryIds' => [99999999]]), 404,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'category_not_found');
+$t->checkModule('expense category cannot be a production category', $a, $app, 'PUT', $base . '/settings',
+	array_replace($settings, ['productionCategoryIds' => [(int)$expense['id']]]), 422,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'category_kind_mismatch');
 
 $person = $t->check('create synthetic member contact', $a, 'POST', $base . '/contacts',
 	['name' => 'Synthetic member ' . $tag, 'kind' => 'vendor'], 201);
 $company = $t->check('create synthetic member company contact', $a, 'POST', $base . '/contacts',
 	['name' => 'Synthetic member company ' . $tag, 'kind' => 'vendor'], 201);
-$terms = ['contactId' => (int)$person['id'], 'taxId' => $cpf, 'weight' => '1.25', 'contractedHours' => 160,
+$alphaCompany = $t->check('create synthetic alphanumeric CNPJ contact', $a, 'POST', $base . '/contacts',
+	['name' => 'Synthetic member alnum ' . $tag, 'kind' => 'vendor'], 201);
+$terms = ['contactId' => (int)$person['id'], 'taxId' => $cpf, 'weight' => '01.250', 'contractedHours' => 160,
 	'activeFrom' => '2026-01', 'dependents' => 1, 'capitalDeductionMinor' => 5000];
 $t->checkModule('wrong CPF check digit refused', $a, $app, 'POST', $base . '/members',
 	array_replace($terms, ['taxId' => $wrongCpf]), 422,
@@ -77,6 +97,9 @@ $t->checkModule('wrong CPF check digit refused', $a, $app, 'POST', $base . '/mem
 $t->checkModule('zero weight refused', $a, $app, 'POST', $base . '/members',
 	array_replace($terms, ['weight' => '0']), 422,
 	static fn (array $v): bool => ($v['error'] ?? null) === 'invalid_weight');
+$t->checkModule('first version cannot start after activeFrom', $a, $app, 'POST', $base . '/members',
+	array_replace($terms, ['effectiveFrom' => '2026-02']), 422,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'invalid_effective_from');
 $t->checkModule('unknown member contact refused', $a, $app, 'POST', $base . '/members',
 	array_replace($terms, ['contactId' => 99999999]), 404);
 $created = $t->checkModule('register member with first version', $a, $app, 'POST', $base . '/members', $terms, 201,
@@ -91,6 +114,11 @@ $t->checkModule('same tax ID cannot be registered twice', $a, $app, 'POST', $bas
 $t->checkModule('register CNPJ member', $a, $app, 'POST', $base . '/members',
 	array_replace($terms, ['contactId' => (int)$company['id'], 'taxId' => $cnpj, 'activeFrom' => '2026-03']), 201,
 	static fn (array $v): bool => ($v['member']['taxIdKind'] ?? null) === 'cnpj');
+$t->checkModule('register alphanumeric CNPJ member', $a, $app, 'POST', $base . '/members',
+	array_replace($terms, ['contactId' => (int)$alphaCompany['id'], 'taxId' => $alphaInput,
+		'activeFrom' => '2026-03', 'effectiveFrom' => '2026-01']), 201,
+	static fn (array $v): bool => ($v['member']['taxId'] ?? null) === $alphaCnpj
+		&& ($v['member']['taxIdKind'] ?? null) === 'cnpj' && ($v['versions'][0]['effectiveFrom'] ?? null) === '2026-01');
 $member = $base . '/members/' . $memberId;
 $t->checkModule('new version from June', $a, $app, 'POST', $member . '/versions',
 	['effectiveFrom' => '2026-06', 'weight' => '1.5', 'contractedHours' => 120, 'activeFrom' => '2026-01',
@@ -116,9 +144,21 @@ $t->checkModule('list by competence', $a, $app, 'GET', $base . '/members?compete
 		foreach ($v['members'] ?? [] as $entry) {
 			$byId[$entry['member']['id']] = $entry;
 		}
-		return count($byId) === 2 && ($byId[$memberId]['version']['weight'] ?? null) === '1.25'
+		return count($byId) === 3 && ($byId[$memberId]['version']['weight'] ?? null) === '1.25'
 			&& ($byId[$memberId]['active'] ?? null) === true
 			&& count(array_filter($byId, static fn (array $e): bool => $e['version'] === null)) === 1;
+	});
+// Without a competence: latest version, active only if its period covers the current month.
+$currentCompetence = date('Y-m');
+$t->checkModule('list without competence uses the current month', $a, $app, 'GET', $base . '/members', null, 200,
+	static function (array $v) use ($memberId, $currentCompetence): bool {
+		foreach ($v['members'] ?? [] as $entry) {
+			if (($entry['member']['id'] ?? null) === $memberId) {
+				return ($entry['version']['effectiveFrom'] ?? null) === '2026-06'
+					&& ($entry['active'] ?? null) === ($currentCompetence >= '2026-01' && $currentCompetence <= '2026-10');
+			}
+		}
+		return false;
 	});
 $t->checkModule('unknown member', $a, $app, 'GET', $base . '/members/99999999', null, 404);
 $t->checkModule('unknown workspace', $a, $app, 'GET', '/spaces/99999999/members', null, 404);
