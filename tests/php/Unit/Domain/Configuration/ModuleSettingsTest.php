@@ -24,7 +24,9 @@ final class ModuleSettingsTest extends TestCase {
 			'internalContactIds' => [],
 			'productionCategoryIds' => [],
 			'paymentDay' => null,
+			'productionModel' => 'revenue_distribution',
 		], $settings->toArray());
+		self::assertFalse($settings->valuedEntries());
 		$policy = $settings->settlementPolicy();
 		self::assertSame(12, $policy->frraDivisor);
 		self::assertSame('20', $policy->allowancePercent);
@@ -35,6 +37,12 @@ final class ModuleSettingsTest extends TestCase {
 		self::assertSame([3, 1], $settings->internalContactIds);
 		self::assertSame(31, $settings->paymentDay);
 		new ModuleSettings('0', '2.5', 1, 120, '100', [], [], 1);
+	}
+
+	public function testValuedEntriesModel(): void {
+		$settings = new ModuleSettings(productionModel: ModuleSettings::VALUED_ENTRIES);
+		self::assertTrue($settings->valuedEntries());
+		self::assertSame('valued_entries', $settings->toArray()['productionModel']);
 	}
 
 	public function testDecimalsAreCanonical(): void {
@@ -68,12 +76,14 @@ final class ModuleSettingsTest extends TestCase {
 		yield 'too many categories' => [[6 => range(1, 51)], 'invalid_production_categories'];
 		yield 'payment day zero' => [[7 => 0], 'invalid_payment_day'];
 		yield 'payment day 32' => [[7 => 32], 'invalid_payment_day'];
+		yield 'unknown production model' => [[8 => 'hours'], 'invalid_production_model'];
+		yield 'empty production model' => [[8 => ''], 'invalid_production_model'];
 	}
 
 	/** @param array<int, mixed> $override */
 	#[DataProvider('invalid')]
 	public function testRejectsInvalid(array $override, string $error): void {
-		$args = array_replace(['25', '2', 8, 12, '20', [], [], null], $override);
+		$args = array_replace(['25', '2', 8, 12, '20', [], [], null, 'revenue_distribution'], $override);
 		$this->expectException(DomainException::class);
 		$this->expectExceptionMessage($error);
 		new ModuleSettings(...$args);

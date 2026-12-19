@@ -22,6 +22,7 @@ namespace OCA\LibreFinanceCooperativeProduction;
  *     internalContactIds: list<int>,
  *     productionCategoryIds: list<int>,
  *     paymentDay: ?int,
+ *     productionModel: 'revenue_distribution'|'valued_entries',
  *     customerCostCategoryIds: list<int>,
  *     internalExpenseCategoryIds: list<int>,
  *     surplusCategoryIds: list<int>,
@@ -292,6 +293,7 @@ namespace OCA\LibreFinanceCooperativeProduction;
  *     member: LibreFinanceCooperativeProductionRunMember,
  *     work: list<LibreFinanceCooperativeProductionRunLine>,
  *     formulas: array<string, string>,
+ *     valued?: list<LibreFinanceCooperativeProductionRunValuedGroup>,
  * }
  *
  * @psalm-type LibreFinanceCooperativeProductionClosingResult = array{
@@ -404,6 +406,72 @@ namespace OCA\LibreFinanceCooperativeProduction;
  * @psalm-type LibreFinanceCooperativeProductionCapitalRetentionList = array{
  *     runId: int,
  *     retentions: list<LibreFinanceCooperativeProductionCapitalRetention>,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionEntry = array{
+ *     source: string,
+ *     externalKey: string,
+ *     memberId: int,
+ *     contactId: int,
+ *     contractRef: ?string,
+ *     units: string,
+ *     unitsKind: 'hours'|'shifts'|'units',
+ *     amountCents: int,
+ *     evidenceRef: ?string,
+ *     batchHash: string,
+ *     createdBy: string,
+ *     createdAt: int,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionEntryMemberTotal = array{
+ *     memberId: int,
+ *     entryCount: int,
+ *     amountCents: int,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionEntrySourceTotal = array{
+ *     source: string,
+ *     entryCount: int,
+ *     amountCents: int,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionEntryList = array{
+ *     competence: string,
+ *     source: ?string,
+ *     closed: bool,
+ *     entryCount: int,
+ *     totalCents: int,
+ *     members: list<LibreFinanceCooperativeProductionEntryMemberTotal>,
+ *     sources: list<LibreFinanceCooperativeProductionEntrySourceTotal>,
+ *     entries: list<LibreFinanceCooperativeProductionEntry>,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionEntryPost = array{
+ *     competence: string,
+ *     source: string,
+ *     batchHash: string,
+ *     received: int,
+ *     inserted: int,
+ *     replaced: int,
+ *     removed: int,
+ *     unchanged: int,
+ *     entryCount: int,
+ *     totalCents: int,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionEntryDelete = array{
+ *     competence: string,
+ *     source: string,
+ *     removed: int,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionRunValuedGroup = array{
+ *     contactId: int,
+ *     contractRef: ?string,
+ *     unitsKind: string,
+ *     units: string,
+ *     entryCount: int,
+ *     amountCents: int,
  * }
  */
 final class ResponseDefinitions {

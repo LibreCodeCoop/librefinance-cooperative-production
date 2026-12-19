@@ -9,7 +9,7 @@ Optional [LibreFinance](https://github.com/LibreCodeCoop/librefinance) extension
 
 It replaces the LibreCode [`producao-cooperativista`](https://github.com/LibreCodeCoop/producao-cooperativista) ETL with the same economic rules, now reading and writing LibreFinance data instead of Akaunting.
 
-**Development preview.** This version contains the exact calculation kernel, the module settings, the cooperative members, the worked hours (CSV and Kimai imports), the production runs with their calculation memory read from the workspace's LibreFinance data, the import of historical closings, and the publication of approved runs as LibreFinance bills ([docs/PUBLICATION.md](docs/PUBLICATION.md)).
+**Development preview.** This version contains the exact calculation kernel, the module settings, the cooperative members, the worked hours (CSV and Kimai imports), the production runs with their calculation memory read from the workspace's LibreFinance data, the import of historical closings, the valued production entries posted by a source app ([docs/PRODUCTION-ENTRIES.md](docs/PRODUCTION-ENTRIES.md)), and the publication of approved runs as LibreFinance bills ([docs/PUBLICATION.md](docs/PUBLICATION.md)).
 
 ## What is calculated
 
@@ -28,7 +28,7 @@ JSON API under `/apps/librefinance_coop_production/api/spaces/{spaceId}` ([opena
 
 | Route | Purpose |
 | --- | --- |
-| `GET`, `PUT /settings` | Reference percent (25), fee cap multiplier (2), hours per day (8), FRRA divisor (12), allowance percent (20), internal customer contacts, production categories, payment day, and the category roles (customer costs, internal expenses, surplus, capital; each the root of a subtree). `PUT` replaces all settings; omitted fields take the defaults |
+| `GET`, `PUT /settings` | Reference percent (25), fee cap multiplier (2), hours per day (8), FRRA divisor (12), allowance percent (20), internal customer contacts, production categories, payment day, the category roles (customer costs, internal expenses, surplus, capital; each the root of a subtree) and the production model (`revenue_distribution`, default, or `valued_entries`). `PUT` replaces all settings; omitted fields take the defaults |
 | `GET /members[?competence=YYYY-MM]` | Members with the terms valid in the competence (or the latest terms) |
 | `POST /members` | Register a member linked to an active LibreFinance contact, with CPF or numeric/alphanumeric CNPJ (check digits verified) and its first terms |
 | `GET /members/{memberId}` | Member and the full history of its terms |
@@ -67,6 +67,16 @@ A run calculates one worked competence from the revenue month's LibreFinance dat
 | `GET`, `PUT /overrides`, `DELETE /overrides/{id}` | Competence, fixed discount, treatment (`include_pending`, `ignore`, `distinct`) and contract customer of a core cash event or document; refused (`competence_closed`) when it would change what an approved run read, except `distinct` |
 | `POST /closings/import` | Import closings of another system as approved runs; `replace: true` replaces an imported closing without active capital retention ([docs/HISTORICAL-CLOSINGS.md](docs/HISTORICAL-CLOSINGS.md#replacing-an-imported-closing)) |
 
+## Valued production entries
+
+For cooperatives that pay each member the work validated in the month at a contract price, whatever the clients paid: with the production model `valued_entries`, a source app posts the valued entries of the worked month and a run settles each member's sum of entries (capital deduction, INSS, IRPF, FRRA, allowance) without reading revenue. See [docs/PRODUCTION-ENTRIES.md](docs/PRODUCTION-ENTRIES.md) and [docs/CALCULATION.md](docs/CALCULATION.md#valued-production-entries-model).
+
+| Route | Purpose |
+| --- | --- |
+| `POST /competences/{YYYY-MM}/production-entries` | `{source, entries: [{externalKey, memberId, contactId, contractRef?, units, unitsKind, amountCents, evidenceRef?}], replace?}`: all or nothing, idempotent per `(source, externalKey)` (`201`, identical replay `200`, different content `409 entry_conflict` unless `replace` replaces the competence's batch of the source); refused once the competence is approved (`409 competence_closed`) |
+| `GET /competences/{YYYY-MM}/production-entries[?source=]` | Entries with totals per member and per source |
+| `DELETE /competences/{YYYY-MM}/production-entries?source=` | Remove a source's entries of an open competence |
+
 ## Publication
 
 | Route | Purpose |
@@ -92,6 +102,8 @@ See [docs/CAPITAL-RETENTION.md](docs/CAPITAL-RETENTION.md). The entry changes ne
 The runs need the LibreFinance core read API for modules (`FinanceApi::cashEvents`, `documents`, `categoryTree`); with an older core, calculation answers `422 core_read_api_unavailable`.
 
 ## Upgrade notes
+
+- 0.7.0: adds the setting `productionModel` (stored settings keep `revenue_distribution`) and the table `lfcp_production_entries`. Revenue-model runs keep their input hash. As every field of `PUT /settings`, an omitted `productionModel` takes its default: a workspace using `valued_entries` must send it on every save.
 
 - 0.6.1: the capital retention accounts move to the table `lfcp_retention_settings` (accounts saved in 0.6.0 are copied by the migration) and no longer need the production settings (`PUT /settings/capital-retention` no longer answers `422 settings_not_configured`); calculation runs still use the production settings. `POST /closings/import` accepts `replace: true` to replace an imported closing (the old run becomes `superseded`; refused with `409 closing_has_retention`, `closing_published`, `closing_not_imported` or `closing_appropriations_changed`); the response lists `replacedRunId`. The external key of imported runs is no longer a unique index (`lfcp_run_ext` becomes `lfcp_run_extkey`), so the superseded run keeps its key.
 

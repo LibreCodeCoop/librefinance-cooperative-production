@@ -14,6 +14,20 @@ namespace OCA\LibreFinanceCooperativeProduction\Domain\Production;
  */
 final class Formulas {
 	public const KERNEL_VERSION = 'lfcp-kernel-1';
+	/** Kernel of the runs of the valued production entries model (no distribution). */
+	public const VALUED_KERNEL_VERSION = 'lfcp-valued-1';
+	/** Prefix of the per-source total indicators of a valued run ('valued_source_total:<source>'). */
+	public const VALUED_SOURCE_PREFIX = 'valued_source_total:';
+	public const VALUED_SOURCE_FORMULA = 'sum(lines[valued_entry of the source].amount)';
+	/** Indicators of a valued run (with distributed_total and capital_total of INDICATORS). */
+	public const VALUED_INDICATORS = [
+		'valued_production_total' => 'sum(lines[valued_entry].amount)',
+		'valued_entry_count' => 'count(lines[valued_entry])',
+		'valued_member_count' => 'count(distinct lines[valued_entry].member)',
+		'worked_seconds' => 'sum(lines[work_info].seconds), information only',
+	];
+	/** Member formulas of a valued run: MEMBER with the production of the valued entries. */
+	public const VALUED_MEMBER_PRODUCTION = 'sum(lines[valued_entry of the member].amount)';
 
 	public const INDICATORS = [
 		'total_receipts' => 'sum(lines[receipt,general_income].amount)',

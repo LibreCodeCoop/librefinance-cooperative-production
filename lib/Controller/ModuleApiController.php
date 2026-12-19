@@ -45,7 +45,7 @@ abstract class ModuleApiController extends Controller {
 			}
 			return new JSONResponse($work($uid), $status);
 		} catch (ImportErrors $e) {
-			return new JSONResponse(['error' => $e->getMessage(), 'errors' => $e->errors], 422);
+			return new JSONResponse(['error' => $e->getMessage(), 'errors' => $e->errors], self::status($e->getMessage()));
 		} catch (DomainException $e) {
 			$code = $e->getMessage();
 			return new JSONResponse($code === Dependencies::ERROR ? ['error' => $code, 'message' => Dependencies::MESSAGE]
@@ -67,7 +67,8 @@ abstract class ModuleApiController extends Controller {
 			'competence_already_published', 'idempotency_conflict', 'invoice_number_conflict', 'fiscal_period_closed',
 			'invoice_not_cancellable', 'invoice_has_dependents', 'tax_year_boundary',
 			'frra_annual_settlement', 'competence_already_retained', 'account_reference_busy', 'closing_not_imported',
-			'closing_has_retention', 'closing_published', 'closing_appropriations_changed' => 409,
+			'closing_has_retention', 'closing_published', 'closing_appropriations_changed', 'entry_conflict' => 409,
+			'payload_too_large' => 413,
 			Dependencies::ERROR => 500,
 			'kimai_request_failed', 'kimai_unauthorized', 'kimai_invalid_response', 'kimai_too_many_pages' => 502,
 			default => 422,

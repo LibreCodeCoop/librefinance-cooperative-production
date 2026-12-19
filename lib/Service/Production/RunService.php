@@ -11,6 +11,7 @@ use DomainException;
 use OCA\LibreFinanceCooperativeProduction\AppInfo\Dependencies;
 use OCA\LibreFinanceCooperativeProduction\Domain\Calculation\CompetenceCalculator;
 use OCA\LibreFinanceCooperativeProduction\Domain\Calculation\CompetenceResult;
+use OCA\LibreFinanceCooperativeProduction\Domain\Configuration\ModuleSettings;
 use OCA\LibreFinanceCooperativeProduction\Domain\Member\Competence;
 use OCA\LibreFinanceCooperativeProduction\Domain\Production\Formulas;
 use OCA\LibreFinanceCooperativeProduction\Domain\Production\KernelFailure;
@@ -79,17 +80,24 @@ final class RunService {
 		}
 
 		$blockers = array_map(static fn (array $b): array => $b + ['message' => null], $assembled['blockers']);
+		$valuedModel = $assembled['model'] === ModuleSettings::VALUED_ENTRIES;
 		$result = null;
 		$statements = [];
-		if ($blockers === [] && $assembled['input'] !== null) {
+		$memory = null;
+		if ($valuedModel && $blockers === [] && $assembled['valued'] !== null) {
+			$statements = $this->valuedStatements($competence, $assembled);
+			$memory = $this->valuedMemoryRows($assembled, $statements);
+		} elseif ($blockers === [] && $assembled['input'] !== null) {
 			try {
 				$result = $this->calculator->calculate($assembled['input']);
 				$statements = $this->statements($competence, $result, $assembled);
+				$memory = $this->memoryRows($result, $statements);
 			} catch (DomainException $e) {
 				$blockers[] = ['code' => KernelFailure::code($e->getMessage()), 'reference' => $competence,
 					'message' => $e->getMessage()];
 				$result = null;
 				$statements = [];
+				$memory = null;
 			}
 		}
 		$status = $blockers === [] ? RunRepository::CALCULATED : RunRepository::BLOCKED;
@@ -111,7 +119,7 @@ final class RunService {
 				'source' => RunRepository::SOURCE_CALCULATED,
 				'status' => $status,
 				'input_hash' => $assembled['hash'],
-				'kernel_version' => Formulas::KERNEL_VERSION,
+				'kernel_version' => $valuedModel ? Formulas::VALUED_KERNEL_VERSION : Formulas::KERNEL_VERSION,
 				'blockers' => $blockers === [] ? null : json_encode($blockers, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE),
 				'warnings' => $assembled['warnings'] === [] ? null : json_encode($assembled['warnings'], JSON_THROW_ON_ERROR),
 				'created_by' => $uid,
@@ -124,8 +132,8 @@ final class RunService {
 				}
 			}
 			$this->runs->insertRows('lfcp_run_lines', $spaceId, $runId, $this->lineRows($assembled['lines'], $result));
-			if ($result !== null) {
-				$this->runs->insertRows('lfcp_run_memory', $spaceId, $runId, $this->memoryRows($result, $statements));
+			if ($memory !== null) {
+				$this->runs->insertRows('lfcp_run_memory', $spaceId, $runId, $memory);
 				$this->runs->insertRows('lfcp_run_members', $spaceId, $runId, $statements);
 			}
 			$this->db->commit();
@@ -176,7 +184,13 @@ final class RunService {
 			self::requireCalculated($this->runs->run($spaceId, $runId));
 			// Override changes take the workspace lock too: one saved between
 			// the assembly and this lock changes the inputs.
-			if ($this->overrides->forClassifier($spaceId) !== $assembled['overrides']) {
+			if ($assembled['overrides'] !== null && $this->overrides->forClassifier($spaceId) !== $assembled['overrides']) {
+				throw new DomainException('inputs_changed');
+			}
+			// Valued entries posted between the assembly and this lock change the inputs
+			// (posts and deletions take the competence's guard row held here).
+			if ($assembled['entriesDigest'] !== null
+				&& !hash_equals($assembled['entriesDigest'], $this->assembler->entriesDigest($spaceId, $competence))) {
 				throw new DomainException('inputs_changed');
 			}
 			if ($closing['approvedRunId'] !== null && !$supersede) {
@@ -262,18 +276,20 @@ final class RunService {
 	 */
 	public function get(int $spaceId, int $runId): array {
 		$run = $this->runs->run($spaceId, $runId);
-		$formulas = Formulas::INDICATORS + Formulas::VALUES;
+		$valued = self::isValued($run);
+		$formulas = $valued ? Formulas::VALUED_INDICATORS + Formulas::INDICATORS : Formulas::INDICATORS + Formulas::VALUES;
 		return [
 			'run' => self::header($run),
 			'indicators' => array_map(static fn (array $r): array => [
 				'key' => (string)$r['indicator'],
 				'value' => (string)$r['value'],
 				'unit' => (string)$r['unit'],
-				'formula' => $formulas[(string)$r['indicator']] ?? null,
+				'formula' => $formulas[(string)$r['indicator']]
+					?? (str_starts_with((string)$r['indicator'], Formulas::VALUED_SOURCE_PREFIX) ? Formulas::VALUED_SOURCE_FORMULA : null),
 			], $this->runs->rows('lfcp_run_memory', $spaceId, $runId)),
 			'lines' => array_map(self::line(...), $this->runs->rows('lfcp_run_lines', $spaceId, $runId)),
 			'members' => array_map(self::member(...), $this->runs->rows('lfcp_run_members', $spaceId, $runId)),
-			'memberFormulas' => Formulas::MEMBER,
+			'memberFormulas' => self::memberFormulas($run),
 		];
 	}
 
@@ -288,13 +304,57 @@ final class RunService {
 		if ($rows === []) {
 			throw new DomainException('member_not_found');
 		}
-		return [
+		$work = array_values(array_map(self::line(...), array_filter($this->runs->rows('lfcp_run_lines', $spaceId, $runId, $memberId),
+			static fn (array $l): bool => (int)($l['member_id'] ?? 0) === $memberId)));
+		$statement = [
 			'run' => self::header($run),
 			'member' => self::member($rows[0]),
-			'work' => array_values(array_map(self::line(...), array_filter($this->runs->rows('lfcp_run_lines', $spaceId, $runId, $memberId),
-				static fn (array $l): bool => (int)($l['member_id'] ?? 0) === $memberId))),
-			'formulas' => Formulas::MEMBER,
+			'work' => $work,
+			'formulas' => self::memberFormulas($run),
 		];
+		if (self::isValued($run)) {
+			$statement['valued'] = self::valuedGroups($work);
+		}
+		return $statement;
+	}
+
+	/** @param array<string, mixed> $run */
+	private static function isValued(array $run): bool {
+		return (string)$run['kernel_version'] === Formulas::VALUED_KERNEL_VERSION;
+	}
+
+	/**
+	 * @param array<string, mixed> $run
+	 * @return array<string, string>
+	 */
+	private static function memberFormulas(array $run): array {
+		return self::isValued($run) ? ['production' => Formulas::VALUED_MEMBER_PRODUCTION] + Formulas::MEMBER : Formulas::MEMBER;
+	}
+
+	/**
+	 * The member's valued entries summed per client contact, contract and
+	 * units kind, in the order they first appear.
+	 *
+	 * @param list<array<string, mixed>> $work lines of the member
+	 * @return list<array{contactId: int, contractRef: ?string, unitsKind: string, units: string, entryCount: int, amountCents: int}>
+	 */
+	private static function valuedGroups(array $work): array {
+		$groups = [];
+		foreach ($work as $line) {
+			if ($line['kind'] !== 'valued_entry') {
+				continue;
+			}
+			$detail = (array)$line['detail'];
+			$ref = isset($detail['contractRef']) ? (string)$detail['contractRef'] : null;
+			$kind = (string)($detail['unitsKind'] ?? 'units');
+			$key = json_encode([$line['contactId'], $ref, $kind], JSON_THROW_ON_ERROR);
+			$groups[$key] ??= ['contactId' => (int)$line['contactId'], 'contractRef' => $ref, 'unitsKind' => $kind,
+				'units' => '0', 'entryCount' => 0, 'amountCents' => 0];
+			$groups[$key]['units'] = self::trim(bcadd($groups[$key]['units'], (string)($detail['units'] ?? '0'), 6));
+			$groups[$key]['entryCount']++;
+			$groups[$key]['amountCents'] += (int)$line['amountCents'];
+		}
+		return array_values($groups);
 	}
 
 	/**
@@ -319,42 +379,133 @@ final class RunService {
 			if ($terms === null) {
 				throw new DomainException('Cooperado sem termos vigentes na competência.');
 			}
-			$base = (int)($result->memberBasesCents[(string)$memberId] ?? 0);
-			$s = $this->settlement->settle(new SettlementInput(
-				taxId: $terms['taxId'],
-				baseCents: $base,
-				workYear: $year,
-				workMonth: $month,
-				dependents: $terms['dependents'],
-				capitalDeductionCents: $terms['capitalDeductionMinor'],
-			), $policy);
-			$other = $s->liquidDiscountCents + $s->advancesCents + $s->capitalDeductionCents;
-			$out[] = [
-				'member_id' => $memberId,
-				'tax_id' => $terms['taxId'],
-				'seconds' => $seconds[$memberId] ?? 0,
-				'shifts' => null,
-				'weight' => $terms['weight'],
-				'dependents' => $terms['dependents'],
-				'production_cents' => $base,
-				'surplus_cents' => (int)($result->surplusSharesCents[(string)$memberId] ?? 0),
-				'frra_cents' => $s->frraCents,
-				'allowance_cents' => $s->allowanceCents,
-				'gross_cents' => $s->grossCents,
-				'taxable_cents' => $s->taxableGrossCents,
-				'inss_cents' => $s->inssCents,
-				'irpf_base_cents' => $s->irpfBaseCents,
-				'irpf_cents' => $s->irpfCents,
-				'other_discounts_cents' => $other,
-				'capital_cents' => $s->capitalDeductionCents,
-				'discounts_cents' => $base - $s->netCents,
-				'net_cents' => $s->netCents,
-				'transfer_cents' => $s->netCents,
-				'tax_year' => $s->taxYear,
-				'tax_month' => $s->taxMonth,
-			];
+			$out[] = $this->settle($memberId, $terms, (int)($result->memberBasesCents[(string)$memberId] ?? 0),
+				(int)($result->surplusSharesCents[(string)$memberId] ?? 0), $seconds[$memberId] ?? 0, null,
+				$year, $month, $policy);
 		}
 		return $out;
+	}
+
+	/**
+	 * Member statements of the valued production entries model: each
+	 * member's production is the sum of its valued entries, settled exactly
+	 * as a distributed base (MemberSettlement, terms of the worked month).
+	 * Hours are information only; shifts count the units of the member's
+	 * entries in shifts when they are whole.
+	 *
+	 * @param array<string, mixed> $assembled
+	 * @return list<array<string, mixed>> lfcp_run_members rows
+	 */
+	private function valuedStatements(string $competence, array $assembled): array {
+		[$year, $month] = array_map('intval', explode('-', $competence));
+		$policy = new SettlementPolicy($assembled['policy']['frraDivisor'], $assembled['policy']['allowancePercent']);
+		$seconds = [];
+		$shifts = [];
+		foreach ($assembled['lines'] as $line) {
+			$memberId = (int)$line['memberId'];
+			if ($line['kind'] === 'work_info') {
+				$seconds[$memberId] = ($seconds[$memberId] ?? 0) + (int)$line['detail']['seconds'];
+			} elseif ($line['kind'] === 'valued_entry' && $line['detail']['unitsKind'] === 'shifts') {
+				$shifts[$memberId] = bcadd($shifts[$memberId] ?? '0', (string)$line['detail']['units'], 6);
+			}
+		}
+		$out = [];
+		foreach ($assembled['valued'] as $memberId => $cents) {
+			$terms = $assembled['members'][$memberId] ?? null;
+			if ($terms === null) {
+				throw new DomainException('Cooperado sem termos vigentes na competência.');
+			}
+			$whole = isset($shifts[$memberId]) && bccomp($shifts[$memberId], bcadd($shifts[$memberId], '0', 0), 6) === 0
+				? (int)bcadd($shifts[$memberId], '0', 0) : null;
+			$out[] = $this->settle((int)$memberId, $terms, (int)$cents, 0, $seconds[$memberId] ?? 0, $whole,
+				$year, $month, $policy);
+		}
+		return $out;
+	}
+
+	/**
+	 * One member's statement row: the base settled with the policy, the
+	 * member terms and the INSS/IRPF tables of the worked month.
+	 *
+	 * @param array{taxId: string, dependents: int, weight: string, capitalDeductionMinor: int} $terms
+	 * @return array<string, mixed> lfcp_run_members row
+	 */
+	private function settle(int $memberId, array $terms, int $base, int $surplus, int $seconds, ?int $shifts,
+		int $year, int $month, SettlementPolicy $policy): array {
+		$s = $this->settlement->settle(new SettlementInput(
+			taxId: $terms['taxId'],
+			baseCents: $base,
+			workYear: $year,
+			workMonth: $month,
+			dependents: $terms['dependents'],
+			capitalDeductionCents: $terms['capitalDeductionMinor'],
+		), $policy);
+		$other = $s->liquidDiscountCents + $s->advancesCents + $s->capitalDeductionCents;
+		return [
+			'member_id' => $memberId,
+			'tax_id' => $terms['taxId'],
+			'seconds' => $seconds,
+			'shifts' => $shifts,
+			'weight' => $terms['weight'],
+			'dependents' => $terms['dependents'],
+			'production_cents' => $base,
+			'surplus_cents' => $surplus,
+			'frra_cents' => $s->frraCents,
+			'allowance_cents' => $s->allowanceCents,
+			'gross_cents' => $s->grossCents,
+			'taxable_cents' => $s->taxableGrossCents,
+			'inss_cents' => $s->inssCents,
+			'irpf_base_cents' => $s->irpfBaseCents,
+			'irpf_cents' => $s->irpfCents,
+			'other_discounts_cents' => $other,
+			'capital_cents' => $s->capitalDeductionCents,
+			'discounts_cents' => $base - $s->netCents,
+			'net_cents' => $s->netCents,
+			'transfer_cents' => $s->netCents,
+			'tax_year' => $s->taxYear,
+			'tax_month' => $s->taxMonth,
+		];
+	}
+
+	/**
+	 * Memory of a valued run: total valued production, entry and member
+	 * counts, the total per source, the informational worked seconds, and
+	 * the distributed and capital totals of the statements.
+	 *
+	 * @param array<string, mixed> $assembled
+	 * @param list<array<string, mixed>> $statements
+	 * @return list<array{indicator: string, value: string, unit: string}>
+	 */
+	private function valuedMemoryRows(array $assembled, array $statements): array {
+		$total = 0;
+		$count = 0;
+		$seconds = 0;
+		$sources = [];
+		foreach ($assembled['lines'] as $line) {
+			if ($line['kind'] === 'valued_entry') {
+				$total += (int)$line['amountCents'];
+				$count++;
+				$source = (string)$line['detail']['source'];
+				$sources[$source] = ($sources[$source] ?? 0) + (int)$line['amountCents'];
+			} elseif ($line['kind'] === 'work_info') {
+				$seconds += (int)$line['detail']['seconds'];
+			}
+		}
+		ksort($sources, SORT_STRING);
+		$rows = [
+			['indicator' => 'valued_production_total', 'value' => (string)$total, 'unit' => 'cents'],
+			['indicator' => 'valued_entry_count', 'value' => (string)$count, 'unit' => 'count'],
+			['indicator' => 'valued_member_count', 'value' => (string)count($statements), 'unit' => 'count'],
+		];
+		foreach ($sources as $source => $cents) {
+			$rows[] = ['indicator' => Formulas::VALUED_SOURCE_PREFIX . $source, 'value' => (string)$cents, 'unit' => 'cents'];
+		}
+		$rows[] = ['indicator' => 'worked_seconds', 'value' => (string)$seconds, 'unit' => 'seconds'];
+		$rows[] = ['indicator' => 'distributed_total',
+			'value' => (string)array_sum(array_column($statements, 'production_cents')), 'unit' => 'cents'];
+		$rows[] = ['indicator' => 'capital_total',
+			'value' => (string)array_sum(array_column($statements, 'capital_cents')), 'unit' => 'cents'];
+		return $rows;
 	}
 
 	/**
