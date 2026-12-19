@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace OCA\LibreFinanceCooperativeProduction\Tests\Unit\Domain\Production;
 
 use OCA\LibreFinanceCooperativeProduction\Domain\Production\InputClassifier;
+use OCA\LibreFinanceCooperativeProduction\Domain\Production\LegacyFields;
 use PHPUnit\Framework\TestCase;
 
 /**
@@ -201,20 +202,59 @@ final class InputClassifierTest extends TestCase {
 		self::assertArrayNotHasKey('adjustments', $plain['lines'][0]);
 	}
 
+	public function testPaidInvoiceWithCustomFieldCompetenceCountsInThatMonth(): void {
+		// Invoice 1 due in March, paid in June; its custom field competence is April: the payment
+		// inherits it (legacy: a document's payments count by the document's values).
+		$doc = self::document(1, 'invoice', self::SERVICES, '2026-03-20', 50000, 0, 'paid', 50000);
+		$payment = self::event('alloc:1', '2026-06-02', 'in', 50000, 1);
+		$document = ['entity' => 'invoice:1'] + LegacyFields::defaults('invoice:1', ['transaction_of_month' => self::MONTH,
+			'discount_percentage' => '10']);
+		$overrides = LegacyFields::merge([], ['document:1' => $document], [], ['event:alloc:1' => $document]);
+		$result = self::classify([$payment], [1 => $doc], [$doc], $overrides);
+		self::assertSame([], $result['blockers']);
+		self::assertSame(['document:1' => 'receipt'], self::kinds($result));
+		self::assertSame('10', $result['receipts'][0]['fixedDiscountPercent']);
+		self::assertSame([
+			['entity' => 'document:1', 'field' => 'competence', 'source' => 'custom_field', 'value' => self::MONTH],
+			['entity' => 'document:1', 'field' => 'discountPercent', 'source' => 'custom_field', 'value' => '10'],
+			['entity' => 'event:alloc:1', 'field' => 'competence', 'source' => 'document_custom_field', 'value' => self::MONTH],
+			['entity' => 'event:alloc:1', 'field' => 'discountPercent', 'source' => 'document_custom_field', 'value' => '10'],
+		], $result['lines'][0]['adjustments']);
+		// Without the inherited competence the June payment is not April money.
+		self::assertSame([], self::kinds(self::classify([$payment], [1 => $doc], [$doc],
+			LegacyFields::merge([], ['document:1' => $document], []))));
+		// The payment journal's own competence wins over the document's.
+		$journal = ['entity' => 'journal:1'] + LegacyFields::defaults('journal:1', ['transaction_of_month' => '2026-06']);
+		self::assertSame([], self::kinds(self::classify([$payment], [1 => $doc], [$doc],
+			LegacyFields::merge([], ['document:1' => $document, 'event:alloc:1' => $journal], [], ['event:alloc:1' => $document]))));
+		// An explicit override of the payment wins over both.
+		$explicit = ['event:alloc:1' => ['competence' => self::MONTH, 'discountPercent' => null, 'treatment' => null,
+			'customerContactId' => null]];
+		$result = self::classify([$payment], [1 => $doc], [$doc],
+			LegacyFields::merge($explicit, ['document:1' => $document, 'event:alloc:1' => $journal], [], ['event:alloc:1' => $document]));
+		self::assertSame(['document:1' => 'receipt'], self::kinds($result));
+		// An invalid document field inherited by its payment blocks once.
+		$bad = ['entity' => 'invoice:1'] + LegacyFields::defaults('invoice:1', ['transaction_of_month' => '2026-13']);
+		$result = self::classify([self::event('alloc:1', '2026-04-02', 'in', 50000, 1)], [1 => $doc], [$doc],
+			LegacyFields::merge([], ['document:1' => $bad], [], ['event:alloc:1' => $bad]));
+		self::assertSame([['code' => 'invalid_custom_field_value', 'reference' => 'invoice:1|transaction_of_month']],
+			$result['blockers']);
+	}
+
 	public function testUnreadableAdjustmentsBlockOnlyWhereTheyMatter(): void {
-		$unknown = ['code' => 'customer_cnpj_unknown', 'reference' => 'journal:6|99888777000166'];
+		$unknown = ['code' => 'customer_cnpj_unknown', 'reference' => 'journal:6|customer_cnpj'];
 		$overrides = [
 			// A customer cost whose customer tax id is unknown: that blocker, not the generic one.
 			'event:journal:6' => ['customerIssue' => $unknown],
 			// An internal expense does not need a customer: no blocker.
-			'event:journal:7' => ['customerIssue' => ['code' => 'customer_cnpj_unknown', 'reference' => 'journal:7|1']],
+			'event:journal:7' => ['customerIssue' => ['code' => 'customer_cnpj_unknown', 'reference' => 'journal:7|customer_cnpj']],
 			// An unknown treatment blocks the month the entry is read for, not other months.
 			'event:journal:8' => ['issues' => [['code' => 'unknown_production_treatment', 'reference' => 'journal:8']]],
 			'event:journal:9' => ['issues' => [['code' => 'unknown_production_treatment', 'reference' => 'journal:9']]],
 			// A production income journal naming an unknown customer never becomes general income.
-			'event:journal:10' => ['customerIssue' => ['code' => 'customer_sector_unresolved', 'reference' => 'journal:10|1|x']],
+			'event:journal:10' => ['customerIssue' => ['code' => 'customer_sector_unresolved', 'reference' => 'journal:10|sector']],
 			// An invoice naming an unknown customer never falls back to the document contact.
-			'document:1' => ['customerIssue' => ['code' => 'customer_cnpj_ambiguous', 'reference' => 'invoice:1|2']],
+			'document:1' => ['customerIssue' => ['code' => 'customer_cnpj_ambiguous', 'reference' => 'invoice:1|customer_cnpj']],
 		];
 		$doc = self::document(1, 'invoice', self::SERVICES, '2026-04-20', 1000, 0, 'paid');
 		$result = self::classify([
@@ -226,8 +266,8 @@ final class InputClassifierTest extends TestCase {
 		], [], [$doc], $overrides);
 		self::assertEqualsCanonicalizing([
 			$unknown,
-			['code' => 'customer_sector_unresolved', 'reference' => 'journal:10|1|x'],
-			['code' => 'customer_cnpj_ambiguous', 'reference' => 'invoice:1|2'],
+			['code' => 'customer_sector_unresolved', 'reference' => 'journal:10|sector'],
+			['code' => 'customer_cnpj_ambiguous', 'reference' => 'invoice:1|customer_cnpj'],
 			['code' => 'unknown_production_treatment', 'reference' => 'journal:8'],
 		], $result['blockers']);
 	}

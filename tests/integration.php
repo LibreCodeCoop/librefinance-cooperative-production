@@ -843,7 +843,8 @@ $cfCalc = $base . '/competences/2027-05/runs';
 $t->checkModule('a cost naming an unknown customer tax id blocks', $a, $app, 'POST', $cfCalc, [], 201,
 	static fn (array $v): bool => ($v['run']['status'] ?? null) === 'blocked'
 		&& array_map(static fn (array $b): string => $b['code'] . ':' . $b['reference'], $v['run']['blockers'] ?? [])
-			=== ['customer_cnpj_unknown:journal:' . $cfCost . '|00000000000191']);
+			=== ['customer_cnpj_unknown:journal:' . $cfCost . '|customer_cnpj']
+		&& !str_contains(json_encode($v['run']['blockers']), '00000000000191'));
 $t->checkModule('an explicit override names the customer of the cost', $a, $app, 'PUT', $base . '/overrides',
 	['entityKind' => 'event', 'entityKey' => 'journal:' . $cfCost, 'customerContactId' => $cfCustomer], 200);
 $adjusted = static fn (array $v, string $key, array $expected): bool => array_map(static fn (array $x): string =>

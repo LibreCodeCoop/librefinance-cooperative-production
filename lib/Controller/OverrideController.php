@@ -55,7 +55,7 @@ final class OverrideController extends ModuleApiController {
 	/**
 	 * Create or replace the production override of a LibreFinance cash event or document
 	 *
-	 * Holds the legacy entry adjustments; an override takes precedence, field by field, over the same adjustment kept in a core custom field. A cash event (payment or standalone journal) counts in the month of its booking date, a document without payment in its due month, unless the override sets the financial competence (at most 3 months away from that date). An entry an approved run read cannot be overridden any more, and a competence cannot be set, changed or cleared when the old, the new or the entry's own month is the revenue month of an approved run; an override that only says distinct is always allowed.
+	 * Holds the legacy entry adjustments; an override takes precedence, field by field, over the same adjustment kept in a core custom field (a payment takes its document's custom fields too), except that distinct never replaces a custom field ignore. A cash event (payment or standalone journal) counts in the month of its booking date, a document without payment in its due month, unless the override or a custom field sets the financial competence (at most 3 months away from that date; a custom field competence further away blocks until an override sets it). An entry an approved run read cannot be overridden any more, and a competence cannot be set, changed or cleared when the old, the new or the entry's own month is the revenue month of an approved run; an override that only says distinct is always allowed.
 	 *
 	 * @param int $spaceId Workspace identifier
 	 * @param string $entityKind event (a cash event key from FinanceApi::cashEvents) or document (a LibreFinance invoice or bill id)

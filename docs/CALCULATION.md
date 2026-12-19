@@ -159,34 +159,48 @@ pairing, below) and the contract customer.
 
 ### Adjustments kept in core custom fields
 
-The data import keeps the legacy entry adjustments as LibreFinance core
-custom fields of sales invoices (`invoice`), bills (`bill`) and journals
-(`journal`). A run reads them through `FinanceApi::customFieldValues`
-(capability `custom_fields.read`; only active, API-visible definitions) for
-every document and journal of the window and applies them as **default
-overrides**: a document's fields to `document:<id>`, a journal's fields to
-every cash event of that journal (`event:<eventKey>`, its own `journal:` event
-or a document payment it carries). The module never reads the legacy system.
-The field keys are fixed by the import (`lib/Domain/Production/LegacyFields.php`):
+The legacy entry adjustments can be kept as LibreFinance core custom fields
+of sales invoices (`invoice`), bills (`bill`) and journals (`journal`),
+set by a data import or by hand. The core data import does not carry
+journal custom fields today: a journal's fields are read when present, and a
+document payment takes its document's fields anyway. A run reads them through
+`FinanceApi::customFieldValues` (capability `custom_fields.read`; only
+active, API-visible definitions) for every document and journal of the
+window and applies them as **default overrides**: a document's fields to
+`document:<id>` and, inherited, to every cash event that pays it (the legacy
+counts a document's payments by the document's Field Studio values); a
+journal's fields to every cash event of that journal (`event:<eventKey>`, its
+own `journal:` event or a document payment it carries). The module never
+reads the legacy system. The field keys are fixed
+(`lib/Domain/Production/LegacyFields.php`):
 
 | Field key | Type | Default override |
 | --- | --- | --- |
 | `transaction_of_month` | text `YYYY-MM` | competence |
 | `discount_percentage` | percent | fixed discount percent (0 or empty: none) |
-| `production_treatment` | select | `Automático (quando recebido)` → none, `Incluir mesmo sem pagamento` → `include_pending`, `Ignorar na produção` → `ignore` (labels compared trimmed, case-insensitive) |
+| `production_treatment` | select | `Automático (quando recebido)` or `automatico` → none, `Incluir mesmo sem pagamento` or `incluir_pendente` → `include_pending`, `Ignorar na produção` or `ignorar` → `ignore` (option labels or keys, compared trimmed, case-insensitive) |
 | `customer_cnpj` | text (CNPJ or CPF, punctuation ignored, alphanumeric CNPJ accepted) | contract customer: the LibreFinance contact with that tax id (`FinanceApi::contactsByTaxIds`, inactive contacts included) |
 | `archive` | boolean | legacy archived flag: `ignore` when `production_treatment` is empty; a filled treatment supersedes it (legacy `Transactions.php:251-255`) |
 | `sector` | text | with `customer_cnpj`, the legacy customer identity was `<cnpj>\|<sector>` (`Transactions.php:229-236`), which no single contact tax id can name: see `customer_sector_unresolved` |
 | `nfse` | — | not used by the production |
 
-Precedence, per field: an explicit module override wins; else the custom
-field; else the entry's own data (booking or due month, document contact,
-no discount, automatic treatment). An explicit override that sets only the
-treatment keeps the custom field competence, and so on.
+Precedence, per field: an explicit module override wins; else the entry's
+own custom field (for a cash event, its journal's); else, for a document
+payment, the document's custom field (unless the document's explicit
+override sets that field); else the entry's own data (booking or due month,
+document contact, no discount, automatic treatment). An explicit override
+that sets only the treatment keeps the custom field competence, and so on.
+The customer comes from the first of these that names a tax id: an unknown
+journal customer never falls back to the document's. One exception: a custom
+field `ignore` (also from `archive`) stays when the explicit override is
+`distinct`, which only acknowledges a duplicate pairing and never counts an
+ignored entry. An override cannot clear a custom field value; to clear one,
+edit (empty) the field on the core entry.
 
 Every counted or excluded line whose document or cash events carry an
 adjustment lists them in `detail.adjustments`: `{entity, field, source,
-value}` with `source` `override` or `custom_field`, so the calculation
+value}` with `source` `override`, `custom_field` (the entity's own) or
+`document_custom_field` (a payment's value inherited from its document), so the calculation
 memory says where each adjustment came from. The applied adjustments are
 part of the lines, hence of the input hash: a custom field changed after a
 calculation makes its approval `inputs_changed`, and one changed after an
@@ -202,8 +216,9 @@ matter:
 | --- | --- |
 | `invalid_custom_field_value` (reference `<kind>:<id>\|<field key>`) | an invalid month, a discount outside (0, 100] or a malformed tax id, on an entry read for the month |
 | `unknown_production_treatment` (reference `<kind>:<id>`) | a treatment label not in the list, on an entry read for the month (it could mean "ignore") |
-| `customer_cnpj_unknown` / `customer_cnpj_ambiguous` (reference `<kind>:<id>\|<tax id>`) | no contact, or more than one, has the tax id, and the customer is needed: a customer cost, a production income journal, a customer receipt of an invoice (never the document contact by accident) |
-| `customer_sector_unresolved` (reference `<kind>:<id>\|<tax id>\|<sector>`) | `customer_cnpj` with a `sector`, when the customer is needed |
+| `customer_cnpj_unknown` / `customer_cnpj_ambiguous` (reference `<kind>:<id>\|customer_cnpj`; tax ids are never written in references) | no contact, or more than one, has the tax id, and the customer is needed: a customer cost, a production income journal, a customer receipt of an invoice (never the document contact by accident) |
+| `customer_sector_unresolved` (reference `<kind>:<id>\|sector`) | `customer_cnpj` with a `sector`, when the customer is needed |
+| `custom_field_competence_out_of_window` (reference: the override key, `document:<id>` or `event:<eventKey>`) | the applied custom field competence (own or inherited) is more than 3 months from the entry's own month (booking month of a cash event, due month of a document): runs read only 3 months around the revenue month, so the runs of that competence would never see the entry. It blocks every run that reads the entry, whatever month it calculates, until an explicit override sets the competence (on the document for a document and the payments that inherit it) |
 
 An explicit override naming the customer resolves the three customer
 blockers. A core without `customFieldValues` adds the warning
@@ -211,7 +226,7 @@ blockers. A core without `customFieldValues` adds the warning
 
 | Line | Rule | Legacy |
 | --- | --- | --- |
-| Competence of a cash event | override (explicit, else core custom field), else the month of its booking date; events are read 3 months before to 3 months after the revenue month, an override for the month whose entry was not read blocks (`override_outside_window`) | `transaction_of_month`, default paid month (`Transactions.php:217-223`) |
+| Competence of a cash event | explicit override, else its journal's custom field, else (a document payment) its document's custom field, else the month of its booking date; events are read 3 months before to 3 months after the revenue month, an override for the month whose entry was not read blocks (`override_outside_window`), a custom field competence more than 3 months from the booking month blocks every run that reads the event (`custom_field_competence_out_of_window`) | `transaction_of_month`, default paid month (`Transactions.php:217-223`); a document's payments take the document's Field Studio values |
 | Document payments | the month's payments of one document are one receipt (`document:<id>`); gross = subtotal × received / total, taxes = withheld × received / total | `'invoice_transaction'` rows, `Movimentacao.php:143-185`; proration of item taxes `:590-612` |
 | Standalone journal, income category | general income; with a customer override on a production category, a customer receipt (fixed discount from the override) | `'transaction'` rows `:109-141`, general income `:323-330` |
 | Expense (journal or bill payment) | customer cost (needs a customer override, else blocks `customer_cost_without_customer`), internal expense, or excluded | `getCustosPorCliente` `:663-691`, `getTotalDispendiosInternos` `:625-644`, customer reference check `:331-350` |
@@ -253,7 +268,7 @@ and:
   `unsupported_currency_precision`, `possible_duplicate_cash`,
   `invalid_custom_field_value`, `unknown_production_treatment`,
   `customer_cnpj_unknown`, `customer_cnpj_ambiguous`,
-  `customer_sector_unresolved`,
+  `customer_sector_unresolved`, `custom_field_competence_out_of_window`,
   `member_terms_missing`, `member_inactive`) or the kernel
   (`no_eligible_receipts`, `administrative_base_unavailable`,
   `fee_above_base`, `customer_costs_above_receipts`, `negative_production`,

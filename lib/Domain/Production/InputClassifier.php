@@ -16,7 +16,9 @@ use OCA\LibreFinanceCooperativeProduction\Domain\Calculation\Decimal;
  * into the kernel inputs: customer receipts and general income, customer cost
  * pools, internal expenses and surplus invoices. Reproduces the selection of
  * the legacy `Movimentacao::loadMovimentacao` (see docs/CALCULATION.md,
- * "Inputs from LibreFinance"): payments count in their own competence, a
+ * "Inputs from LibreFinance"): payments count in their own competence (an
+ * event override, which for a document payment includes the competence
+ * inherited from the document's custom field, else the booking month), a
  * document's payments of the month are grouped, a paid document without any
  * payment and an expense document without any payment count by the
  * document's competence, "include pending" adds the unpaid remainder of a
@@ -171,14 +173,19 @@ final class InputClassifier {
 			$this->dueDocument($document, $override, $payments[$documentId]['cents'] ?? null);
 		}
 
+		$issued = [];
 		foreach ($this->overrides as $key => $override) {
 			if (($override['competence'] ?? null) === $competence && !isset($this->seen[$key])) {
 				$this->blocker('override_outside_window', $key);
 			}
 			if (isset($this->seen[$key])) {
-				// Adjustments that cannot be read safely block the month the entry is read for.
+				// Adjustments that cannot be read safely block the month the entry is read for
+				// (once: a payment inherits its document's issues).
 				foreach ($override['issues'] ?? [] as $issue) {
-					$this->blocker($issue['code'], $issue['reference']);
+					if (!isset($issued[$issue['code'] . '|' . $issue['reference']])) {
+						$issued[$issue['code'] . '|' . $issue['reference']] = true;
+						$this->blocker($issue['code'], $issue['reference']);
+					}
 				}
 			}
 		}
