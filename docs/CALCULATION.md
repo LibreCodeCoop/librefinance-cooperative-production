@@ -165,6 +165,13 @@ For a natural person (CPF), with the LibreCode policy:
 | INSS, IRPF | official tables (`librecodecoop/impostos`) of the work year, or of the payment year for an annual settlement |
 | Net | gross − liquid discounts − advances − INSS − IRPF + allowance + annual FRRA − capital deduction |
 
+Liquid discounts and advances (see "Member deductions" below) reduce the net
+only: they never change the base, the gross, the taxable gross nor the INSS
+and IRPF (legacy `Values::calculaLiquido`). The net may become negative; no
+part of a deduction is carried to another month (the legacy has no
+carry-over either), and the publication refuses a member whose net is not
+positive.
+
 A legal entity (CNPJ) receives the whole base as gross, with no FRRA,
 allowance or withholding. Every value is rounded to cents, ties away from
 zero, before it composes the next one.
@@ -184,8 +191,11 @@ Categories have roles: the production categories of the settings (customer
 income, legacy `AKAUNTING_PARENT_ENTRADAS_CLIENTES_CATEGORY_ID`) and the
 category roles customer costs (`…DISPENDIOS_CLIENTE…`), internal expenses
 (`…DISPENDIOS_INTERNOS…`), surplus (`AKAUNTING_DISTRIBUICAO_SOBRAS_CATEGORY_ID`)
-and capital (`AKAUNTING_CAPITAL_SOCIAL_CATEGORY_ID`). Each configured id is
-the root of a subtree: the category and every descendant carry the role.
+and capital (`AKAUNTING_CAPITAL_SOCIAL_CATEGORY_ID`), and, since 0.8.0, the
+member deduction roles liquid discount (`AKAUNTING_PARENT_DESCONTO_LIQUIDO_CATEGORY_ID`)
+and member advance (`AKAUNTING_ADIANTAMENTO_CATEGORY_ID`), see "Member
+deductions". Each configured id is the root of a subtree: the category and
+every descendant carry the role. Roles never overlap.
 
 Overrides (`lfcp_overrides`, `PUT /overrides`) adjust entries of the
 legacy kind, keyed by core ids: a cash event key (`alloc:`, `hist:`,
@@ -336,7 +346,7 @@ and:
   `invalid_custom_field_value`, `unknown_production_treatment`,
   `customer_cnpj_unknown`, `customer_cnpj_ambiguous`,
   `customer_sector_unresolved`, `competence_out_of_window`,
-  `member_terms_missing`, `member_inactive`) or the kernel
+  `member_terms_missing`, `member_inactive`, `deduction_without_member`) or the kernel
   (`no_eligible_receipts`, `administrative_base_unavailable`,
   `fee_above_base`, `customer_costs_above_receipts`, `negative_production`,
   `mixed_discount_customer`, `no_weighted_hours`, …) refuse the month. A
@@ -347,7 +357,8 @@ and:
 Warnings never block; they are stored with the run (`warnings`) and part
 of its input hash: `tax_year_boundary`, `foreign_currency_event_overridden`,
 `over_appropriated_prior`, `duplicate_cash_acknowledged`,
-`custom_fields_unavailable`.
+`custom_fields_unavailable`, `deduction_member_without_production`,
+`deduction_not_a_member`.
 
 `POST /runs/{id}/approve` assembles the inputs again and refuses with
 `inputs_changed` when the hash differs. When the competence already has an
@@ -425,17 +436,61 @@ rounded half away from zero), the only float boundary
 publication refuses such a run (`tax_year_boundary`, see
 [PUBLICATION.md](PUBLICATION.md#bills)).
 
-`discounts` = production − net, `transfer` = net. `capital` (`capitalCents`)
+`discounts` = production − net, `transfer` = net. `other_discounts` =
+liquid discounts + advances + capital deduction. `capital` (`capitalCents`)
 is the part of `other_discounts` retained as capital (cota parte): the
 capital deduction of the terms; imported runs carry the imported
 `capital` (see [HISTORICAL-CLOSINGS.md](HISTORICAL-CLOSINGS.md#fields)).
 The memory indicator `capital_total` sums it. It changes no other amount.
-Not yet in runs (open; the
-publication publishes what the runs hold, see
-[PUBLICATION.md](PUBLICATION.md#deviations-from-the-legacy)): liquid discounts and advances
-(`atualizaDescontosLiquido`/`atualizaAdiantamentos`,
-`ProducaoCooperativista.php:513-543`) and the annual FRRA payment
-(`applyAnnualFrra`), which the legacy reads from Akaunting documents.
+`liquidDiscountCents` and `advancesCents` are the member's liquid discounts
+and advances (null in statements stored before 0.8.0 and in imported
+runs); the memory indicators `liquid_discount_total` and `advances_total`
+sum them. Not yet in runs (open; the publication publishes what the runs
+hold, see [PUBLICATION.md](PUBLICATION.md#deviations-from-the-legacy)): the
+annual FRRA payment (`applyAnnualFrra`), which the legacy reads from
+Akaunting documents.
+
+### Member deductions
+
+Version 0.8.0 reads the legacy liquid discounts and advances
+(`ProducaoCooperativista::atualizaDescontosLiquido` and
+`atualizaAdiantamentos`, `src/Service/ProducaoCooperativista.php:504-543`,
+helpers in `src/Service/Akaunting/Document/ProducaoCooperativista.php`:
+`updateLiquidDiscounts`/`getLiquidDiscountRows` `:369-458`,
+`atualizaAdiantamentos`/`getAdiantamentosParaCooperados` `:711-766`,
+`insereLiquidDiscounts`/`aplicaAdiantamentos` `:638-781`; net in
+`Document/Values.php::calculaLiquido`). The module reads LibreFinance
+documents and cash events of the run's window (never the legacy system), by
+the category roles `liquidDiscountCategoryIds` and
+`memberAdvanceCategoryIds` (`lib/Domain/Production/MemberDeductions.php`).
+
+| Rule | Legacy | Here |
+| --- | --- | --- |
+| Month | bills whose `transaction_of_month` (Field Studio, else due month) is the revenue month (`getInicioProximoMes`, worked + 1) | the entry's competence as for every other entry: explicit override, else the `transaction_of_month` custom field, else the due month of a bill (booking month of a journal); `ignore` excludes it |
+| Liquid discount: what | bills (`type = bill`) of the descendants of the liquid discount parent category (enabled expense categories, the parent itself excluded), **any status**, not filtered by `archive` | bills of the liquid discount role (the root and its descendants), status draft, issued, partially paid or paid; cancelled ones are excluded lines (`cancelled`) |
+| Liquid discount: whose and how much | each bill note line `Cooperado: <name>, CPF: <digits>[,;] Valor: R$ <amount>` names a member by CPF; the first matching line per bill and member counts (`break`), its `Valor` (comma decimals) is the discount; the bill's own amount and contact (the supplier) are not used | a bill whose contact is a member is wholly that member's discount (its total); otherwise (a supplier's bill) each bill **line** whose description names a member's tax id (`CPF:` or `CNPJ:`, punctuation ignored) is that member's discount, by the line's amount, the first such line per member and bill (LibreFinance documents expose lines, not notes); a bill naming no member is an excluded line (`not_a_member`) |
+| Advance | bills of the advance category (that id only) with status `paid`, `archive = 0`, whose `tax_number` is the member's; amount = the bill amount | bills of the advance role with status `paid` whose contact is the member; amount = the bill total. Unpaid, partially paid, draft and cancelled ones are excluded lines (`unpaid`, `draft`, `cancelled`); one of another contact is excluded (`not_a_member`) with the warning `deduction_not_a_member` |
+| Standalone journals | not read | module extension: a journal (no document) paid out on a role category in the month is a deduction of the member its customer names (explicit override `customerContactId`, or `customer_cnpj` custom field); without one it blocks (`deduction_without_member`, or the custom field's `customer_cnpj_unknown`); an inflow is excluded (`refund`), reversed journals too |
+| Members deducted | only the members settled in the month (with production) | the same: a deduction of a member without a statement in the run is an excluded line (`member_without_production`) with the warning `deduction_member_without_production` |
+| Effect | `liquido = bruto − liquid discount − Σ advances`, then − INSS − IRPF + allowance (natural person), + annual FRRA − capital; INSS and IRPF are computed on the gross (+ annual FRRA) before | the same (`MemberSettlement`); checked against the legacy `Values` vectors (`tests/fixtures/settlement-legacy-v1.json`, random discounts and advances) |
+| Negative net | not prevented | not prevented in the run; the publication refuses it (`member_net_not_positive`) |
+| PDC | one item per discount (`Desconto líquido` or the leaf category name, description `Categoria: …, Número: …, Data: …`, order 10) and one `Adiantamento` per advance (`Número: …, data: …`, order 20) | one negative line per counted deduction: `Desconto líquido - Número: <bill number>, data: <due date>` and `Adiantamento - Número: …, data: …` (`Lançamento: <journal id>` for a journal), see [PUBLICATION.md](PUBLICATION.md#bills) |
+
+Every document or journal of a role read in the month is a line of the
+calculation memory: kind `liquid_discount` or `member_advance` (counted:
+`memberId`, `documentId` or `journalId` and `eventKeys`, `contactId`, the
+amount, `detail.number`, `dueOn`, `status`, `lineNo` for a supplier's bill
+line) or `excluded` with the reason. The member statement
+(`GET /runs/{id}/members/{memberId}`) lists the member's ones under
+`deductions` (the `work` lines are the hours only). The lines are part of
+the input hash: a deduction changed after a calculation makes its approval
+`inputs_changed`; after an approval, a new run. As for every entry read by
+an approved run, overrides of a counted deduction are closed
+(`competence_closed`); excluded `draft`, `cancelled` and `unpaid` lines do
+not count as read. The roles are in the hash only when configured, so runs
+of workspaces without them keep their earlier hash. Historical closings are
+unaffected (their `discounts` stay as imported). The valued production
+entries model does not read deductions.
 
 ## Valued production entries model
 
