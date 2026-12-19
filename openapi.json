@@ -20,6 +20,63 @@
             }
         },
         "schemas": {
+            "CustomerMapping": {
+                "type": "object",
+                "required": [
+                    "id",
+                    "source",
+                    "externalId",
+                    "externalName",
+                    "contactId",
+                    "updatedBy",
+                    "updatedAt"
+                ],
+                "properties": {
+                    "id": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "source": {
+                        "type": "string",
+                        "enum": [
+                            "csv",
+                            "kimai"
+                        ]
+                    },
+                    "externalId": {
+                        "type": "string"
+                    },
+                    "externalName": {
+                        "type": "string",
+                        "nullable": true
+                    },
+                    "contactId": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "updatedBy": {
+                        "type": "string"
+                    },
+                    "updatedAt": {
+                        "type": "integer",
+                        "format": "int64"
+                    }
+                }
+            },
+            "CustomerMappingList": {
+                "type": "object",
+                "required": [
+                    "mappings"
+                ],
+                "properties": {
+                    "mappings": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/CustomerMapping"
+                        }
+                    }
+                }
+            },
             "Error": {
                 "type": "object",
                 "required": [
@@ -28,6 +85,384 @@
                 "properties": {
                     "error": {
                         "type": "string"
+                    }
+                }
+            },
+            "HoursBatch": {
+                "type": "object",
+                "required": [
+                    "id",
+                    "source",
+                    "rowCount",
+                    "entryCount",
+                    "skippedCount",
+                    "totalSeconds",
+                    "createdBy",
+                    "createdAt"
+                ],
+                "properties": {
+                    "id": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "source": {
+                        "type": "string",
+                        "enum": [
+                            "csv",
+                            "kimai"
+                        ]
+                    },
+                    "rowCount": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "entryCount": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "skippedCount": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "totalSeconds": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "createdBy": {
+                        "type": "string"
+                    },
+                    "createdAt": {
+                        "type": "integer",
+                        "format": "int64"
+                    }
+                }
+            },
+            "HoursCustomer": {
+                "type": "object",
+                "required": [
+                    "contactId",
+                    "seconds",
+                    "contractedSeconds",
+                    "contractSource"
+                ],
+                "properties": {
+                    "contactId": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "seconds": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "contractedSeconds": {
+                        "type": "integer",
+                        "format": "int64",
+                        "nullable": true
+                    },
+                    "contractSource": {
+                        "type": "string",
+                        "nullable": true,
+                        "enum": [
+                            "manual",
+                            "kimai"
+                        ]
+                    }
+                }
+            },
+            "HoursImport": {
+                "type": "object",
+                "required": [
+                    "batchId",
+                    "competence",
+                    "source",
+                    "rowCount",
+                    "entryCount",
+                    "skippedCount",
+                    "totalSeconds",
+                    "replacedRows",
+                    "contractedCustomers"
+                ],
+                "properties": {
+                    "batchId": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "competence": {
+                        "type": "string"
+                    },
+                    "source": {
+                        "type": "string",
+                        "enum": [
+                            "csv",
+                            "kimai"
+                        ]
+                    },
+                    "rowCount": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "entryCount": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "skippedCount": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "totalSeconds": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "replacedRows": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "contractedCustomers": {
+                        "type": "integer",
+                        "format": "int64",
+                        "nullable": true
+                    }
+                }
+            },
+            "HoursMember": {
+                "type": "object",
+                "required": [
+                    "memberId",
+                    "seconds"
+                ],
+                "properties": {
+                    "memberId": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "seconds": {
+                        "type": "integer",
+                        "format": "int64"
+                    }
+                }
+            },
+            "HoursRow": {
+                "type": "object",
+                "required": [
+                    "memberId",
+                    "contactId",
+                    "source",
+                    "seconds",
+                    "entryCount",
+                    "batchId"
+                ],
+                "properties": {
+                    "memberId": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "contactId": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "source": {
+                        "type": "string",
+                        "enum": [
+                            "csv",
+                            "kimai"
+                        ]
+                    },
+                    "seconds": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "entryCount": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "batchId": {
+                        "type": "integer",
+                        "format": "int64"
+                    }
+                }
+            },
+            "HoursSummary": {
+                "type": "object",
+                "required": [
+                    "competence",
+                    "closed",
+                    "totalSeconds",
+                    "batches",
+                    "members",
+                    "customers",
+                    "rows"
+                ],
+                "properties": {
+                    "competence": {
+                        "type": "string"
+                    },
+                    "closed": {
+                        "type": "boolean"
+                    },
+                    "totalSeconds": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "batches": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/HoursBatch"
+                        }
+                    },
+                    "members": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/HoursMember"
+                        }
+                    },
+                    "customers": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/HoursCustomer"
+                        }
+                    },
+                    "rows": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/HoursRow"
+                        }
+                    }
+                }
+            },
+            "ImportError": {
+                "type": "object",
+                "required": [
+                    "error"
+                ],
+                "properties": {
+                    "error": {
+                        "type": "string"
+                    },
+                    "errors": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/ImportErrorRow"
+                        }
+                    }
+                }
+            },
+            "ImportErrorRow": {
+                "type": "object",
+                "required": [
+                    "row",
+                    "column",
+                    "code"
+                ],
+                "properties": {
+                    "row": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "column": {
+                        "type": "string",
+                        "nullable": true
+                    },
+                    "code": {
+                        "type": "string"
+                    },
+                    "reference": {
+                        "type": "string"
+                    }
+                }
+            },
+            "KimaiLink": {
+                "type": "object",
+                "required": [
+                    "memberId",
+                    "kimaiUser",
+                    "updatedBy",
+                    "updatedAt"
+                ],
+                "properties": {
+                    "memberId": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "kimaiUser": {
+                        "type": "string"
+                    },
+                    "updatedBy": {
+                        "type": "string"
+                    },
+                    "updatedAt": {
+                        "type": "integer",
+                        "format": "int64"
+                    }
+                }
+            },
+            "KimaiLinkList": {
+                "type": "object",
+                "required": [
+                    "links"
+                ],
+                "properties": {
+                    "links": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/KimaiLink"
+                        }
+                    }
+                }
+            },
+            "KimaiLinkResult": {
+                "type": "object",
+                "required": [
+                    "memberId",
+                    "kimaiUser"
+                ],
+                "properties": {
+                    "memberId": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "kimaiUser": {
+                        "type": "string",
+                        "nullable": true
+                    }
+                }
+            },
+            "KimaiSettings": {
+                "type": "object",
+                "required": [
+                    "configured",
+                    "baseUrl",
+                    "userField",
+                    "tokenSet",
+                    "updatedBy",
+                    "updatedAt"
+                ],
+                "properties": {
+                    "configured": {
+                        "type": "boolean"
+                    },
+                    "baseUrl": {
+                        "type": "string",
+                        "nullable": true
+                    },
+                    "userField": {
+                        "type": "string",
+                        "enum": [
+                            "id",
+                            "username",
+                            "accountNumber"
+                        ]
+                    },
+                    "tokenSet": {
+                        "type": "boolean"
+                    },
+                    "updatedBy": {
+                        "type": "string",
+                        "nullable": true
+                    },
+                    "updatedAt": {
+                        "type": "integer",
+                        "format": "int64",
+                        "nullable": true
                     }
                 }
             },
@@ -280,6 +715,1437 @@
         }
     },
     "paths": {
+        "/index.php/apps/librefinance_coop_production/api/spaces/{spaceId}/customer-mappings": {
+            "get": {
+                "operationId": "customer_mapping-index",
+                "summary": "List the mappings of external customers to LibreFinance contacts",
+                "tags": [
+                    "customer_mapping"
+                ],
+                "security": [
+                    {
+                        "bearer_auth": []
+                    },
+                    {
+                        "basic_auth": []
+                    }
+                ],
+                "parameters": [
+                    {
+                        "name": "spaceId",
+                        "in": "path",
+                        "description": "Workspace identifier",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    {
+                        "name": "source",
+                        "in": "query",
+                        "description": "Only the mappings of this source: csv or kimai",
+                        "schema": {
+                            "type": "string",
+                            "nullable": true,
+                            "default": null
+                        }
+                    },
+                    {
+                        "name": "OCS-APIRequest",
+                        "in": "header",
+                        "description": "Required to be true for the API request to pass",
+                        "required": true,
+                        "schema": {
+                            "type": "boolean",
+                            "default": true
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Mappings ordered by source and external ID",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/CustomerMappingList"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Authentication required",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "anyOf": [
+                                        {
+                                            "$ref": "#/components/schemas/Error"
+                                        },
+                                        {
+                                            "type": "object",
+                                            "required": [
+                                                "message"
+                                            ],
+                                            "properties": {
+                                                "message": {
+                                                    "type": "string"
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Manager role required or module disabled",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Workspace or module not found",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Invalid source",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "put": {
+                "operationId": "customer_mapping-save",
+                "summary": "Map an external customer to an active LibreFinance contact, replacing its previous mapping",
+                "tags": [
+                    "customer_mapping"
+                ],
+                "security": [
+                    {
+                        "bearer_auth": []
+                    },
+                    {
+                        "basic_auth": []
+                    }
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "required": [
+                                    "source",
+                                    "externalId",
+                                    "contactId"
+                                ],
+                                "properties": {
+                                    "source": {
+                                        "type": "string",
+                                        "description": "csv (the CSV customer_ref) or kimai (the numeric Kimai customer ID)"
+                                    },
+                                    "externalId": {
+                                        "type": "string",
+                                        "description": "External customer reference, at most 64 characters"
+                                    },
+                                    "contactId": {
+                                        "type": "integer",
+                                        "format": "int64",
+                                        "description": "Active LibreFinance contact of the workspace"
+                                    },
+                                    "externalName": {
+                                        "type": "string",
+                                        "nullable": true,
+                                        "default": null,
+                                        "description": "Optional label of the external customer, at most 255 characters"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "spaceId",
+                        "in": "path",
+                        "description": "Workspace identifier",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    {
+                        "name": "OCS-APIRequest",
+                        "in": "header",
+                        "description": "Required to be true for the API request to pass",
+                        "required": true,
+                        "schema": {
+                            "type": "boolean",
+                            "default": true
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Mapping saved",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/CustomerMapping"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Authentication required",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "anyOf": [
+                                        {
+                                            "$ref": "#/components/schemas/Error"
+                                        },
+                                        {
+                                            "type": "object",
+                                            "required": [
+                                                "message"
+                                            ],
+                                            "properties": {
+                                                "message": {
+                                                    "type": "string"
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Manager role required or module disabled",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Workspace, module or contact not found",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "Concurrent first save",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Invalid source, external ID or name",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/index.php/apps/librefinance_coop_production/api/spaces/{spaceId}/customer-mappings/{mappingId}": {
+            "delete": {
+                "operationId": "customer_mapping-delete",
+                "summary": "Remove a customer mapping",
+                "tags": [
+                    "customer_mapping"
+                ],
+                "security": [
+                    {
+                        "bearer_auth": []
+                    },
+                    {
+                        "basic_auth": []
+                    }
+                ],
+                "parameters": [
+                    {
+                        "name": "spaceId",
+                        "in": "path",
+                        "description": "Workspace identifier",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    {
+                        "name": "mappingId",
+                        "in": "path",
+                        "description": "Mapping identifier",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    {
+                        "name": "OCS-APIRequest",
+                        "in": "header",
+                        "description": "Required to be true for the API request to pass",
+                        "required": true,
+                        "schema": {
+                            "type": "boolean",
+                            "default": true
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Mapping removed; stored hours keep their contact",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "type": "object",
+                                    "required": [
+                                        "deleted"
+                                    ],
+                                    "properties": {
+                                        "deleted": {
+                                            "type": "boolean"
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Authentication required",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "anyOf": [
+                                        {
+                                            "$ref": "#/components/schemas/Error"
+                                        },
+                                        {
+                                            "type": "object",
+                                            "required": [
+                                                "message"
+                                            ],
+                                            "properties": {
+                                                "message": {
+                                                    "type": "string"
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Manager role required or module disabled",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Workspace, module or mapping not found",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/index.php/apps/librefinance_coop_production/api/spaces/{spaceId}/hours/{competence}": {
+            "get": {
+                "operationId": "hours-show",
+                "summary": "Worked hours of a competence per member and customer, with the contracted hours per customer",
+                "tags": [
+                    "hours"
+                ],
+                "security": [
+                    {
+                        "bearer_auth": []
+                    },
+                    {
+                        "basic_auth": []
+                    }
+                ],
+                "parameters": [
+                    {
+                        "name": "spaceId",
+                        "in": "path",
+                        "description": "Workspace identifier",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    {
+                        "name": "competence",
+                        "in": "path",
+                        "description": "Worked competence YYYY-MM",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "OCS-APIRequest",
+                        "in": "header",
+                        "description": "Required to be true for the API request to pass",
+                        "required": true,
+                        "schema": {
+                            "type": "boolean",
+                            "default": true
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Totals per member and per customer, the stored rows per source and the current batch of each source",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HoursSummary"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Authentication required",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "anyOf": [
+                                        {
+                                            "$ref": "#/components/schemas/Error"
+                                        },
+                                        {
+                                            "type": "object",
+                                            "required": [
+                                                "message"
+                                            ],
+                                            "properties": {
+                                                "message": {
+                                                    "type": "string"
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Manager role required or module disabled",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Workspace or module not found",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Invalid competence",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/index.php/apps/librefinance_coop_production/api/spaces/{spaceId}/hours/{competence}/csv": {
+            "post": {
+                "operationId": "hours-import-csv",
+                "summary": "Import the worked hours of a competence from CSV, replacing the competence's CSV rows",
+                "description": "The CSV comes as the `csv` text (JSON body) or as a multipart `file`. Header columns, one of each pair: member_id or member_tax_id; customer_contact_id or customer_ref (mapped external customer of source csv); date (YYYY-MM-DD) or competence (YYYY-MM); seconds or duration (h:mm or h:mm:ss). Delimiter comma, semicolon or tab. Any invalid row refuses the whole file.",
+                "tags": [
+                    "hours"
+                ],
+                "security": [
+                    {
+                        "bearer_auth": []
+                    },
+                    {
+                        "basic_auth": []
+                    }
+                ],
+                "requestBody": {
+                    "required": false,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "csv": {
+                                        "type": "string",
+                                        "nullable": true,
+                                        "default": null,
+                                        "description": "CSV text, at most 5 MiB and 50000 rows; omit to send a multipart file"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "spaceId",
+                        "in": "path",
+                        "description": "Workspace identifier",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    {
+                        "name": "competence",
+                        "in": "path",
+                        "description": "Worked competence YYYY-MM; every row must fall in it",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "OCS-APIRequest",
+                        "in": "header",
+                        "description": "Required to be true for the API request to pass",
+                        "required": true,
+                        "schema": {
+                            "type": "boolean",
+                            "default": true
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "Hours stored; earlier CSV rows of the competence replaced",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HoursImport"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Authentication required",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "anyOf": [
+                                        {
+                                            "$ref": "#/components/schemas/Error"
+                                        },
+                                        {
+                                            "type": "object",
+                                            "required": [
+                                                "message"
+                                            ],
+                                            "properties": {
+                                                "message": {
+                                                    "type": "string"
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Manager role required or module disabled",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Workspace or module not found",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "Competence closed or concurrent import",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Invalid competence or file; errors lists each rejected row (header = row 1) with its column and code",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ImportError"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/index.php/apps/librefinance_coop_production/api/spaces/{spaceId}/hours/{competence}/kimai": {
+            "post": {
+                "operationId": "hours-import-kimai",
+                "summary": "Import the worked hours of a competence from Kimai, replacing the competence's Kimai rows",
+                "description": "Fetches every finished timesheet that begins in the competence. Kimai users are matched to members through their links, Kimai customers to contacts through the kimai customer mappings; any unlinked user or unmapped customer refuses the import. As the legacy ETL, entries of external customers count only on projects with a time budget that are active in the month (the others are counted as skipped); internal customers count every project.",
+                "tags": [
+                    "hours"
+                ],
+                "security": [
+                    {
+                        "bearer_auth": []
+                    },
+                    {
+                        "basic_auth": []
+                    }
+                ],
+                "requestBody": {
+                    "required": false,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "contracted": {
+                                        "type": "boolean",
+                                        "default": true,
+                                        "description": "Also derive the contracted hours of the imported external customers from the Kimai time budgets and worked time, per project as the legacy ETL (a manual contract of the same customer takes precedence)"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "spaceId",
+                        "in": "path",
+                        "description": "Workspace identifier",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    {
+                        "name": "competence",
+                        "in": "path",
+                        "description": "Worked competence YYYY-MM",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "OCS-APIRequest",
+                        "in": "header",
+                        "description": "Required to be true for the API request to pass",
+                        "required": true,
+                        "schema": {
+                            "type": "boolean",
+                            "default": true
+                        }
+                    }
+                ],
+                "responses": {
+                    "201": {
+                        "description": "Hours stored; earlier Kimai rows of the competence replaced",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HoursImport"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Authentication required",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "anyOf": [
+                                        {
+                                            "$ref": "#/components/schemas/Error"
+                                        },
+                                        {
+                                            "type": "object",
+                                            "required": [
+                                                "message"
+                                            ],
+                                            "properties": {
+                                                "message": {
+                                                    "type": "string"
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Manager role required or module disabled",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Workspace or module not found",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "Competence closed or concurrent import",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "502": {
+                        "description": "Kimai unreachable, refused the token or answered an invalid response",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Invalid competence, Kimai not configured, or rejected timesheets (row = Kimai timesheet ID, reference = Kimai user or customer ID)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/ImportError"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/index.php/apps/librefinance_coop_production/api/spaces/{spaceId}/hours/{competence}/contracted": {
+            "put": {
+                "operationId": "hours-save-contracted",
+                "summary": "Replace the manually contracted hours per customer of a competence",
+                "tags": [
+                    "hours"
+                ],
+                "security": [
+                    {
+                        "bearer_auth": []
+                    },
+                    {
+                        "basic_auth": []
+                    }
+                ],
+                "requestBody": {
+                    "required": false,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "contracts": {
+                                        "type": "array",
+                                        "default": [],
+                                        "description": "Contracted seconds per active customer contact, at most 500; an empty list removes the manual contracts. A Kimai-derived contract of the same customer is kept, shadowed by the manual one, and applies again once the manual one is removed",
+                                        "items": {
+                                            "type": "object",
+                                            "required": [
+                                                "contactId",
+                                                "seconds"
+                                            ],
+                                            "properties": {
+                                                "contactId": {
+                                                    "type": "integer",
+                                                    "format": "int64"
+                                                },
+                                                "seconds": {
+                                                    "type": "integer",
+                                                    "format": "int64"
+                                                }
+                                            }
+                                        }
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "spaceId",
+                        "in": "path",
+                        "description": "Workspace identifier",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    {
+                        "name": "competence",
+                        "in": "path",
+                        "description": "Worked competence YYYY-MM",
+                        "required": true,
+                        "schema": {
+                            "type": "string"
+                        }
+                    },
+                    {
+                        "name": "OCS-APIRequest",
+                        "in": "header",
+                        "description": "Required to be true for the API request to pass",
+                        "required": true,
+                        "schema": {
+                            "type": "boolean",
+                            "default": true
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Contracts saved; the competence summary",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/HoursSummary"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Authentication required",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "anyOf": [
+                                        {
+                                            "$ref": "#/components/schemas/Error"
+                                        },
+                                        {
+                                            "type": "object",
+                                            "required": [
+                                                "message"
+                                            ],
+                                            "properties": {
+                                                "message": {
+                                                    "type": "string"
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Manager role required or module disabled",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Workspace, module or contact not found",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "Competence closed or concurrent change",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Invalid competence or contract",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/index.php/apps/librefinance_coop_production/api/spaces/{spaceId}/kimai": {
+            "get": {
+                "operationId": "kimai-show",
+                "summary": "Get the Kimai connection of a workspace; the API token is never returned",
+                "tags": [
+                    "kimai"
+                ],
+                "security": [
+                    {
+                        "bearer_auth": []
+                    },
+                    {
+                        "basic_auth": []
+                    }
+                ],
+                "parameters": [
+                    {
+                        "name": "spaceId",
+                        "in": "path",
+                        "description": "Workspace identifier",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    {
+                        "name": "OCS-APIRequest",
+                        "in": "header",
+                        "description": "Required to be true for the API request to pass",
+                        "required": true,
+                        "schema": {
+                            "type": "boolean",
+                            "default": true
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Base URL, member link field and whether a token is stored",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/KimaiSettings"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Authentication required",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "anyOf": [
+                                        {
+                                            "$ref": "#/components/schemas/Error"
+                                        },
+                                        {
+                                            "type": "object",
+                                            "required": [
+                                                "message"
+                                            ],
+                                            "properties": {
+                                                "message": {
+                                                    "type": "string"
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Manager role required or module disabled",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Workspace or module not found",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    }
+                }
+            },
+            "put": {
+                "operationId": "kimai-update",
+                "summary": "Save the Kimai connection of a workspace",
+                "tags": [
+                    "kimai"
+                ],
+                "security": [
+                    {
+                        "bearer_auth": []
+                    },
+                    {
+                        "basic_auth": []
+                    }
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "required": [
+                                    "baseUrl"
+                                ],
+                                "properties": {
+                                    "baseUrl": {
+                                        "type": "string",
+                                        "description": "HTTPS address of the Kimai installation, without /api, query or credentials"
+                                    },
+                                    "userField": {
+                                        "type": "string",
+                                        "default": "id",
+                                        "description": "Kimai user attribute stored in the member links: id, username or accountNumber"
+                                    },
+                                    "token": {
+                                        "type": "string",
+                                        "nullable": true,
+                                        "default": null,
+                                        "description": "Kimai API token, stored encrypted in the Nextcloud credentials manager; null keeps the stored token (refused with kimai_token_required when the base URL changes while a token is stored), an empty string removes it"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "spaceId",
+                        "in": "path",
+                        "description": "Workspace identifier",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    {
+                        "name": "OCS-APIRequest",
+                        "in": "header",
+                        "description": "Required to be true for the API request to pass",
+                        "required": true,
+                        "schema": {
+                            "type": "boolean",
+                            "default": true
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Connection saved",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/KimaiSettings"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Authentication required",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "anyOf": [
+                                        {
+                                            "$ref": "#/components/schemas/Error"
+                                        },
+                                        {
+                                            "type": "object",
+                                            "required": [
+                                                "message"
+                                            ],
+                                            "properties": {
+                                                "message": {
+                                                    "type": "string"
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Manager role required or module disabled",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Workspace or module not found",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "Concurrent first save",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Invalid base URL, user field or token, or a new base URL without a token",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/index.php/apps/librefinance_coop_production/api/spaces/{spaceId}/kimai/links": {
+            "get": {
+                "operationId": "kimai-links",
+                "summary": "List the links of members to Kimai users",
+                "tags": [
+                    "kimai"
+                ],
+                "security": [
+                    {
+                        "bearer_auth": []
+                    },
+                    {
+                        "basic_auth": []
+                    }
+                ],
+                "parameters": [
+                    {
+                        "name": "spaceId",
+                        "in": "path",
+                        "description": "Workspace identifier",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    {
+                        "name": "OCS-APIRequest",
+                        "in": "header",
+                        "description": "Required to be true for the API request to pass",
+                        "required": true,
+                        "schema": {
+                            "type": "boolean",
+                            "default": true
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Links ordered by member",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/KimaiLinkList"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Authentication required",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "anyOf": [
+                                        {
+                                            "$ref": "#/components/schemas/Error"
+                                        },
+                                        {
+                                            "type": "object",
+                                            "required": [
+                                                "message"
+                                            ],
+                                            "properties": {
+                                                "message": {
+                                                    "type": "string"
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Manager role required or module disabled",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Workspace or module not found",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/index.php/apps/librefinance_coop_production/api/spaces/{spaceId}/members/{memberId}/kimai": {
+            "put": {
+                "operationId": "kimai-link",
+                "summary": "Link a member to a Kimai user, or remove the link",
+                "tags": [
+                    "kimai"
+                ],
+                "security": [
+                    {
+                        "bearer_auth": []
+                    },
+                    {
+                        "basic_auth": []
+                    }
+                ],
+                "requestBody": {
+                    "required": false,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "kimaiUser": {
+                                        "type": "string",
+                                        "nullable": true,
+                                        "default": null,
+                                        "description": "Value of the configured Kimai user field (id, username or accountNumber), at most 190 characters; null removes the link"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "spaceId",
+                        "in": "path",
+                        "description": "Workspace identifier",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    {
+                        "name": "memberId",
+                        "in": "path",
+                        "description": "Cooperative member identifier",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    {
+                        "name": "OCS-APIRequest",
+                        "in": "header",
+                        "description": "Required to be true for the API request to pass",
+                        "required": true,
+                        "schema": {
+                            "type": "boolean",
+                            "default": true
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Link saved or removed",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/KimaiLinkResult"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Authentication required",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "anyOf": [
+                                        {
+                                            "$ref": "#/components/schemas/Error"
+                                        },
+                                        {
+                                            "type": "object",
+                                            "required": [
+                                                "message"
+                                            ],
+                                            "properties": {
+                                                "message": {
+                                                    "type": "string"
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Manager role required or module disabled",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Workspace, module or member not found",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "Kimai user already linked to another member",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Invalid Kimai user",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
         "/index.php/apps/librefinance_coop_production/api/spaces/{spaceId}/members": {
             "get": {
                 "operationId": "member-index",

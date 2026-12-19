@@ -1,0 +1,58 @@
+<?php
+/**
+ * SPDX-FileCopyrightText: 2026 LibreCode Coop and contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+declare(strict_types=1);
+
+namespace OCA\LibreFinanceCooperativeProduction\Domain\Hours;
+
+/**
+ * Precedence of the contracted hours stored per competence and customer
+ * (lfcp_contracted_hours). No I/O.
+ *
+ * A customer can have one contract per source: `manual` (entered by a
+ * manager) and `kimai` (derived at the Kimai import, {@see LegacyHoursRules::contracts}).
+ * The manual one takes precedence; the Kimai one is kept underneath, so
+ * clearing the manual contract brings the Kimai one back without a new import.
+ */
+final class ContractedHours {
+	public const MANUAL = 'manual';
+	public const KIMAI = 'kimai';
+
+	/**
+	 * Effective contract per contact.
+	 *
+	 * @param list<array<string, mixed>> $rows stored rows with contact_id, source and seconds
+	 * @return array<int, array{seconds: int, source: 'manual'|'kimai'}> contact ID → contract, ordered by contact ID
+	 */
+	public static function effective(array $rows): array {
+		$effective = [];
+		foreach ($rows as $row) {
+			$contactId = (int)$row['contact_id'];
+			$source = (string)$row['source'] === self::KIMAI ? self::KIMAI : self::MANUAL;
+			if (isset($effective[$contactId]) && $effective[$contactId]['source'] === self::MANUAL) {
+				continue;
+			}
+			$effective[$contactId] = ['seconds' => (int)$row['seconds'], 'source' => $source];
+		}
+		ksort($effective);
+		return $effective;
+	}
+
+	/**
+	 * Contracted seconds per contact for the calculation kernel: the effective
+	 * contracts, and for an internal contact with hours but no stored contract
+	 * the competence's total on all internal contacts
+	 * ({@see LegacyHoursRules::internalContracts}).
+	 *
+	 * @param array<int, array{seconds: int, source: string}> $effective from {@see self::effective}
+	 * @param array<int, int> $secondsByContact contact ID → worked seconds of the competence
+	 * @param array<int, true> $internal internal contact IDs
+	 * @return array<int, int> contact ID → contracted seconds
+	 */
+	public static function forKernel(array $effective, array $secondsByContact, array $internal): array {
+		$contracts = array_map(static fn (array $c): int => $c['seconds'], $effective);
+		return $contracts + LegacyHoursRules::internalContracts($secondsByContact, $internal);
+	}
+}

@@ -10,6 +10,7 @@ namespace OCA\LibreFinanceCooperativeProduction\Controller;
 use DomainException;
 use OCA\LibreFinance\PublicAPI\FinanceApi;
 use OCA\LibreFinanceCooperativeProduction\AppInfo\Application;
+use OCA\LibreFinanceCooperativeProduction\Domain\Hours\ImportErrors;
 use OCP\AppFramework\Controller;
 use OCP\AppFramework\Http\JSONResponse;
 use OCP\IRequest;
@@ -42,6 +43,8 @@ abstract class ModuleApiController extends Controller {
 				throw new DomainException('authentication_required');
 			}
 			return new JSONResponse($work($uid), $status);
+		} catch (ImportErrors $e) {
+			return new JSONResponse(['error' => $e->getMessage(), 'errors' => $e->errors], 422);
 		} catch (DomainException $e) {
 			$code = $e->getMessage();
 			return new JSONResponse(['error' => $code], self::status($code));
@@ -53,8 +56,10 @@ abstract class ModuleApiController extends Controller {
 			'authentication_required' => 401,
 			'permission_denied', 'module_disabled' => 403,
 			'space_not_found', 'module_not_found', 'contact_not_found', 'category_not_found',
-			'member_not_found', 'member_version_not_found' => 404,
-			'member_conflict', 'version_not_after_latest', 'concurrent_change' => 409,
+			'member_not_found', 'member_version_not_found', 'mapping_not_found' => 404,
+			'member_conflict', 'version_not_after_latest', 'concurrent_change', 'competence_closed',
+			'kimai_user_conflict' => 409,
+			'kimai_request_failed', 'kimai_unauthorized', 'kimai_invalid_response', 'kimai_too_many_pages' => 502,
 			default => 422,
 		};
 	}

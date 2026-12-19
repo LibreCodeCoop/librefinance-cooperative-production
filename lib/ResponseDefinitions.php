@@ -71,6 +71,111 @@ namespace OCA\LibreFinanceCooperativeProduction;
  *     version: LibreFinanceCooperativeProductionMemberVersion,
  *     active: bool,
  * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionImportErrorRow = array{
+ *     row: int,
+ *     column: ?string,
+ *     code: string,
+ *     reference?: string,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionImportError = array{
+ *     error: string,
+ *     errors?: list<LibreFinanceCooperativeProductionImportErrorRow>,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionHoursImport = array{
+ *     batchId: int,
+ *     competence: string,
+ *     source: 'csv'|'kimai',
+ *     rowCount: int,
+ *     entryCount: int,
+ *     skippedCount: int,
+ *     totalSeconds: int,
+ *     replacedRows: int,
+ *     contractedCustomers: ?int,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionHoursBatch = array{
+ *     id: int,
+ *     source: 'csv'|'kimai',
+ *     rowCount: int,
+ *     entryCount: int,
+ *     skippedCount: int,
+ *     totalSeconds: int,
+ *     createdBy: string,
+ *     createdAt: int,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionHoursRow = array{
+ *     memberId: int,
+ *     contactId: int,
+ *     source: 'csv'|'kimai',
+ *     seconds: int,
+ *     entryCount: int,
+ *     batchId: int,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionHoursMember = array{
+ *     memberId: int,
+ *     seconds: int,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionHoursCustomer = array{
+ *     contactId: int,
+ *     seconds: int,
+ *     contractedSeconds: ?int,
+ *     contractSource: 'manual'|'kimai'|null,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionHoursSummary = array{
+ *     competence: string,
+ *     closed: bool,
+ *     totalSeconds: int,
+ *     batches: list<LibreFinanceCooperativeProductionHoursBatch>,
+ *     members: list<LibreFinanceCooperativeProductionHoursMember>,
+ *     customers: list<LibreFinanceCooperativeProductionHoursCustomer>,
+ *     rows: list<LibreFinanceCooperativeProductionHoursRow>,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionCustomerMapping = array{
+ *     id: int,
+ *     source: 'csv'|'kimai',
+ *     externalId: string,
+ *     externalName: ?string,
+ *     contactId: int,
+ *     updatedBy: string,
+ *     updatedAt: int,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionCustomerMappingList = array{
+ *     mappings: list<LibreFinanceCooperativeProductionCustomerMapping>,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionKimaiSettings = array{
+ *     configured: bool,
+ *     baseUrl: ?string,
+ *     userField: 'id'|'username'|'accountNumber',
+ *     tokenSet: bool,
+ *     updatedBy: ?string,
+ *     updatedAt: ?int,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionKimaiLink = array{
+ *     memberId: int,
+ *     kimaiUser: string,
+ *     updatedBy: string,
+ *     updatedAt: int,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionKimaiLinkList = array{
+ *     links: list<LibreFinanceCooperativeProductionKimaiLink>,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionKimaiLinkResult = array{
+ *     memberId: int,
+ *     kimaiUser: ?string,
+ * }
  */
 final class ResponseDefinitions {
 }
