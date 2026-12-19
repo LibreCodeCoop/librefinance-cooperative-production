@@ -215,7 +215,8 @@ final class ProductionEntryService {
 	 */
 	public function forCompetence(int $spaceId, string $competence, ?string $source = null): array {
 		$entries = array_map(static fn (array $row): array => self::entry($row), $this->rows($spaceId, $competence, $source));
-		usort($entries, static fn (array $a, array $b): int => [$a['source'], $a['externalKey']] <=> [$b['source'], $b['externalKey']]);
+		// Byte-wise order: '<=>' would compare numeric-looking keys as numbers ("010" == "10").
+		usort($entries, static fn (array $a, array $b): int => strcmp((string)$a['source'], (string)$b['source']) ?: strcmp((string)$a['externalKey'], (string)$b['externalKey']));
 		return $entries;
 	}
 
@@ -326,6 +327,7 @@ final class ProductionEntryService {
 		if ($source !== null) {
 			$q->andWhere($q->expr()->eq('source', $q->createNamedParameter($source)));
 		}
+		$q->orderBy('source')->addOrderBy('external_key');
 		return $q->executeQuery()->fetchAllAssociative();
 	}
 

@@ -228,4 +228,20 @@ final class ProductionEntryServiceTest extends DatabaseTestCase {
 		$service->post(self::SPACE, self::WORKED, 'source-app', [ValuedEntriesTest::entry(['externalKey' => 'x'])], false, 'y');
 		self::assertNotSame($digest, $service->digest(self::SPACE, self::WORKED));
 	}
+
+	public function testNumericLookingKeysKeepAByteWiseOrderAndAStableDigest(): void {
+		$keys = ['10', '010', '9'];
+		$entries = array_map(static fn (string $key): array => ValuedEntriesTest::entry(['externalKey' => $key]), $keys);
+		$service = $this->service();
+		$service->post(self::SPACE, self::WORKED, 'source-app', $entries, false, 'synthetic-manager');
+		// "010" and "10" are different keys and never compare as the same number.
+		self::assertSame(['010', '10', '9'], array_column($service->forCompetence(self::SPACE, self::WORKED), 'externalKey'));
+		$digest = $service->digest(self::SPACE, self::WORKED);
+
+		// The same entries stored in another order give the same digest.
+		unset($this->tables['lfcp_production_entries']);
+		$service->post(self::SPACE, self::WORKED, 'source-app', array_reverse($entries), false, 'synthetic-manager');
+		self::assertSame(['010', '10', '9'], array_column($service->forCompetence(self::SPACE, self::WORKED), 'externalKey'));
+		self::assertSame($digest, $service->digest(self::SPACE, self::WORKED));
+	}
 }
