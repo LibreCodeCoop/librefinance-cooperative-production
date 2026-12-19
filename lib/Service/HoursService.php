@@ -20,6 +20,7 @@ use OCA\LibreFinanceCooperativeProduction\Domain\Member\Competence;
 use OCA\LibreFinanceCooperativeProduction\Domain\Member\TaxId;
 use OCA\LibreFinanceCooperativeProduction\ResponseDefinitions;
 use OCA\LibreFinanceCooperativeProduction\Service\Kimai\KimaiClient;
+use OCA\LibreFinanceCooperativeProduction\Service\Production\RunRepository;
 use OCP\AppFramework\Utility\ITimeFactory;
 use OCP\DB\Exception as DbException;
 use OCP\DB\QueryBuilder\IQueryBuilder;
@@ -55,17 +56,17 @@ final class HoursService {
 		private KimaiSettingsService $kimai,
 		private KimaiClient $client,
 		private SettingsService $settings,
+		private ?RunRepository $runs = null,
 	) {
 	}
 
 	/**
-	 * Hook for the competence close: once a production run of the competence
-	 * is closed, its hours are frozen and every import or contract change is
-	 * refused with competence_closed. There are no runs yet, so nothing is
-	 * closed; the run slice replaces this body with its own check.
+	 * A competence is closed once a production run of it is approved
+	 * (calculated or imported): its hours are frozen and every import or
+	 * contract change is refused with competence_closed.
 	 */
 	public function isCompetenceClosed(int $spaceId, string $competence): bool {
-		return false;
+		return $this->runs?->isApproved($spaceId, $competence) ?? false;
 	}
 
 	/** @return LibreFinanceCooperativeProductionHoursImport */

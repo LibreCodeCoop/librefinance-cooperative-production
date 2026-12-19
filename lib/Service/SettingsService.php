@@ -10,6 +10,7 @@ namespace OCA\LibreFinanceCooperativeProduction\Service;
 use DomainException;
 use OCA\LibreFinance\PublicAPI\FinanceApi;
 use OCA\LibreFinanceCooperativeProduction\AppInfo\Application;
+use OCA\LibreFinanceCooperativeProduction\Domain\Configuration\CategoryRoles;
 use OCA\LibreFinanceCooperativeProduction\Domain\Configuration\ModuleSettings;
 use OCA\LibreFinanceCooperativeProduction\ResponseDefinitions;
 use OCP\AppFramework\Utility\ITimeFactory;
@@ -25,6 +26,13 @@ use OCP\IDBConnection;
  */
 final class SettingsService {
 	private const TABLE = 'lfcp_settings';
+	/** CategoryRoles key → column. */
+	private const ROLE_COLUMNS = [
+		'customerCostCategoryIds' => 'customer_cost_category_ids',
+		'internalExpenseCategoryIds' => 'internal_expense_category_ids',
+		'surplusCategoryIds' => 'surplus_category_ids',
+		'capitalCategoryIds' => 'capital_category_ids',
+	];
 
 	public function __construct(
 		private IDBConnection $db,
@@ -37,11 +45,17 @@ final class SettingsService {
 	public function get(int $spaceId): array {
 		$row = $this->row($spaceId);
 		if ($row === null) {
-			return array_merge(['configured' => false], (new ModuleSettings())->toArray(),
+			return array_merge(['configured' => false], (new ModuleSettings())->toArray(), (new CategoryRoles())->toArray(),
 				['updatedBy' => null, 'updatedAt' => null]);
 		}
-		return array_merge(['configured' => true], self::fromRow($row)->toArray(),
+		return array_merge(['configured' => true], self::fromRow($row)->toArray(), self::rolesFromRow($row)->toArray(),
 			['updatedBy' => (string)$row['updated_by'], 'updatedAt' => (int)$row['updated_at']]);
+	}
+
+	/** Category roles of the workspace, none when no settings are stored. */
+	public function roles(int $spaceId): CategoryRoles {
+		$row = $this->row($spaceId);
+		return $row === null ? new CategoryRoles() : self::rolesFromRow($row);
 	}
 
 	/** The validated settings, the defaults when the workspace has none stored. */
@@ -58,7 +72,7 @@ final class SettingsService {
 	 *
 	 * @return LibreFinanceCooperativeProductionSettings
 	 */
-	public function save(int $spaceId, ModuleSettings $settings, string $uid): array {
+	public function save(int $spaceId, ModuleSettings $settings, string $uid, CategoryRoles $roles = new CategoryRoles()): array {
 		foreach ($settings->internalContactIds as $contactId) {
 			$this->finance->requireActiveContact($spaceId, Application::APP_ID, $contactId);
 		}
@@ -69,6 +83,14 @@ final class SettingsService {
 			// category: category_kind_mismatch, a parent: category_not_leaf (422).
 			$this->finance->requireDocumentCategory($spaceId, Application::APP_ID, $categoryId, 'invoice');
 		}
+		foreach (CategoryRoles::kinds() as $role => $kind) {
+			foreach ($roles->{$role} as $categoryId) {
+				// A role names the root of a subtree: parents and inactive (imported)
+				// categories are accepted (historical check), the kind must match.
+				$this->finance->requireDocumentCategory($spaceId, Application::APP_ID, $categoryId,
+					$kind === 'income' ? 'invoice' : 'bill', true);
+			}
+		}
 		$values = [
 			'reference_percent' => [$settings->referencePercent, IQueryBuilder::PARAM_STR],
 			'cap_multiplier' => [$settings->capMultiplier, IQueryBuilder::PARAM_STR],
@@ -77,6 +99,10 @@ final class SettingsService {
 			'allowance_percent' => [$settings->allowancePercent, IQueryBuilder::PARAM_STR],
 			'internal_contact_ids' => [json_encode($settings->internalContactIds, JSON_THROW_ON_ERROR), IQueryBuilder::PARAM_STR],
 			'production_category_ids' => [json_encode($settings->productionCategoryIds, JSON_THROW_ON_ERROR), IQueryBuilder::PARAM_STR],
+			'customer_cost_category_ids' => [json_encode($roles->customerCostCategoryIds, JSON_THROW_ON_ERROR), IQueryBuilder::PARAM_STR],
+			'internal_expense_category_ids' => [json_encode($roles->internalExpenseCategoryIds, JSON_THROW_ON_ERROR), IQueryBuilder::PARAM_STR],
+			'surplus_category_ids' => [json_encode($roles->surplusCategoryIds, JSON_THROW_ON_ERROR), IQueryBuilder::PARAM_STR],
+			'capital_category_ids' => [json_encode($roles->capitalCategoryIds, JSON_THROW_ON_ERROR), IQueryBuilder::PARAM_STR],
 			'payment_day' => [$settings->paymentDay, $settings->paymentDay === null ? IQueryBuilder::PARAM_NULL : IQueryBuilder::PARAM_INT],
 			'updated_by' => [$uid, IQueryBuilder::PARAM_STR],
 			'updated_at' => [$this->time->getTime(), IQueryBuilder::PARAM_INT],
@@ -128,5 +154,16 @@ final class SettingsService {
 			array_map('intval', json_decode((string)$row['production_category_ids'], true, 4, JSON_THROW_ON_ERROR)),
 			$row['payment_day'] === null ? null : (int)$row['payment_day'],
 		);
+	}
+
+	/** @param array<string, mixed> $row */
+	private static function rolesFromRow(array $row): CategoryRoles {
+		$ids = [];
+		foreach (self::ROLE_COLUMNS as $role => $column) {
+			$value = $row[$column] ?? null;
+			$ids[$role] = $value === null || $value === ''
+				? [] : array_map('intval', json_decode((string)$value, true, 4, JSON_THROW_ON_ERROR));
+		}
+		return new CategoryRoles(...$ids);
 	}
 }

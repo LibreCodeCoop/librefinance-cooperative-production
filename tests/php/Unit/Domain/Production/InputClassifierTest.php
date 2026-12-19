@@ -1,0 +1,243 @@
+<?php
+/**
+ * SPDX-FileCopyrightText: 2026 LibreCode Coop and contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+declare(strict_types=1);
+
+namespace OCA\LibreFinanceCooperativeProduction\Tests\Unit\Domain\Production;
+
+use OCA\LibreFinanceCooperativeProduction\Domain\Production\InputClassifier;
+use PHPUnit\Framework\TestCase;
+
+/**
+ * Classification of synthetic core cash events and documents of one revenue
+ * month (legacy Movimentacao::loadMovimentacao rules).
+ */
+final class InputClassifierTest extends TestCase {
+	public const MONTH = '2026-04';
+	public const INCOME_ROOT = 10;
+	public const SERVICES = 11;
+	public const OTHER_INCOME = 12;
+	public const CAPITAL = 13;
+	public const SURPLUS = 14;
+	public const COSTS = 20;
+	public const INTERNAL = 21;
+	public const UNCLASSIFIED_EXPENSE = 22;
+	public const CUSTOMER = 300;
+
+	/** @return array<int, array{kind: string, parentId: ?int}> */
+	public static function categories(): array {
+		return [
+			self::INCOME_ROOT => ['kind' => 'income', 'parentId' => null],
+			self::SERVICES => ['kind' => 'income', 'parentId' => self::INCOME_ROOT],
+			self::OTHER_INCOME => ['kind' => 'income', 'parentId' => null],
+			self::CAPITAL => ['kind' => 'income', 'parentId' => null],
+			self::SURPLUS => ['kind' => 'income', 'parentId' => null],
+			self::COSTS => ['kind' => 'expense', 'parentId' => null],
+			self::INTERNAL => ['kind' => 'expense', 'parentId' => null],
+			self::UNCLASSIFIED_EXPENSE => ['kind' => 'expense', 'parentId' => null],
+		];
+	}
+
+	/** @return array{production: list<int>, customerCost: list<int>, internalExpense: list<int>, surplus: list<int>, capital: list<int>} */
+	public static function roots(): array {
+		return ['production' => [self::INCOME_ROOT], 'customerCost' => [self::COSTS], 'internalExpense' => [self::INTERNAL],
+			'surplus' => [self::SURPLUS], 'capital' => [self::CAPITAL]];
+	}
+
+	/** @return array<string, mixed> */
+	public static function event(string $key, string $day, string $direction, int $minor, ?int $document = null,
+		?int $category = null, bool $reversed = false): array {
+		return ['eventKey' => $key, 'source' => $document === null ? 'journal' : 'allocation', 'bookedOn' => $day,
+			'direction' => $direction, 'amountMinor' => $minor, 'currency' => 'BRL', 'documentId' => $document,
+			'journalId' => (int)substr($key, strpos($key, ':') + 1), 'bankAccountId' => 1, 'categoryId' => $category,
+			'reversed' => $reversed, 'reversalOfJournalId' => null];
+	}
+
+	/** @return array<string, mixed> */
+	public static function document(int $id, string $kind, int $category, string $due, int $subtotal, int $withheld,
+		string $status = 'issued', int $paid = 0, int $historical = 0, ?int $contact = self::CUSTOMER): array {
+		return ['id' => $id, 'kind' => $kind, 'number' => 'SYN-' . $id, 'status' => $status,
+			'archived' => $status === 'archived', 'historical' => false, 'sourceStatus' => null, 'contactId' => $contact,
+			'categoryId' => $category, 'currency' => 'BRL', 'issueOn' => $due, 'dueOn' => $due,
+			'subtotalMinor' => $subtotal, 'taxMinor' => 0, 'withheldMinor' => $withheld,
+			'totalMinor' => $subtotal - $withheld, 'paidMinor' => $paid, 'evidencePaidMinor' => 0,
+			'historicalPaymentsMinor' => $historical, 'lines' => []];
+	}
+
+	/**
+	 * @param list<array<string, mixed>> $events
+	 * @param array<int, array<string, mixed>> $documents
+	 * @param list<array<string, mixed>> $due
+	 * @param array<string, array<string, mixed>> $overrides
+	 * @param array<string, int> $appropriated
+	 * @return array<string, mixed>
+	 */
+	private static function classify(array $events, array $documents = [], array $due = [], array $overrides = [],
+		array $appropriated = []): array {
+		$full = [];
+		foreach ($overrides as $key => $o) {
+			$full[$key] = $o + ['competence' => null, 'discountPercent' => null, 'treatment' => null, 'customerContactId' => null];
+		}
+		return (new InputClassifier())->classify(self::MONTH, $events, $documents, $due, self::categories(), self::roots(),
+			$full, $appropriated);
+	}
+
+	/** @param array<string, mixed> $result @return array<string, string> key → kind or excluded:reason */
+	private static function kinds(array $result): array {
+		$out = [];
+		foreach ($result['lines'] as $line) {
+			$out[$line['key']] = $line['kind'] === 'excluded' ? 'excluded:' . $line['reason'] : $line['kind'];
+		}
+		ksort($out);
+		return $out;
+	}
+
+	/** @param array<string, string> $a @return array<string, string> */
+	private static function sorted(array $a): array {
+		ksort($a);
+		return $a;
+	}
+
+	private static function assertDecimal(string $expected, string $actual): void {
+		self::assertSame(0, bccomp($expected, $actual, 20), $actual);
+	}
+
+	public function testDocumentPaymentsOfTheMonthAreGroupedAndProrated(): void {
+		// Invoice 1: subtotal 1000.00, 100.00 withheld, total 900.00, paid 450.00 + 270.00 in April
+		// and 180.00 in May (not this month).
+		$doc = self::document(1, 'invoice', self::SERVICES, '2026-04-30', 100000, 10000, 'partially_paid', 90000);
+		$result = self::classify([
+			self::event('alloc:1', '2026-04-05', 'in', 45000, 1),
+			self::event('alloc:2', '2026-04-20', 'in', 27000, 1),
+			self::event('alloc:3', '2026-05-02', 'in', 18000, 1),
+		], [1 => $doc]);
+		self::assertSame([], $result['blockers']);
+		self::assertSame([['key' => 'document:1', 'customer' => (string)self::CUSTOMER, 'amount' => '720.00',
+			'gross' => '800.00000000000000000000', 'general' => false, 'taxTotal' => '80.00000000000000000000']],
+			$result['receipts']);
+		self::assertSame(['alloc:1', 'alloc:2'], $result['lines'][0]['eventKeys']);
+		self::assertSame('document:1', $result['lines'][0]['identity']);
+	}
+
+	public function testOverrideMovesAnEventToAnotherCompetence(): void {
+		$doc = self::document(1, 'invoice', self::SERVICES, '2026-04-30', 10000, 0, 'paid', 10000);
+		$result = self::classify([
+			self::event('alloc:1', '2026-04-05', 'in', 6000, 1),
+			self::event('alloc:2', '2026-03-28', 'in', 4000, 1),
+		], [1 => $doc], [], ['event:alloc:1' => ['competence' => '2026-05'], 'event:alloc:2' => ['competence' => self::MONTH]]);
+		self::assertSame('40.00', $result['receipts'][0]['amount']);
+		self::assertSame(['alloc:2'], $result['lines'][0]['eventKeys']);
+	}
+
+	public function testStandaloneJournals(): void {
+		$result = self::classify([
+			self::event('journal:1', '2026-04-01', 'in', 50000, null, self::OTHER_INCOME),
+			self::event('journal:2', '2026-04-02', 'in', 30000, null, self::SERVICES),
+			self::event('journal:3', '2026-04-03', 'in', 20000, null, self::SERVICES),
+			self::event('journal:4', '2026-04-04', 'in', 99900, null, self::CAPITAL),
+			self::event('journal:5', '2026-04-05', 'out', 12000, null, self::INTERNAL),
+			self::event('journal:6', '2026-04-06', 'out', 7000, null, self::COSTS),
+			self::event('journal:7', '2026-04-07', 'out', 1000, null, self::UNCLASSIFIED_EXPENSE),
+			self::event('journal:8', '2026-04-08', 'in', 1000, null, null),
+			self::event('journal:9', '2026-04-09', 'in', 5000, null, self::OTHER_INCOME, true),
+			self::event('journal:10', '2026-04-10', 'in', 500, null, self::INTERNAL),
+		], [], [], [
+			'event:journal:3' => ['customerContactId' => self::CUSTOMER, 'discountPercent' => '10'],
+			'event:journal:6' => ['customerContactId' => self::CUSTOMER],
+		]);
+		self::assertSame(self::sorted([
+			'journal:1' => 'general_income',
+			'journal:2' => 'general_income',
+			'journal:3' => 'receipt',
+			'journal:4' => 'excluded:capital',
+			'journal:5' => 'internal_expense',
+			'journal:6' => 'customer_cost',
+			'journal:7' => 'excluded:not_classified',
+			'journal:8' => 'excluded:uncategorized',
+			'journal:9' => 'excluded:reversed',
+			'journal:10' => 'internal_expense',
+		]), self::kinds($result));
+		// 120.00 paid, 5.00 refunded on an expense category.
+		self::assertDecimal('115', $result['internalExpenses']);
+		self::assertSame([(string)self::CUSTOMER], array_map('strval', array_keys($result['customerCosts'])));
+		self::assertDecimal('70', $result['customerCosts'][(string)self::CUSTOMER]);
+		$receipt = array_values(array_filter($result['receipts'], static fn (array $r): bool => $r['key'] === 'journal:3'))[0];
+		self::assertSame(['key' => 'journal:3', 'customer' => (string)self::CUSTOMER, 'amount' => '200.00',
+			'gross' => '200.00', 'fixedDiscountPercent' => '10', 'general' => false, 'taxTotal' => '0'], $receipt);
+	}
+
+	public function testCustomerCostWithoutCustomerBlocks(): void {
+		$result = self::classify([self::event('journal:6', '2026-04-06', 'out', 7000, null, self::COSTS)]);
+		self::assertSame([['code' => 'customer_cost_without_customer', 'reference' => 'journal:6']], $result['blockers']);
+	}
+
+	public function testDocumentsByTheirOwnCompetence(): void {
+		$due = [
+			// Imported paid invoice without any payment row: counted at face value.
+			self::document(2, 'invoice', self::SERVICES, '2026-04-10', 50000, 0, 'paid'),
+			// Unpaid invoice: not counted unless include_pending.
+			self::document(3, 'invoice', self::SERVICES, '2026-04-11', 30000, 0),
+			self::document(4, 'invoice', self::SERVICES, '2026-04-12', 20000, 0, 'partially_paid', 5000),
+			// Unpaid internal bill: counted (legacy counts bills without payments by competence).
+			self::document(5, 'bill', self::INTERNAL, '2026-04-13', 8000, 0, 'issued', 0, 0, 900),
+			// Surplus invoice: face value.
+			self::document(6, 'invoice', self::SURPLUS, '2026-04-14', 4000, 0),
+			// Due in May: not this month.
+			self::document(7, 'invoice', self::SERVICES, '2026-05-01', 1000, 0, 'paid'),
+		];
+		$result = self::classify([self::event('alloc:9', '2026-04-20', 'in', 5000, 4)], [4 => $due[2]], $due,
+			['document:4' => ['treatment' => 'include_pending']]);
+		self::assertSame(self::sorted([
+			'document:4' => 'receipt',
+			'document-due:5' => 'internal_expense',
+			'surplus:6' => 'surplus',
+			'document-paid:2' => 'receipt',
+			'document-pending:4' => 'receipt',
+		]), self::kinds($result));
+		self::assertDecimal('40', $result['surplus']);
+		self::assertDecimal('80', $result['internalExpenses']);
+		$amounts = array_column($result['receipts'], 'amount', 'key');
+		self::assertSame(['document:4' => '50.00', 'document-paid:2' => '500.00', 'document-pending:4' => '150.00'], $amounts);
+	}
+
+	public function testIgnoreAndArchived(): void {
+		$doc = self::document(1, 'invoice', self::SERVICES, '2026-04-30', 10000, 0, 'paid', 10000);
+		$archived = self::document(2, 'invoice', self::SERVICES, '2026-04-30', 10000, 0, 'archived', 10000);
+		$result = self::classify([
+			self::event('alloc:1', '2026-04-05', 'in', 10000, 1),
+			self::event('alloc:2', '2026-04-06', 'in', 10000, 2),
+			self::event('journal:3', '2026-04-07', 'in', 10000, null, self::OTHER_INCOME),
+		], [1 => $doc, 2 => $archived], [], ['document:1' => ['treatment' => 'ignore'], 'event:journal:3' => ['treatment' => 'ignore']]);
+		self::assertSame(self::sorted(['alloc:1' => 'excluded:ignored', 'alloc:2' => 'excluded:archived',
+			'journal:3' => 'excluded:ignored']), self::kinds($result));
+		self::assertSame([], $result['receipts']);
+	}
+
+	public function testAppropriationNeverDistributesTwice(): void {
+		// Invoice 1 (total 1000.00) was appropriated 600.00 as pending in an approved earlier run.
+		$doc = self::document(1, 'invoice', self::SERVICES, '2026-03-31', 100000, 0, 'paid', 100000);
+		$result = self::classify([self::event('alloc:1', '2026-04-05', 'in', 100000, 1)], [1 => $doc], [], [],
+			['document:1' => 60000]);
+		self::assertSame('400.00', $result['receipts'][0]['amount']);
+		$done = self::classify([self::event('alloc:1', '2026-04-05', 'in', 100000, 1)], [1 => $doc], [], [],
+			['document:1' => 100000]);
+		self::assertSame([], $done['receipts']);
+		self::assertSame(['document:1' => 'excluded:already_appropriated'], self::kinds($done));
+		$over = self::classify([self::event('alloc:1', '2026-04-05', 'in', 100000, 1)], [1 => $doc], [], [],
+			['document:1' => 100001]);
+		self::assertSame([['code' => 'over_appropriated', 'reference' => 'document:1']], $over['blockers']);
+	}
+
+	public function testOverrideOfAnEntryOutsideTheWindowBlocks(): void {
+		$result = self::classify([], [], [], ['event:journal:77' => ['competence' => self::MONTH],
+			'document:5' => ['competence' => '2026-06']]);
+		self::assertSame([['code' => 'override_outside_window', 'reference' => 'event:journal:77']], $result['blockers']);
+	}
+
+	public function testUnknownDocumentBlocks(): void {
+		$result = self::classify([self::event('alloc:1', '2026-04-05', 'in', 100, 42)]);
+		self::assertSame([['code' => 'document_not_found', 'reference' => '42']], $result['blockers']);
+	}
+}

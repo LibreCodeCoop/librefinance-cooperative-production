@@ -1,0 +1,515 @@
+<?php
+/**
+ * SPDX-FileCopyrightText: 2026 LibreCode Coop and contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+declare(strict_types=1);
+
+namespace OCA\LibreFinanceCooperativeProduction\Domain\Production;
+
+use OCA\LibreFinanceCooperativeProduction\Domain\Calculation\Decimal;
+
+/**
+ * Pure classification of the realized money of one revenue month, read from
+ * the LibreFinance core (FinanceApi::cashEvents / documents / categoryTree),
+ * into the kernel inputs: customer receipts and general income, customer cost
+ * pools, internal expenses and surplus invoices. Reproduces the selection of
+ * the legacy `Movimentacao::loadMovimentacao` (see docs/CALCULATION.md,
+ * "Inputs from LibreFinance"): payments count in their own competence, a
+ * document's payments of the month are grouped, a paid document without any
+ * payment and an expense document without any payment count by the
+ * document's competence, "include pending" adds the unpaid remainder of a
+ * customer invoice, "ignore" and capital contributions never count, and the
+ * appropriation of earlier approved runs is never distributed twice.
+ *
+ * Every line read is kept in the output (counted or excluded with a reason),
+ * so the calculation memory traces each number to its core ids. Problems that
+ * make the month unsafe to calculate are blockers (stable codes), never
+ * silently dropped money.
+ */
+final class InputClassifier {
+	public const KIND_RECEIPT = 'receipt';
+	public const KIND_GENERAL = 'general_income';
+	public const KIND_CUSTOMER_COST = 'customer_cost';
+	public const KIND_INTERNAL_EXPENSE = 'internal_expense';
+	public const KIND_SURPLUS = 'surplus';
+	public const KIND_EXCLUDED = 'excluded';
+
+	/** @var array<int, array{kind: string, parentId: ?int}> */
+	private array $categories = [];
+	/** @var array<string, array<int, true>> role → category ids carrying it (memo) */
+	private array $roleMemo = [];
+	/** @var array<string, list<int>> */
+	private array $roots = [];
+	/** @var array<string, array<string, mixed>> */
+	private array $overrides = [];
+	/** @var array<string, true> override keys whose entity was read for the month */
+	private array $seen = [];
+	/** @var list<array<string, mixed>> */
+	private array $lines = [];
+	/** @var list<array{code: string, reference: string}> */
+	private array $blockers = [];
+	/** @var list<array<string, mixed>> receipts and general income waiting for the appropriation */
+	private array $pending = [];
+
+	/**
+	 * @param string $competence revenue competence YYYY-MM
+	 * @param list<array<string, mixed>> $events FinanceApi::cashEvents events of the window
+	 * @param array<int, array<string, mixed>> $documents FinanceApi::documents of the events, by id
+	 * @param list<array<string, mixed>> $dueDocuments FinanceApi::documents due in the window
+	 * @param array<int, array{kind: string, parentId: ?int}> $categories category tree by id
+	 * @param array{production: list<int>, customerCost: list<int>, internalExpense: list<int>, surplus: list<int>, capital: list<int>} $roots
+	 * @param array<string, array{competence: ?string, discountPercent: ?string, treatment: ?string, customerContactId: ?int}> $overrides keyed 'event:<eventKey>' or 'document:<id>'
+	 * @param array<string, int> $appropriated cents already appropriated by approved runs of other competences, per identity
+	 * @return array{receipts: list<array<string, mixed>>, customerCosts: array<string, string>, internalExpenses: string,
+	 *     surplus: string, lines: list<array<string, mixed>>, blockers: list<array{code: string, reference: string}>}
+	 */
+	public function classify(string $competence, array $events, array $documents, array $dueDocuments,
+		array $categories, array $roots, array $overrides, array $appropriated): array {
+		$this->categories = $categories;
+		$this->roots = $roots;
+		$this->roleMemo = [];
+		$this->overrides = $overrides;
+		$this->seen = [];
+		$this->lines = [];
+		$this->blockers = [];
+		$this->pending = [];
+
+		$payments = [];
+		foreach ($events as $event) {
+			$eventKey = (string)$event['eventKey'];
+			$override = $this->override('event:' . $eventKey);
+			$month = $override['competence'] ?? substr((string)$event['bookedOn'], 0, 7);
+			if ($month !== $competence) {
+				continue;
+			}
+			$this->seen['event:' . $eventKey] = true;
+			$cents = (int)$event['amountMinor'] * ($event['direction'] === 'in' ? 1 : -1);
+			$base = ['key' => $eventKey, 'identity' => null, 'eventKeys' => [$eventKey],
+				'documentId' => $event['documentId'] === null ? null : (int)$event['documentId'],
+				'journalId' => $event['journalId'] === null ? null : (int)$event['journalId'],
+				'categoryId' => $event['categoryId'] === null ? null : (int)$event['categoryId'],
+				'contactId' => null, 'bookedOn' => (string)$event['bookedOn'], 'amountCents' => $cents];
+			// A reversed journal and its reversal cancel out; neither is money of the month.
+			if (($event['reversed'] ?? false) === true || ($event['reversalOfJournalId'] ?? null) !== null) {
+				$this->exclude($base, 'reversed');
+				continue;
+			}
+			$documentId = $base['documentId'];
+			if ($documentId === null) {
+				if (($override['treatment'] ?? null) === 'ignore') {
+					$this->exclude($base, 'ignored');
+					continue;
+				}
+				$this->journal($base, $override);
+				continue;
+			}
+			$document = $documents[$documentId] ?? null;
+			if ($document === null) {
+				$this->blocker('document_not_found', (string)$documentId);
+				continue;
+			}
+			$documentOverride = $this->override('document:' . $documentId);
+			$this->seen['document:' . $documentId] = true;
+			$base['categoryId'] = $document['categoryId'] === null ? null : (int)$document['categoryId'];
+			if (($override['treatment'] ?? $documentOverride['treatment'] ?? null) === 'ignore') {
+				$this->exclude($base, 'ignored');
+				continue;
+			}
+			if (($document['archived'] ?? false) === true) {
+				$this->exclude($base, 'archived');
+				continue;
+			}
+			$payments[$documentId] ??= ['cents' => 0, 'eventKeys' => [], 'bookedOn' => $base['bookedOn'],
+				'journalIds' => []];
+			$payments[$documentId]['cents'] += $cents;
+			$payments[$documentId]['eventKeys'][] = $eventKey;
+			if ($base['journalId'] !== null) {
+				$payments[$documentId]['journalIds'][] = $base['journalId'];
+			}
+		}
+
+		ksort($payments);
+		foreach ($payments as $documentId => $paid) {
+			$document = $documents[$documentId];
+			$line = ['key' => 'document:' . $documentId, 'identity' => 'document:' . $documentId,
+				'eventKeys' => $paid['eventKeys'], 'documentId' => $documentId,
+				'journalId' => $paid['journalIds'][0] ?? null,
+				'categoryId' => $document['categoryId'] === null ? null : (int)$document['categoryId'],
+				'contactId' => null, 'bookedOn' => $paid['bookedOn'], 'amountCents' => $paid['cents']];
+			$this->documentLine($line, $document, $paid['cents']);
+		}
+
+		// Documents counted by their own competence (due month unless overridden).
+		$seenDocuments = [];
+		foreach ($dueDocuments as $document) {
+			$documentId = (int)$document['id'];
+			if (isset($seenDocuments[$documentId])) {
+				continue;
+			}
+			$seenDocuments[$documentId] = true;
+			$override = $this->override('document:' . $documentId);
+			if (($override['competence'] ?? substr((string)$document['dueOn'], 0, 7)) !== $competence) {
+				continue;
+			}
+			$this->seen['document:' . $documentId] = true;
+			$this->dueDocument($document, $override, $payments[$documentId]['cents'] ?? null);
+		}
+
+		foreach ($this->overrides as $key => $override) {
+			if (($override['competence'] ?? null) === $competence && !isset($this->seen[$key])) {
+				$this->blocker('override_outside_window', $key);
+			}
+		}
+
+		$this->appropriate($this->pending, $appropriated);
+
+		$kernelReceipts = [];
+		$customerCosts = [];
+		$expenses = '0';
+		$surplus = '0';
+		foreach ($this->lines as $line) {
+			$amount = Decimal::fromCents($line['amountCents']);
+			switch ($line['kind']) {
+				case self::KIND_RECEIPT:
+				case self::KIND_GENERAL:
+					$kernelReceipts[] = array_filter([
+						'key' => $line['key'],
+						'customer' => $line['kind'] === self::KIND_RECEIPT ? (string)$line['contactId'] : '',
+						'amount' => $amount,
+						'gross' => $line['gross'] ?? $amount,
+						'fixedDiscountPercent' => $line['fixedDiscountPercent'] ?? null,
+						'general' => $line['kind'] === self::KIND_GENERAL,
+						'taxTotal' => $line['taxTotal'] ?? '0',
+					], static fn (mixed $v): bool => $v !== null);
+					break;
+				case self::KIND_CUSTOMER_COST:
+					$customer = (string)$line['contactId'];
+					$customerCosts[$customer] = Decimal::add($customerCosts[$customer] ?? '0', $amount);
+					break;
+				case self::KIND_INTERNAL_EXPENSE:
+					$expenses = Decimal::add($expenses, $amount);
+					break;
+				case self::KIND_SURPLUS:
+					$surplus = Decimal::add($surplus, $amount);
+					break;
+			}
+		}
+		ksort($customerCosts, SORT_STRING);
+		$lines = $this->lines;
+		foreach ($lines as &$line) {
+			unset($line['gross'], $line['taxTotal']);
+		}
+		unset($line);
+
+		return [
+			'receipts' => $kernelReceipts,
+			'customerCosts' => $customerCosts,
+			'internalExpenses' => $expenses,
+			'surplus' => $surplus,
+			'lines' => $lines,
+			'blockers' => $this->blockers,
+		];
+	}
+
+	/**
+	 * Standalone journal (no document): general income, customer receipt when
+	 * an override names the customer of a production category, or an expense.
+	 *
+	 * @param array<string, mixed> $line
+	 * @param array<string, mixed>|null $override
+	 */
+	private function journal(array $line, ?array $override): void {
+		$category = $line['categoryId'];
+		if ($category === null) {
+			$this->exclude($line, 'uncategorized');
+			return;
+		}
+		$kind = $this->categories[$category]['kind'] ?? null;
+		if ($kind === null) {
+			$this->blocker('category_not_found', (string)$category);
+			return;
+		}
+		if ($this->hasRole($category, 'capital')) {
+			$this->exclude($line, 'capital');
+			return;
+		}
+		$cents = $line['amountCents'];
+		if ($kind === 'income') {
+			if ($cents <= 0) {
+				$this->exclude($line, 'income_outflow');
+				return;
+			}
+			$line['identity'] = 'event:' . $line['key'];
+			$customer = $override['customerContactId'] ?? null;
+			if ($customer !== null && $this->hasRole($category, 'production')) {
+				$line['contactId'] = $customer;
+				$line['fixedDiscountPercent'] = $override['discountPercent'] ?? null;
+				$this->pending[] = $line + ['pendingKind' => self::KIND_RECEIPT];
+				return;
+			}
+			// Legacy: standalone income without a contract customer is general income.
+			$this->pending[] = $line + ['pendingKind' => self::KIND_GENERAL];
+			return;
+		}
+		$line['amountCents'] = -$cents;
+		$this->expense($line, $override['customerContactId'] ?? null);
+	}
+
+	/**
+	 * A document's payments of the month, grouped as the legacy 'invoice_transaction' rows.
+	 *
+	 * @param array<string, mixed> $line
+	 * @param array<string, mixed> $document
+	 */
+	private function documentLine(array $line, array $document, int $cents): void {
+		$override = $this->override('document:' . $line['documentId']);
+		$category = $line['categoryId'];
+		if ($document['kind'] === 'bill') {
+			$line['amountCents'] = -$cents;
+			if ($line['amountCents'] <= 0) {
+				$this->exclude($line, 'refund');
+				return;
+			}
+			$this->expense($line, $override['customerContactId'] ?? null);
+			return;
+		}
+		if ($cents <= 0) {
+			$this->exclude($line, 'refund');
+			return;
+		}
+		if ($category === null) {
+			$this->exclude($line, 'uncategorized');
+		} elseif ($this->hasRole($category, 'capital')) {
+			$this->exclude($line, 'capital');
+		} elseif ($this->hasRole($category, 'surplus')) {
+			// Surplus invoices count by their own competence and face value.
+			$this->exclude($line, 'surplus_by_document');
+		} elseif ($this->hasRole($category, 'production')) {
+			$this->pending[] = $this->receipt($line, $document, $override, $cents);
+		} else {
+			$this->exclude($line, 'not_classified');
+		}
+	}
+
+	/**
+	 * A document whose own competence is the month: surplus invoice, paid
+	 * customer invoice without any payment row, "include pending" remainder,
+	 * or expense document without any payment (legacy 'invoice' and
+	 * 'invoice_forecast' rows).
+	 *
+	 * @param array<string, mixed> $document
+	 * @param array<string, mixed>|null $override
+	 */
+	private function dueDocument(array $document, ?array $override, ?int $paidThisMonth): void {
+		$documentId = (int)$document['id'];
+		$category = $document['categoryId'] === null ? null : (int)$document['categoryId'];
+		$status = (string)$document['status'];
+		$total = (int)$document['totalMinor'];
+		$neverPaid = (int)$document['paidMinor'] === 0 && (int)$document['historicalPaymentsMinor'] === 0
+			&& $paidThisMonth === null;
+		$line = ['key' => 'document-due:' . $documentId, 'identity' => 'document:' . $documentId, 'eventKeys' => [],
+			'documentId' => $documentId, 'journalId' => null, 'categoryId' => $category, 'contactId' => null,
+			'bookedOn' => null, 'amountCents' => $total];
+		if (($document['archived'] ?? false) === true || !in_array($status, ['issued', 'partially_paid', 'paid'], true)
+			|| $category === null) {
+			return;
+		}
+		if (($override['treatment'] ?? null) === 'ignore') {
+			if ($document['kind'] === 'bill' ? ($neverPaid && $this->isExpense($category)) : $this->isIncomeRole($category)) {
+				$this->exclude($line, 'ignored');
+			}
+			return;
+		}
+		if ($document['kind'] === 'bill') {
+			if ($neverPaid && $total > 0 && $this->isExpense($category)) {
+				$this->expense($line, $override['customerContactId'] ?? null);
+			}
+			return;
+		}
+		if ($this->hasRole($category, 'capital')) {
+			return;
+		}
+		if ($this->hasRole($category, 'surplus')) {
+			if ($total > 0) {
+				$line['key'] = 'surplus:' . $documentId;
+				$line['identity'] = null;
+				$line['contactId'] = $document['contactId'] === null ? null : (int)$document['contactId'];
+				$this->count($line, self::KIND_SURPLUS);
+			}
+			return;
+		}
+		if (!$this->hasRole($category, 'production')) {
+			return;
+		}
+		if ($status === 'paid' && $neverPaid && $total > 0) {
+			$line['key'] = 'document-paid:' . $documentId;
+			$this->pending[] = $this->receipt($line, $document, $override, $total);
+			return;
+		}
+		if (($override['treatment'] ?? null) === 'include_pending' && $status !== 'paid') {
+			$remainder = $total - max(0, $paidThisMonth ?? 0);
+			if ($remainder > 0) {
+				$line['key'] = 'document-pending:' . $documentId;
+				$line['amountCents'] = $remainder;
+				$this->pending[] = $this->receipt($line, $document, $override, $remainder);
+			}
+		}
+	}
+
+	/**
+	 * @param array<string, mixed> $line
+	 * @param array<string, mixed> $document
+	 * @param array<string, mixed>|null $override
+	 * @return array<string, mixed> pending receipt line (counted after the appropriation)
+	 */
+	private function receipt(array $line, array $document, ?array $override, int $cents): array {
+		$line['contactId'] = $override['customerContactId']
+			?? ($document['contactId'] === null ? null : (int)$document['contactId']);
+		$line['amountCents'] = $cents;
+		$line['fixedDiscountPercent'] = $override['discountPercent'] ?? null;
+		$total = (int)$document['totalMinor'];
+		// Gross before taxes and the taxes withheld by the customer, prorated
+		// to the amount received (legacy `bruto` and item_taxes proration).
+		$line['documentTotalCents'] = $total;
+		$line['documentSubtotalCents'] = (int)$document['subtotalMinor'];
+		$line['documentWithheldCents'] = (int)$document['withheldMinor'];
+		$line['pendingKind'] = self::KIND_RECEIPT;
+		return $line;
+	}
+
+	/**
+	 * Appropriation (legacy IncomeAppropriationLedger::remaining): a receipt
+	 * identity is never distributed beyond its face value across approved
+	 * runs of other competences and this run.
+	 *
+	 * @param list<array<string, mixed>> $receipts
+	 * @param array<string, int> $appropriated
+	 */
+	private function appropriate(array $receipts, array $appropriated): void {
+		$thisRun = [];
+		foreach ($receipts as $line) {
+			$kind = $line['pendingKind'];
+			unset($line['pendingKind']);
+			$identity = (string)$line['identity'];
+			$total = $line['documentTotalCents'] ?? null;
+			$face = $total ?? $line['amountCents'];
+			$prior = $appropriated[$identity] ?? 0;
+			$remaining = $face - $prior - ($thisRun[$identity] ?? 0);
+			if ($remaining < 0) {
+				$this->blocker('over_appropriated', $identity);
+				continue;
+			}
+			if ($remaining === 0) {
+				$this->exclude($line, 'already_appropriated');
+				continue;
+			}
+			$cents = min($line['amountCents'], $remaining);
+			$line['amountCents'] = $cents;
+			$thisRun[$identity] = ($thisRun[$identity] ?? 0) + $cents;
+			if ($kind === self::KIND_RECEIPT && $line['contactId'] === null) {
+				$this->blocker('receipt_without_customer', $line['key']);
+				continue;
+			}
+			if ($total !== null && $total > 0) {
+				$divisor = (string)($total * 100);
+				$line['gross'] = Decimal::div(Decimal::mul((string)$line['documentSubtotalCents'], (string)$cents), $divisor);
+				$line['taxTotal'] = Decimal::div(Decimal::mul((string)$line['documentWithheldCents'], (string)$cents), $divisor);
+			}
+			$this->count($line, $kind);
+		}
+	}
+
+	/** @param array<string, mixed> $line */
+	private function expense(array $line, ?int $customer): void {
+		$category = $line['categoryId'];
+		if ($category !== null && $this->hasRole($category, 'customerCost')) {
+			if ($customer === null) {
+				$this->blocker('customer_cost_without_customer', $line['key']);
+				return;
+			}
+			$line['contactId'] = $customer;
+			$this->count($line, self::KIND_CUSTOMER_COST);
+		} elseif ($category !== null && $this->hasRole($category, 'internalExpense')) {
+			$this->count($line, self::KIND_INTERNAL_EXPENSE);
+		} else {
+			$this->exclude($line, 'not_classified');
+		}
+	}
+
+	private function isExpense(int $category): bool {
+		return $this->hasRole($category, 'customerCost') || $this->hasRole($category, 'internalExpense');
+	}
+
+	private function isIncomeRole(int $category): bool {
+		return $this->hasRole($category, 'production') || $this->hasRole($category, 'surplus');
+	}
+
+	/** Whether the category or one of its ancestors is a root of the role. */
+	private function hasRole(int $category, string $role): bool {
+		if (!isset($this->roleMemo[$role])) {
+			$this->roleMemo[$role] = [];
+			$roots = array_fill_keys($this->roots[$role] ?? [], true);
+			foreach (array_keys($this->categories) as $id) {
+				$seen = [];
+				for ($cursor = $id; $cursor !== null && !isset($seen[$cursor]); $cursor = $this->categories[$cursor]['parentId'] ?? null) {
+					$seen[$cursor] = true;
+					if (isset($roots[$cursor])) {
+						$this->roleMemo[$role][$id] = true;
+						break;
+					}
+				}
+			}
+			foreach (array_keys($roots) as $root) {
+				$this->roleMemo[$role][$root] = true;
+			}
+		}
+		return isset($this->roleMemo[$role][$category]);
+	}
+
+	/** @return array<string, mixed>|null */
+	private function override(string $key): ?array {
+		return $this->overrides[$key] ?? null;
+	}
+
+	/** @param array<string, mixed> $line */
+	private function count(array $line, string $kind): void {
+		unset($line['documentTotalCents'], $line['documentSubtotalCents'], $line['documentWithheldCents']);
+		$this->lines[] = self::shape($line, $kind, null);
+	}
+
+	/** @param array<string, mixed> $line */
+	private function exclude(array $line, string $reason): void {
+		$this->lines[] = self::shape($line, self::KIND_EXCLUDED, $reason);
+	}
+
+	/**
+	 * @param array<string, mixed> $line
+	 * @return array<string, mixed>
+	 */
+	private static function shape(array $line, string $kind, ?string $reason): array {
+		$shaped = [
+			'kind' => $kind,
+			'key' => (string)$line['key'],
+			'identity' => $kind === self::KIND_RECEIPT || $kind === self::KIND_GENERAL ? $line['identity'] : null,
+			'eventKeys' => $line['eventKeys'],
+			'documentId' => $line['documentId'],
+			'journalId' => $line['journalId'],
+			'categoryId' => $line['categoryId'],
+			'contactId' => $line['contactId'],
+			'bookedOn' => $line['bookedOn'],
+			'amountCents' => (int)$line['amountCents'],
+			'fixedDiscountPercent' => $line['fixedDiscountPercent'] ?? null,
+			'reason' => $reason,
+		];
+		if (isset($line['gross'])) {
+			$shaped['gross'] = $line['gross'];
+			$shaped['taxTotal'] = $line['taxTotal'];
+		}
+		return $shaped;
+	}
+
+	private function blocker(string $code, string $reference): void {
+		$this->blockers[] = ['code' => $code, 'reference' => $reference];
+	}
+}

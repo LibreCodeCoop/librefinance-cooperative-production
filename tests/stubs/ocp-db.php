@@ -137,6 +137,8 @@ namespace OCP\AppFramework\Utility {
 	if (!interface_exists(ITimeFactory::class)) {
 		interface ITimeFactory {
 			public function getTime(): int;
+
+			public function getDateTime(string $time = 'now', ?\DateTimeZone $timezone = null): \DateTime;
 		}
 	}
 }
@@ -156,7 +158,46 @@ namespace OCP\Security {
 namespace OCA\LibreFinance\PublicAPI {
 	if (!class_exists(FinanceApi::class)) {
 		class FinanceApi {
-			public function requireActiveContact(int $spaceId, string $moduleId, int $contactId): void {
+			public function requireModule(int $spaceId, string $moduleId, string $role = 'viewer'): void {
+				throw new \LogicException('stub: use a test double');
+			}
+
+			public function requireActiveContact(int $spaceId, string $moduleId, int $contactId,
+				?string $documentKind = null): void {
+				throw new \LogicException('stub: use a test double');
+			}
+
+			public function requireDocumentCategory(int $spaceId, string $moduleId, int $categoryId,
+				string $documentKind, bool $historical = false): void {
+				throw new \LogicException('stub: use a test double');
+			}
+
+			/** @return array<string, mixed> */
+			public function cashEvents(int $spaceId, string $moduleId, string $from, string $through,
+				?string $cursor = null, int $limit = 200): array {
+				throw new \LogicException('stub: use a test double');
+			}
+
+			/**
+			 * @param list<int> $ids
+			 * @param list<string>|null $statuses
+			 * @return array<string, mixed>
+			 */
+			public function documents(int $spaceId, string $moduleId, array $ids = [], ?string $kind = null,
+				?string $dueFrom = null, ?string $dueThrough = null, ?array $statuses = null, int $afterId = 0): array {
+				throw new \LogicException('stub: use a test double');
+			}
+
+			/** @return array<string, mixed> */
+			public function categoryTree(int $spaceId, string $moduleId, int $afterId = 0): array {
+				throw new \LogicException('stub: use a test double');
+			}
+
+			/**
+			 * @param list<int> $ids
+			 * @return array<string, mixed>
+			 */
+			public function contactsByIds(int $spaceId, string $moduleId, array $ids): array {
 				throw new \LogicException('stub: use a test double');
 			}
 		}

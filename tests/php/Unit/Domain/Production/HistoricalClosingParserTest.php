@@ -1,0 +1,128 @@
+<?php
+/**
+ * SPDX-FileCopyrightText: 2026 LibreCode Coop and contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+declare(strict_types=1);
+
+namespace OCA\LibreFinanceCooperativeProduction\Tests\Unit\Domain\Production;
+
+use OCA\LibreFinanceCooperativeProduction\Domain\Hours\ImportErrors;
+use OCA\LibreFinanceCooperativeProduction\Domain\Production\HistoricalClosingParser;
+use PHPUnit\Framework\Attributes\DataProvider;
+use PHPUnit\Framework\TestCase;
+
+/** Historical closings format (docs/HISTORICAL-CLOSINGS.md), synthetic values only. */
+final class HistoricalClosingParserTest extends TestCase {
+	private const CPF = '12345678909';
+
+	/** @return iterable<string, array{0: string, 1: ?int}> */
+	public static function money(): iterable {
+		yield 'integer' => ['1234', 123400];
+		yield 'dot decimal' => ['1234.5', 123450];
+		yield 'comma decimal' => ['1234,56', 123456];
+		yield 'brazilian thousands' => ['1.234,56', 123456];
+		yield 'english thousands' => ['1,234.56', 123456];
+		yield 'millions' => ['1.234.567,89', 123456789];
+		yield 'negative' => ['-10,00', -1000];
+		yield 'ambiguous thousands' => ['1.234', null];
+		yield 'three decimals' => ['1,234', null];
+		yield 'bad grouping' => ['12.34,56', null];
+		yield 'currency sign' => ['R$ 10', null];
+		yield 'empty decimals' => ['10.', null];
+		yield 'two decimal marks' => ['1.2.3', null];
+	}
+
+	#[DataProvider('money')]
+	public function testMoney(string $value, ?int $cents): void {
+		self::assertSame($cents, HistoricalClosingParser::money($value));
+	}
+
+	public function testHours(): void {
+		self::assertSame(576000, HistoricalClosingParser::seconds('160'));
+		self::assertSame(577800, HistoricalClosingParser::seconds('160,5'));
+		self::assertSame(577800, HistoricalClosingParser::seconds('160:30'));
+		self::assertSame(577815, HistoricalClosingParser::seconds('160:30:15'));
+		self::assertSame(1200, HistoricalClosingParser::seconds('0.333334'));
+		self::assertNull(HistoricalClosingParser::seconds('1:60'));
+		self::assertNull(HistoricalClosingParser::seconds('-1'));
+	}
+
+	public function testCoopNaMaoCsv(): void {
+		$csv = "\xEF\xBB\xBFCompetência;Cooperado;Plantões;Horas;Produção;Descontos;Líquido;Repasse\n"
+			. "2025-03;123.456.789-09;4;48;1.200,00;200,00;1.000,00;950,00\n"
+			. "2025-03;7;;12,5;300,00;0,00;300,00;300,00\n"
+			. "\n"
+			. "2025-02;" . self::CPF . ";2;24;600;100;500;\n";
+		$closings = HistoricalClosingParser::fromCsv($csv, null, null);
+		self::assertSame(['2025-02', '2025-03'], array_column($closings, 'competence'));
+		self::assertSame(['2025-02', '2025-03'], array_column($closings, 'externalKey'));
+		self::assertSame(['row' => 2, 'memberId' => null, 'taxId' => self::CPF, 'seconds' => 48 * 3600, 'shifts' => 4,
+			'production' => 120000, 'discounts' => 20000, 'net' => 100000, 'transfer' => 95000, 'inss' => null, 'irpf' => null],
+			$closings[1]['members'][0]);
+		self::assertSame(7, $closings[1]['members'][1]['memberId']);
+		self::assertNull($closings[1]['members'][1]['shifts']);
+		self::assertNull($closings[0]['members'][0]['transfer']);
+	}
+
+	public function testCsvWithoutCompetenceColumnUsesTheParameter(): void {
+		$closings = HistoricalClosingParser::fromCsv("cooperado,horas,producao,liquido\n7,10,100.00,90.00\n", '2025-01', 'batch-1');
+		self::assertSame('2025-01', $closings[0]['competence']);
+		self::assertSame('batch-1', $closings[0]['externalKey']);
+		self::assertSame(1000, $closings[0]['members'][0]['discounts']);
+	}
+
+	public function testCsvErrorsRefuseTheWholeFile(): void {
+		try {
+			HistoricalClosingParser::fromCsv("Competência;Cooperado;Horas;Produção;Descontos;Líquido\n"
+				. "2025-03;12345678900;1;10;1;9\n2025-13;7;1;10;1;9\n2025-03;7;x;10;2;9\n", null, null);
+			self::fail('expected errors');
+		} catch (ImportErrors $e) {
+			$codes = array_map(static fn (array $x): string => $x['row'] . ':' . $x['code'], $e->errors);
+			self::assertSame(['2:invalid_tax_id', '3:invalid_competence', '4:invalid_hours', '4:inconsistent_net'], $codes);
+		}
+	}
+
+	public function testMissingColumnAndUnknownColumn(): void {
+		foreach (["Cooperado;Horas;Produção\n7;1;1\n" => 'missing_column', "Cooperado;Horas;Produção;Líquido;Nome\n" => 'unknown_column'] as $csv => $code) {
+			try {
+				HistoricalClosingParser::fromCsv($csv, '2025-01', null);
+				self::fail('expected ' . $code);
+			} catch (ImportErrors $e) {
+				self::assertSame($code, $e->errors[0]['code']);
+			}
+		}
+	}
+
+	public function testJsonClosingsWithTotals(): void {
+		$closings = HistoricalClosingParser::fromJson([[
+			'competence' => '2025-03', 'externalKey' => 'cnm:2025-03',
+			'totals' => ['production' => '1500.00', 'net' => '1300.00'],
+			'members' => [
+				['taxId' => self::CPF, 'hours' => '48', 'shifts' => 4, 'production' => '1200.00', 'discounts' => '200.00',
+					'net' => '1000.00', 'transfer' => '950.00', 'inss' => '132.00', 'irpf' => '0'],
+				['memberId' => 7, 'hours' => 12.5, 'production' => 300, 'net' => '300'],
+			],
+		]]);
+		self::assertSame('cnm:2025-03', $closings[0]['externalKey']);
+		self::assertSame(13200, $closings[0]['members'][0]['inss']);
+		self::assertSame(45000, $closings[0]['members'][1]['seconds']);
+		self::assertSame(0, $closings[0]['members'][1]['discounts']);
+	}
+
+	public function testJsonTotalsMustMatch(): void {
+		$this->expectException(ImportErrors::class);
+		HistoricalClosingParser::fromJson([['competence' => '2025-03', 'totals' => ['net' => '1.00'],
+			'members' => [['memberId' => 7, 'hours' => '1', 'production' => '2', 'net' => '2']]]]);
+	}
+
+	public function testJsonDuplicateCompetence(): void {
+		$closing = ['competence' => '2025-03', 'members' => [['memberId' => 7, 'hours' => '1', 'production' => '2', 'net' => '2']]];
+		try {
+			HistoricalClosingParser::fromJson([$closing, $closing]);
+			self::fail('expected errors');
+		} catch (ImportErrors $e) {
+			self::assertSame('duplicate_competence', $e->errors[0]['code']);
+		}
+	}
+}

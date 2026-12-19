@@ -22,6 +22,10 @@ namespace OCA\LibreFinanceCooperativeProduction;
  *     internalContactIds: list<int>,
  *     productionCategoryIds: list<int>,
  *     paymentDay: ?int,
+ *     customerCostCategoryIds: list<int>,
+ *     internalExpenseCategoryIds: list<int>,
+ *     surplusCategoryIds: list<int>,
+ *     capitalCategoryIds: list<int>,
  *     updatedBy: ?string,
  *     updatedAt: ?int,
  * }
@@ -175,6 +179,131 @@ namespace OCA\LibreFinanceCooperativeProduction;
  * @psalm-type LibreFinanceCooperativeProductionKimaiLinkResult = array{
  *     memberId: int,
  *     kimaiUser: ?string,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionOverride = array{
+ *     id: int,
+ *     entityKind: 'event'|'document',
+ *     entityKey: string,
+ *     competence: ?string,
+ *     discountPercent: ?string,
+ *     treatment: 'include_pending'|'ignore'|null,
+ *     customerContactId: ?int,
+ *     updatedBy: string,
+ *     updatedAt: int,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionOverrideList = array{
+ *     overrides: list<LibreFinanceCooperativeProductionOverride>,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionRunReason = array{
+ *     code: string,
+ *     reference: string,
+ *     message: ?string,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionRunWarning = array{
+ *     code: string,
+ *     reference: string,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionRun = array{
+ *     id: int,
+ *     competence: string,
+ *     revenueCompetence: string,
+ *     source: 'calculated'|'imported',
+ *     status: 'calculated'|'blocked'|'approved'|'superseded',
+ *     inputHash: string,
+ *     kernelVersion: string,
+ *     importSource: ?string,
+ *     externalKey: ?string,
+ *     blockers: list<LibreFinanceCooperativeProductionRunReason>,
+ *     warnings: list<LibreFinanceCooperativeProductionRunWarning>,
+ *     createdBy: string,
+ *     createdAt: int,
+ *     approvedBy: ?string,
+ *     approvedAt: ?int,
+ *     supersededBy: ?int,
+ *     supersededAt: ?int,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionRunList = array{
+ *     competence: ?string,
+ *     runs: list<LibreFinanceCooperativeProductionRun>,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionRunIndicator = array{
+ *     key: string,
+ *     value: string,
+ *     unit: string,
+ *     formula: ?string,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionRunLine = array{
+ *     lineNo: int,
+ *     kind: string,
+ *     key: string,
+ *     identity: ?string,
+ *     documentId: ?int,
+ *     journalId: ?int,
+ *     categoryId: ?int,
+ *     contactId: ?int,
+ *     memberId: ?int,
+ *     amountCents: int,
+ *     detail: array<string, mixed>,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionRunMember = array{
+ *     memberId: int,
+ *     taxId: string,
+ *     seconds: int,
+ *     shifts: ?int,
+ *     weight: ?string,
+ *     dependents: ?int,
+ *     productionCents: int,
+ *     surplusCents: ?int,
+ *     frraCents: ?int,
+ *     allowanceCents: ?int,
+ *     grossCents: ?int,
+ *     taxableCents: ?int,
+ *     inssCents: ?int,
+ *     irpfBaseCents: ?int,
+ *     irpfCents: ?int,
+ *     otherDiscountsCents: ?int,
+ *     discountsCents: int,
+ *     netCents: int,
+ *     transferCents: ?int,
+ *     taxYear: ?int,
+ *     taxMonth: ?int,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionRunDetail = array{
+ *     run: LibreFinanceCooperativeProductionRun,
+ *     indicators: list<LibreFinanceCooperativeProductionRunIndicator>,
+ *     lines: list<LibreFinanceCooperativeProductionRunLine>,
+ *     members: list<LibreFinanceCooperativeProductionRunMember>,
+ *     memberFormulas: array<string, string>,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionRunStatement = array{
+ *     run: LibreFinanceCooperativeProductionRun,
+ *     member: LibreFinanceCooperativeProductionRunMember,
+ *     work: list<LibreFinanceCooperativeProductionRunLine>,
+ *     formulas: array<string, string>,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionClosingResult = array{
+ *     competence: string,
+ *     externalKey: string,
+ *     runId: int,
+ *     replayed: bool,
+ *     memberCount: int,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionClosingImport = array{
+ *     source: string,
+ *     closings: list<LibreFinanceCooperativeProductionClosingResult>,
  * }
  */
 final class ResponseDefinitions {
