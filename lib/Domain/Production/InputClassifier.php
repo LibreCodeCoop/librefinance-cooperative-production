@@ -753,7 +753,7 @@ final class InputClassifier {
 			// a payment's own discount or customer is not applied, so the memory does not list it. Values
 			// the payment inherited from the document's custom field are the document's and stay.
 			$adjustments = array_values(array_filter($adjustments, static fn (array $a): bool =>
-				!str_starts_with($a['entity'], 'event:') || $a['source'] === LegacyFields::SOURCE_DOCUMENT_CUSTOM_FIELD
+				!str_starts_with($a['entity'], 'event:') || in_array($a['source'], LegacyFields::INHERITED_SOURCES, true)
 				|| !in_array($a['field'], ['discountPercent', 'customerContactId'], true)));
 		}
 		if ($adjustments !== []) {

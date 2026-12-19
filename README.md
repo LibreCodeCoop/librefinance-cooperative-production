@@ -64,6 +64,7 @@ A run calculates one worked competence from the revenue month's LibreFinance dat
 | `GET /runs/{runId}` | Full calculation memory: indicators with formulas, input lines with their core ids, member statements |
 | `GET /runs/{runId}/members/{memberId}` | One member's statement (hours, production, FRRA, allowance, gross, INSS, IRPF, discounts, net) |
 | `POST /runs/{runId}/approve` | Approve (inputs re-checked; `supersede: true` to replace an approved run) |
+| `GET`, `PUT /settings/sector-contacts`, `DELETE /settings/sector-contacts?taxId=&sector=` | Contact of each legacy customer `<tax id>\|<sector>` (an entry whose custom fields carry `customer_cnpj` and `sector`); `PUT` replaces the whole list (`{sectorContacts: [{taxId, sector, contactId}]}`, at most 1000 rows); an unmapped sector blocks the run (`customer_sector_unresolved`) |
 | `GET`, `PUT /overrides`, `DELETE /overrides/{id}` | Competence, fixed discount, treatment (`include_pending`, `ignore`, `distinct`) and contract customer of a core cash event or document; refused (`competence_closed`) when it would change what an approved run read, except `distinct` |
 | `POST /closings/import` | Import closings of another system as approved runs; `replace: true` replaces an imported closing without active capital retention ([docs/HISTORICAL-CLOSINGS.md](docs/HISTORICAL-CLOSINGS.md#replacing-an-imported-closing)) |
 
@@ -102,6 +103,8 @@ See [docs/CAPITAL-RETENTION.md](docs/CAPITAL-RETENTION.md). The entry changes ne
 The runs need the LibreFinance core read API for modules (`FinanceApi::cashEvents`, `documents`, `categoryTree`); with an older core, calculation answers `422 core_read_api_unavailable`.
 
 ## Upgrade notes
+
+- 0.7.2: adds the table `lfcp_sector_contacts` and `/settings/sector-contacts`: an entry naming a legacy sector customer (`customer_cnpj` + `sector`) takes the mapped contact (memory source `sector_mapping`) instead of blocking; unmapped sectors still block. Runs whose entries name no sector contact keep their input hash. Kimai customers `<cnpj>|<sector>` are still mapped by Kimai customer ID (`/customer-mappings`); see [docs/CALCULATION.md](docs/CALCULATION.md#adjustments-kept-in-core-custom-fields).
 
 - 0.7.0: adds the setting `productionModel` (stored settings keep `revenue_distribution`) and the table `lfcp_production_entries`. Revenue-model runs keep their input hash. As every field of `PUT /settings`, an omitted `productionModel` takes its default: a workspace using `valued_entries` must send it on every save.
 

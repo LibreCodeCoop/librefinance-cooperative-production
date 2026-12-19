@@ -18,6 +18,7 @@ use OCA\LibreFinanceCooperativeProduction\Service\Production\InputAssembler;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\OverrideService;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\ProductionEntryService;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\RunRepository;
+use OCA\LibreFinanceCooperativeProduction\Service\SectorContactService;
 use OCA\LibreFinanceCooperativeProduction\Service\SettingsService;
 use OCA\LibreFinanceCooperativeProduction\Tests\Unit\Domain\Production\InputClassifierTest as C;
 use OCA\LibreFinanceCooperativeProduction\Tests\Unit\Service\DatabaseTestCase;
@@ -130,7 +131,8 @@ final class InputAssemblerTest extends DatabaseTestCase {
 			new KimaiSettingsService($db, $this->createStub(ICredentialsManager::class), $time),
 			new KimaiClient($this->createStub(IClientService::class)), $settings, $runs);
 		return (new InputAssembler($finance, $settings, new OverrideService($db, $finance, $time, $runs), $members,
-			$hours, $runs, new ProductionEntryService($db, $finance, $time, $settings, $runs)))->assemble(self::SPACE, $competence);
+			$hours, $runs, new ProductionEntryService($db, $finance, $time, $settings, $runs),
+			new SectorContactService($db, $finance, $time)))->assemble(self::SPACE, $competence);
 	}
 
 	/** @param array<string, mixed> $assembled @return list<string> */
@@ -224,6 +226,52 @@ final class InputAssemblerTest extends DatabaseTestCase {
 		self::assertNotSame($hash, $changed['hash']);
 		self::assertSame(['customer_cnpj_unknown:journal:3|customer_cnpj'], self::codes($changed));
 		self::assertNull($changed['input']);
+	}
+
+	public function testSectorCustomerResolvesThroughTheSectorContacts(): void {
+		// Journal 3 names the legacy customer <tax id>|<sector>: blocked until the sector is mapped.
+		$this->events[] = C::event('journal:3', '2026-04-05', 'in', 500000, null, C::SERVICES);
+		$this->customFields['journal'] = [3 => ['customer_cnpj' => '11.222.333/0001-81', 'sector' => 'North Office']];
+		$this->taxContacts = [['id' => self::NO_INCOME_CUSTOMER, 'name' => 'Synthetic', 'kind' => 'customer',
+			'taxId' => '11.222.333/0001-81', 'normalizedTaxId' => '11222333000181', 'active' => true]];
+		$blocked = $this->assemble('2026-03');
+		self::assertSame(['customer_sector_unresolved:journal:3|sector'], self::codes($blocked));
+		self::assertNull($blocked['input']);
+
+		$this->tables['lfcp_sector_contacts'] = [['id' => 1, 'space_id' => self::SPACE, 'tax_id' => '11222333000181',
+			'sector' => 'north office', 'contact_id' => C::CUSTOMER, 'updated_by' => 'synthetic-manager',
+			'updated_at' => 1767225600], ['id' => 2, 'space_id' => self::SPACE + 1, 'tax_id' => '11222333000181',
+			'sector' => 'north office', 'contact_id' => 999, 'updated_by' => 'synthetic-manager', 'updated_at' => 1767225600]];
+		$mapped = $this->assemble('2026-03');
+		self::assertSame([], $mapped['blockers']);
+		$line = array_column($mapped['lines'], null, 'key')['journal:3'];
+		self::assertSame(['receipt', C::CUSTOMER], [$line['kind'], $line['contactId']]);
+		self::assertSame([['entity' => 'event:journal:3', 'field' => 'customerContactId', 'source' => 'sector_mapping',
+			'value' => C::CUSTOMER]], $line['adjustments']);
+
+		// Another contact for the mapping changes the hash (approval: inputs_changed).
+		$this->tables['lfcp_sector_contacts'][0]['contact_id'] = self::NO_INCOME_CUSTOMER;
+		$remapped = $this->assemble('2026-03');
+		self::assertNotSame($mapped['hash'], $remapped['hash']);
+		self::assertSame(self::NO_INCOME_CUSTOMER, array_column($remapped['lines'], null, 'key')['journal:3']['contactId']);
+		// An explicit customer wins over the mapping.
+		$this->override('journal:3', null, null, C::CUSTOMER);
+		$line = array_column($this->assemble('2026-03')['lines'], null, 'key')['journal:3'];
+		self::assertSame(C::CUSTOMER, $line['contactId']);
+		self::assertSame('override', $line['adjustments'][0]['source']);
+	}
+
+	public function testTheSectorContactsAreInTheHashOnlyWhenAnEntryNamesOne(): void {
+		$hash = $this->assemble('2026-03')['hash'];
+		$this->tables['lfcp_sector_contacts'] = [['id' => 1, 'space_id' => self::SPACE, 'tax_id' => '11222333000181',
+			'sector' => 'north', 'contact_id' => C::CUSTOMER, 'updated_by' => 'synthetic-manager', 'updated_at' => 1767225600]];
+		self::assertSame($hash, $this->assemble('2026-03')['hash']);
+		// Named by an entry whose explicit customer wins: the result is the same, the hash still follows the mapping.
+		$this->customFields['journal'] = [1 => ['customer_cnpj' => '11222333000181', 'sector' => 'north']];
+		$named = $this->assemble('2026-03');
+		self::assertSame([], $named['blockers']);
+		$this->tables['lfcp_sector_contacts'][0]['contact_id'] = self::NO_INCOME_CUSTOMER;
+		self::assertNotSame($named['hash'], $this->assemble('2026-03')['hash']);
 	}
 
 	public function testPaidInvoiceCountsInItsCustomFieldCompetence(): void {

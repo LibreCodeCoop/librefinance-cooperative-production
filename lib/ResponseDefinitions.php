@@ -157,6 +157,18 @@ namespace OCA\LibreFinanceCooperativeProduction;
  *     mappings: list<LibreFinanceCooperativeProductionCustomerMapping>,
  * }
  *
+ * @psalm-type LibreFinanceCooperativeProductionSectorContact = array{
+ *     taxId: string,
+ *     sector: string,
+ *     contactId: int,
+ *     updatedBy: string,
+ *     updatedAt: int,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionSectorContactList = array{
+ *     sectorContacts: list<LibreFinanceCooperativeProductionSectorContact>,
+ * }
+ *
  * @psalm-type LibreFinanceCooperativeProductionKimaiSettings = array{
  *     configured: bool,
  *     baseUrl: ?string,

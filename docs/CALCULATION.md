@@ -122,8 +122,19 @@ internal there (its hours then count only as an external customer with a
 receipt and a budgeted project, else not at all). Reproducing that
 accident with the real data does not reproduce the legacy statements
 (fewer members than were paid), so the module keeps choosing the internal
-contacts explicitly; to migrate, select every contact whose tax id digits
-are in the legacy list.
+contacts explicitly. To migrate, read `CNPJ_CLIENTES_INTERNOS` as the
+legacy's dotenv parser reads it, not as the line is written: an unquoted
+value ends at an inline ` #`, which starts a comment, so the entries
+written after it are NOT part of the list and their customers are
+external in the legacy. Select the contacts of the entries before the
+comment only. A Kimai customer whose `vat_id` is `<cnpj>|<sector>` (the
+legacy's sector customer) is its own customer, not the contact of the
+tax id: map each one to its own contact, its hours through the
+customer mappings (`PUT /customer-mappings`, source `kimai`, by Kimai
+customer ID) and its receipts and costs through the sector contacts
+(`PUT /settings/sector-contacts`, the same tax id and sector), so that the
+hours and the money of one sector meet on one contact, as the legacy's
+`<cnpj>|<sector>` reference made them meet.
 
 Contracted hours per customer are bounded by 100,000 hours
 (`ContractedHours::MAX_SECONDS`), not by the 744 hours of one entry or of one
@@ -208,7 +219,7 @@ reads the legacy system. The field keys are fixed
 | `production_treatment` | select | `Automático (quando recebido)` or `automatico` → none, `Incluir mesmo sem pagamento` or `incluir_pendente` → `include_pending`, `Ignorar na produção` or `ignorar` → `ignore` (option labels or keys, compared trimmed, case-insensitive) |
 | `customer_cnpj` | text (CNPJ or CPF, punctuation ignored, alphanumeric CNPJ accepted) | contract customer: the LibreFinance contact with that tax id (`FinanceApi::contactsByTaxIds`, inactive contacts included) |
 | `archive` | boolean | legacy archived flag: `ignore` when `production_treatment` is empty; a filled treatment supersedes it (legacy `Transactions.php:251-255`) |
-| `sector` | text | with `customer_cnpj`, the legacy customer identity was `<cnpj>\|<sector>` (`Transactions.php:229-236`), which no single contact tax id can name: see `customer_sector_unresolved` |
+| `sector` | text | with `customer_cnpj`, the legacy customer identity was `<cnpj>\|<sector>` (`Transactions.php:229-236`, sector lower-cased), which no contact tax id can name (one tax id can be several customers, e.g. departments of one public body): the contract customer is the contact mapped to that tax id and sector in the workspace's sector contacts (`/settings/sector-contacts`; sector compared trimmed and case-insensitive), never the contacts of the tax id; without a mapping, `customer_sector_unresolved` |
 | `nfse` | — | not used by the production |
 
 Precedence, per field: an explicit module override wins; else the entry's
@@ -235,8 +246,11 @@ edit (empty) the field on the core entry.
 
 Every counted or excluded line whose document or cash events carry an
 adjustment lists them in `detail.adjustments`: `{entity, field, source,
-value}` with `source` `override`, `custom_field` (the entity's own) or
-`document_custom_field` (a payment's value inherited from its document), so the calculation
+value}` with `source` `override`, `custom_field` (the entity's own),
+`document_custom_field` (a payment's value inherited from its document),
+`sector_mapping` (the entity's own `customer_cnpj` and `sector`, resolved
+through the sector contacts) or `document_sector_mapping` (the same,
+inherited from the payment's document), so the calculation
 memory says where each adjustment came from. The applied adjustments are
 part of the lines, hence of the input hash: a custom field changed after a
 calculation makes its approval `inputs_changed`, and one changed after an
@@ -253,11 +267,24 @@ matter:
 | `invalid_custom_field_value` (reference `<kind>:<id>\|<field key>`) | an invalid month, a discount outside (0, 100] or a malformed tax id, on an entry read for the month |
 | `unknown_production_treatment` (reference `<kind>:<id>`) | a treatment label not in the list, on an entry read for the month (it could mean "ignore") |
 | `customer_cnpj_unknown` / `customer_cnpj_ambiguous` (reference `<kind>:<id>\|customer_cnpj`; tax ids are never written in references) | no contact, or more than one, has the tax id, and the customer is needed: a customer cost, a production income journal, a customer receipt of an invoice (never the document contact by accident) |
-| `customer_sector_unresolved` (reference `<kind>:<id>\|sector`) | `customer_cnpj` with a `sector`, when the customer is needed |
+| `customer_sector_unresolved` (reference `<kind>:<id>\|sector`) | `customer_cnpj` with a `sector` that has no sector contact, when the customer is needed |
 | `competence_out_of_window` (reference: the override key, `document:<id>` or `event:<eventKey>`) | the applied custom field competence (own or inherited) is more than 3 months from the entry's own month (booking month of a cash event, due month of a document), or a payment without a competence of its own counts in a document competence (explicit or custom field) more than 3 months from its booking month: runs read only 3 months around the revenue month, so the runs of that competence would never see the entry. It blocks every run that reads the entry, whatever month it calculates, until the competence is brought within the window (an explicit override on the entry, or on the payment for a document's competence). A document is checked only when its own competence can count money: no payment at all (`paidMinor` + `historicalPaymentsMinor` = 0), `include_pending`, or a surplus invoice; otherwise (also when none of its payments is read in the window) only its payments are checked, by their booking months |
 
 An explicit override naming the customer resolves the three customer
-blockers. A core without `customFieldValues` adds the warning
+blockers and wins over a sector contact.
+
+Sector contacts (version 0.7.2, `lfcp_sector_contacts`, `GET`, `PUT`,
+`DELETE /settings/sector-contacts`): the workspace's list of (tax id,
+sector) → contact, replaced whole by `PUT` (at most 1000 rows; tax id
+normalized as `contactsByTaxIds` does, sector trimmed and lower case, a
+contact of the workspace, archived ones included). The sector contacts the
+entries read by a run name are part of its input hash (only when an entry
+names one: other runs keep their hash): a mapping changed after a
+calculation makes its approval `inputs_changed`; approved runs never
+change. The Kimai hours do not use this list: the module maps Kimai
+customers by Kimai customer ID (`/customer-mappings`, source `kimai`), so a
+Kimai customer whose `vat_id` is `<cnpj>|<sector>` is mapped there, to the
+same contact as its sector contact. A core without `customFieldValues` adds the warning
 `custom_fields_unavailable` and uses the explicit overrides only.
 
 | Line | Rule | Legacy |
@@ -292,7 +319,8 @@ Deviations (intended):
 
 `POST /competences/{YYYY-MM}/runs` assembles the inputs, hashes everything
 that can change the result (settings, roles, every input line, work rows,
-member terms, kernel version, installed `librecodecoop/impostos` reference)
+member terms, kernel version, installed `librecodecoop/impostos` reference,
+the sector contacts the entries name)
 and:
 
 - returns the existing run when a run of the competence that is not
