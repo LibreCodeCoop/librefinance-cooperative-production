@@ -79,7 +79,7 @@ implemented in `lib/Domain/Hours/LegacyHoursRules.php`:
 | Internal customers count every project | lines 232-279 |
 | Project contract = greatest of the month's worked time on the project (all members), the project budget and the customer budget | CASE, lines 350-355 |
 | Customer contract = contract of the customer's first hours row: lowest Kimai customer ID, then smallest user alias, then (our tie-break) lowest project ID | order at lines 402-403; `akaunting-module/Domain/Calculation/ProductionDistributionPlanner.php:77` |
-| Internal customer contract = the month's total on all internal customers (a manual contract takes precedence) | lines 242-250, 264 |
+| The internal work is one contract equal to the month's total on all internal customers, counted once: each internal customer without a stored contract is contracted its own hours (a manual contract takes precedence), so internal work never lowers the worked ÷ contracted ratio | lines 242-250, 264; see below |
 | Kimai `budgetType` (monthly or lifetime budget) is ignored: `timeBudget` is the month's budget | `src/Service/Kimai/Source/Projects.php:66-69`, `Customers.php:69-72` |
 | Customer contract when a manual one exists: the manual contract takes precedence; the Kimai-derived one is kept underneath and applies again once the manual one is cleared (`lib/Domain/Hours/ContractedHours.php`) | not in the legacy (no manual contracts) |
 
@@ -100,6 +100,36 @@ import keeps storing every external customer's countable hours; the excluded
 work rows are kept in the run memory as `excluded` lines with reason
 `no_countable_income`, so nothing disappears silently.
 
+Internal customers and the underwork ratio (resolved, version 0.7.1). The
+legacy computes a single internal total (subquery at lines 242-250) and puts
+it on every internal hours row (line 264); its planner keys contracts by
+customer reference (the Kimai `vat_id` string) and takes the first row's.
+The internal total is therefore counted once when all internal work sits
+under one reference, and once per distinct reference otherwise. The legacy
+statements of real months show no production withheld on internal work,
+that is the first case; the second would withhold most of the variable pool
+although nobody worked less than contracted (with three internal customers,
+about two thirds of it). Up to 0.7.0 the module reproduced the second case
+for every internal contact (each carried the whole internal total), which
+withheld that money as `underwork_retained`. Since 0.7.1 the internal work
+is contracted once (`LegacyHoursRules::internalContracts`).
+
+Internal customers are chosen by contact in the settings
+(`internalContactIds`), not by tax id. The legacy matches the Kimai
+`vat_id` against `CNPJ_CLIENTES_INTERNOS` as exact strings, so a tax id
+written with punctuation on one side and digits only on the other is not
+internal there (its hours then count only as an external customer with a
+receipt and a budgeted project, else not at all). Reproducing that
+accident with the real data does not reproduce the legacy statements
+(fewer members than were paid), so the module keeps choosing the internal
+contacts explicitly; to migrate, select every contact whose tax id digits
+are in the legacy list.
+
+Contracted hours per customer are bounded by 100,000 hours
+(`ContractedHours::MAX_SECONDS`), not by the 744 hours of one entry or of one
+member's month (`Duration::MAX_SECONDS`): a contract covers every member
+working for the customer.
+
 Questions for the maintainer (legacy kept as is until decided):
 
 - A customer with several budgeted projects takes the contract of one
@@ -107,9 +137,6 @@ Questions for the maintainer (legacy kept as is until decided):
   the alphabetical order of the users' aliases, and when that user worked
   projects of different contracts the SQL order is undefined. Is that
   intended?
-- With several internal customers, each carries the total of all internal
-  hours as its contract, so internal contracts are counted more than once in
-  the underwork ratio. Is that intended?
 - A lifetime budget (`budgetType` empty) is used as if it were monthly.
 - Hours of external customers on unbudgeted or inactive projects are not
   counted at all (neither for production nor for general income).
