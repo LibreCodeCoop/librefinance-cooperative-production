@@ -76,7 +76,7 @@ final class SettingsController extends ModuleApiController {
 	 * 403: Manager role required or module disabled
 	 * 404: Workspace, module, internal contact or production category not found
 	 * 409: Concurrent first save
-	 * 422: Invalid setting, or a production category that is not a leaf income category
+	 * 422: Invalid setting, a production category that is not a leaf income category, overlapping category roles, or (with two or more roles) the core read API unavailable (core_read_api_unavailable)
 	 */
 	#[OpenAPI(scope: OpenAPI::SCOPE_DEFAULT)]
 	#[NoAdminRequired]

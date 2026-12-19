@@ -40,6 +40,8 @@ final class SettingsService {
 		private IDBConnection $db,
 		private FinanceApi $finance,
 		private ITimeFactory $time,
+		/** Whether the core has the module read API (categoryTree); detected when null. */
+		private ?bool $readApi = null,
 	) {
 	}
 
@@ -153,6 +155,10 @@ final class SettingsService {
 		}
 		if (count(array_filter($roots)) < 2) {
 			return;
+		}
+		// The subtree check reads the category tree: refused cleanly on a core without the read API.
+		if (!($this->readApi ?? method_exists($this->finance, 'categoryTree'))) {
+			throw new DomainException('core_read_api_unavailable');
 		}
 		$parents = [];
 		$after = 0;
