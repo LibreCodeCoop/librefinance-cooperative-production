@@ -43,7 +43,7 @@ final class ContractedHours {
 	/**
 	 * Contracted seconds per contact for the calculation kernel: the effective
 	 * contracts, and for an internal contact with hours but no stored contract
-	 * the competence's total on all internal contacts
+	 * its own worked seconds, so the internal work is contracted once
 	 * ({@see LegacyHoursRules::internalContracts}).
 	 *
 	 * @param array<int, array{seconds: int, source: string}> $effective from {@see self::effective}

@@ -153,7 +153,7 @@ final class HoursServiceTest extends DatabaseTestCase {
 		self::assertSame($before, $this->tables[self::CONTRACTED]);
 	}
 
-	public function testKernelWorkFallsBackToTheInternalTotalWithoutStoredContract(): void {
+	public function testKernelWorkContractsTheInternalWorkOnceWithoutStoredContract(): void {
 		$row = static fn (int $contactId, int $seconds, string $source = 'csv'): array => ['space_id' => self::SPACE,
 			'competence' => self::MONTH, 'member_id' => 1, 'contact_id' => $contactId, 'seconds' => $seconds,
 			'entry_count' => 1, 'source' => $source, 'batch_id' => 1];
@@ -161,16 +161,17 @@ final class HoursServiceTest extends DatabaseTestCase {
 			$row(self::INTERNAL_B, self::H), $row(self::INTERNAL_A, self::H, 'kimai')];
 		$service = $this->service();
 		$work = $service->kernelWork(self::SPACE, self::MONTH);
-		// Internal contacts without a stored contract carry the month's total on all internal contacts (5 h).
-		self::assertSame([(string)self::EXTERNAL => 0, (string)self::INTERNAL_A => 5 * self::H,
-			(string)self::INTERNAL_B => 5 * self::H], self::kernelContracts($work));
+		// Internal contacts without a stored contract carry their own hours: together they are
+		// contracted the month's internal total (5 h) once, never once per internal contact.
+		self::assertSame([(string)self::EXTERNAL => 0, (string)self::INTERNAL_A => 4 * self::H,
+			(string)self::INTERNAL_B => self::H], self::kernelContracts($work));
 		self::assertSame(['1.5'], array_values(array_unique(array_column($work, 'weight'))));
 		self::assertSame(4 * self::H, array_column($work, 'seconds', 'customer')[(string)self::INTERNAL_A]);
 
 		// A stored contract of an internal contact takes precedence over the fallback.
 		$service->saveContracted(self::SPACE, self::MONTH, [['contactId' => self::INTERNAL_B, 'seconds' => 2 * self::H]],
 			'synthetic-manager');
-		self::assertSame([(string)self::EXTERNAL => 0, (string)self::INTERNAL_A => 5 * self::H,
+		self::assertSame([(string)self::EXTERNAL => 0, (string)self::INTERNAL_A => 4 * self::H,
 			(string)self::INTERNAL_B => 2 * self::H], self::kernelContracts($service->kernelWork(self::SPACE, self::MONTH)));
 	}
 

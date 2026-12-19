@@ -266,9 +266,10 @@ final class HoursService {
 	 * (CompetenceInput::$work): customer and member as string references
 	 * (contact and member IDs), weight of the member's terms valid in the
 	 * competence, and the customer's contracted seconds (0 when none; for an
-	 * internal customer without a stored contract, the competence's total on
-	 * all internal customers, as the legacy ETL); a manual contract takes
-	 * precedence over a Kimai-derived one ({@see ContractedHours}).
+	 * internal customer without a stored contract, its own worked seconds, so
+	 * the internal work is contracted once, as in the legacy statements); a
+	 * manual contract takes precedence over a Kimai-derived one
+	 * ({@see ContractedHours}).
 	 *
 	 * @return list<array{customer: string, member: string, seconds: int, weight: string, contractedSeconds: int}>
 	 */
@@ -280,8 +281,8 @@ final class HoursService {
 		foreach ($rows as $r) {
 			$byContact[(int)$r['contact_id']] = ($byContact[(int)$r['contact_id']] ?? 0) + (int)$r['seconds'];
 		}
-		// Legacy parity: an internal customer's contract is the month's total
-		// on all internal customers, unless a contract was entered for it.
+		// Legacy parity: the internal work is contracted once (each internal
+		// customer its own hours), unless a contract was entered for it.
 		$contracts = ContractedHours::forKernel($this->contractRows($spaceId, $competence), $byContact,
 			$this->internalContacts($spaceId));
 		$work = [];
