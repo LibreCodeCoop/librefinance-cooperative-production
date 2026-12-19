@@ -15,6 +15,7 @@ use OCA\LibreFinanceCooperativeProduction\Domain\Configuration\ModuleSettings;
 use OCA\LibreFinanceCooperativeProduction\Domain\Member\Competence;
 use OCA\LibreFinanceCooperativeProduction\Domain\Production\Formulas;
 use OCA\LibreFinanceCooperativeProduction\Domain\Production\KernelFailure;
+use OCA\LibreFinanceCooperativeProduction\Domain\Production\MemberDeductions;
 use OCA\LibreFinanceCooperativeProduction\Domain\Settlement\MemberSettlement;
 use OCA\LibreFinanceCooperativeProduction\Domain\Settlement\SettlementInput;
 use OCA\LibreFinanceCooperativeProduction\Domain\Settlement\SettlementPolicy;
@@ -37,6 +38,7 @@ use Throwable;
  * @psalm-import-type LibreFinanceCooperativeProductionRunStatement from ResponseDefinitions
  */
 final class RunService {
+	private const DEDUCTION_KINDS = [MemberDeductions::KIND_LIQUID_DISCOUNT, MemberDeductions::KIND_ADVANCE];
 	private const UNITS = ['reference_percent' => 'percent', 'effective_percent' => 'percent',
 		'worked_seconds' => 'seconds', 'member_count' => 'count', 'business_days' => 'count', 'possible_hours' => 'hours'];
 
@@ -304,12 +306,17 @@ final class RunService {
 		if ($rows === []) {
 			throw new DomainException('member_not_found');
 		}
-		$work = array_values(array_map(self::line(...), array_filter($this->runs->rows('lfcp_run_lines', $spaceId, $runId, $memberId),
+		$lines = array_values(array_map(self::line(...), array_filter($this->runs->rows('lfcp_run_lines', $spaceId, $runId, $memberId),
 			static fn (array $l): bool => (int)($l['member_id'] ?? 0) === $memberId)));
+		$deduction = static fn (array $l): bool => in_array($l['kind'], self::DEDUCTION_KINDS, true)
+			|| (($l['detail'] instanceof \stdClass ? null : ($l['detail']['deduction'] ?? null)) !== null);
+		$work = array_values(array_filter($lines, static fn (array $l): bool => !$deduction($l)));
 		$statement = [
 			'run' => self::header($run),
 			'member' => self::member($rows[0]),
 			'work' => $work,
+			// The liquid discounts and advances read for the member, counted or excluded with the reason.
+			'deductions' => array_values(array_filter($lines, $deduction)),
 			'formulas' => self::memberFormulas($run),
 		];
 		if (self::isValued($run)) {
@@ -381,7 +388,7 @@ final class RunService {
 			}
 			$out[] = $this->settle($memberId, $terms, (int)($result->memberBasesCents[(string)$memberId] ?? 0),
 				(int)($result->surplusSharesCents[(string)$memberId] ?? 0), $seconds[$memberId] ?? 0, null,
-				$year, $month, $policy);
+				$year, $month, $policy, $assembled['deductions'][$memberId] ?? null);
 		}
 		return $out;
 	}
@@ -425,19 +432,24 @@ final class RunService {
 
 	/**
 	 * One member's statement row: the base settled with the policy, the
-	 * member terms and the INSS/IRPF tables of the worked month.
+	 * member terms, the INSS/IRPF tables of the worked month and the
+	 * member's liquid discounts and advances of the revenue month
+	 * (MemberDeductions; they reduce the net only).
 	 *
 	 * @param array{taxId: string, dependents: int, weight: string, capitalDeductionMinor: int} $terms
+	 * @param array{liquidDiscountCents: int, advancesCents: list<int>}|null $deductions
 	 * @return array<string, mixed> lfcp_run_members row
 	 */
 	private function settle(int $memberId, array $terms, int $base, int $surplus, int $seconds, ?int $shifts,
-		int $year, int $month, SettlementPolicy $policy): array {
+		int $year, int $month, SettlementPolicy $policy, ?array $deductions = null): array {
 		$s = $this->settlement->settle(new SettlementInput(
 			taxId: $terms['taxId'],
 			baseCents: $base,
 			workYear: $year,
 			workMonth: $month,
 			dependents: $terms['dependents'],
+			liquidDiscountCents: $deductions['liquidDiscountCents'] ?? 0,
+			advancesCents: $deductions['advancesCents'] ?? [],
 			capitalDeductionCents: $terms['capitalDeductionMinor'],
 		), $policy);
 		$other = $s->liquidDiscountCents + $s->advancesCents + $s->capitalDeductionCents;
@@ -458,6 +470,8 @@ final class RunService {
 			'irpf_base_cents' => $s->irpfBaseCents,
 			'irpf_cents' => $s->irpfCents,
 			'other_discounts_cents' => $other,
+			'liquid_discount_cents' => $s->liquidDiscountCents,
+			'advances_cents' => $s->advancesCents,
 			'capital_cents' => $s->capitalDeductionCents,
 			'discounts_cents' => $base - $s->netCents,
 			'net_cents' => $s->netCents,
@@ -521,6 +535,10 @@ final class RunService {
 			'value' => (string)array_sum(array_column($statements, 'production_cents')), 'unit' => 'cents'];
 		$rows[] = ['indicator' => 'capital_total',
 			'value' => (string)array_sum(array_column($statements, 'capital_cents')), 'unit' => 'cents'];
+		$rows[] = ['indicator' => 'liquid_discount_total',
+			'value' => (string)array_sum(array_column($statements, 'liquid_discount_cents')), 'unit' => 'cents'];
+		$rows[] = ['indicator' => 'advances_total',
+			'value' => (string)array_sum(array_column($statements, 'advances_cents')), 'unit' => 'cents'];
 		$values = [
 			'reference_percent' => $result->referencePercent,
 			'effective_percent' => $result->effectivePercent,
@@ -665,6 +683,8 @@ final class RunService {
 			'irpfBaseCents' => $int($row['irpf_base_cents'] ?? null),
 			'irpfCents' => $int($row['irpf_cents'] ?? null),
 			'otherDiscountsCents' => $int($row['other_discounts_cents'] ?? null),
+			'liquidDiscountCents' => $int($row['liquid_discount_cents'] ?? null),
+			'advancesCents' => $int($row['advances_cents'] ?? null),
 			'capitalCents' => (int)($row['capital_cents'] ?? 0),
 			'discountsCents' => (int)$row['discounts_cents'],
 			'netCents' => (int)$row['net_cents'],

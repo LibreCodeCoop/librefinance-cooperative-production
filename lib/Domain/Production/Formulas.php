@@ -49,6 +49,8 @@ final class Formulas {
 		'underwork_retained' => 'variable pool * (1 - worked / contracted) when worked < contracted',
 		'distributed_total' => 'sum(members.base)',
 		'capital_total' => 'sum(members.capital)',
+		'liquid_discount_total' => 'sum(members.liquid_discount)',
+		'advances_total' => 'sum(members.advances)',
 	];
 
 	public const VALUES = [
@@ -72,7 +74,9 @@ final class Formulas {
 		'gross' => 'production - allowance - frra (natural person), production (legal entity)',
 		'inss' => 'INSS table of the tax year on gross (librecodecoop/impostos)',
 		'irpf' => 'IRPF table of the tax year and month on gross - INSS - dependents (librecodecoop/impostos)',
-		'other_discounts' => 'capital deduction of the member terms',
+		'liquid_discount' => 'sum(lines[liquid_discount of the member].amount)',
+		'advances' => 'sum(lines[member_advance of the member].amount)',
+		'other_discounts' => 'liquid_discount + advances + capital deduction of the member terms',
 		'capital' => 'part of the discounts retained as capital (cota parte): capital deduction of the member terms, or the imported capital',
 		'net' => 'gross - INSS - IRPF + allowance - other_discounts',
 		'discounts' => 'production - net',

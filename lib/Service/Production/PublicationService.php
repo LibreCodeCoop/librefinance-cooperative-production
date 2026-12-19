@@ -10,6 +10,7 @@ namespace OCA\LibreFinanceCooperativeProduction\Service\Production;
 use DomainException;
 use OCA\LibreFinance\PublicAPI\FinanceApi;
 use OCA\LibreFinanceCooperativeProduction\AppInfo\Application;
+use OCA\LibreFinanceCooperativeProduction\Domain\Production\MemberDeductions;
 use OCA\LibreFinanceCooperativeProduction\Domain\Publication\BillPlanner;
 use OCA\LibreFinanceCooperativeProduction\ResponseDefinitions;
 use OCA\LibreFinanceCooperativeProduction\Service\SettingsService;
@@ -214,12 +215,28 @@ final class PublicationService {
 		foreach ($q->executeQuery()->fetchAllAssociative() as $member) {
 			$contacts[(int)$member['id']] = (int)$member['contact_id'];
 		}
+		// The counted liquid discounts and advances of each member: one negative line each.
+		$deductions = [];
+		foreach ($this->runs->rows('lfcp_run_lines', $spaceId, (int)$run['id']) as $line) {
+			if (!in_array($line['kind'], [MemberDeductions::KIND_LIQUID_DISCOUNT, MemberDeductions::KIND_ADVANCE], true)
+				|| ($line['member_id'] ?? null) === null) {
+				continue;
+			}
+			$detail = ($line['detail'] ?? null) === null || $line['detail'] === ''
+				? [] : json_decode((string)$line['detail'], true, 8, JSON_THROW_ON_ERROR);
+			$deductions[(int)$line['member_id']][] = ['kind' => (string)$line['kind'],
+				'amountCents' => (int)$line['amount_cents'],
+				'number' => isset($detail['number']) ? (string)$detail['number'] : null,
+				'date' => isset($detail['dueOn']) ? (string)$detail['dueOn']
+					: (isset($detail['bookedOn']) ? (string)$detail['bookedOn'] : null),
+				'journalId' => ($line['journal_id'] ?? null) === null ? null : (int)$line['journal_id']];
+		}
 		$issueOn = $this->time->getDateTime()->format('Y-m-d');
 		$plan = $this->planner->plan(
 			['id' => (int)$run['id'], 'competence' => $competence, 'revenueCompetence' => (string)$run['revenue_competence']],
 			$this->runs->rows('lfcp_run_members', $spaceId, (int)$run['id']),
 			$contacts, $this->settings->publication($spaceId), $this->settings->settings($spaceId)->paymentDay,
-			$issueOn, $revision);
+			$issueOn, $revision, $deductions);
 		$values = [
 			'space_id' => $spaceId,
 			'run_id' => (int)$run['id'],

@@ -36,6 +36,8 @@ final class SettingsService {
 		'internalExpenseCategoryIds' => 'internal_expense_category_ids',
 		'surplusCategoryIds' => 'surplus_category_ids',
 		'capitalCategoryIds' => 'capital_category_ids',
+		'liquidDiscountCategoryIds' => 'liquid_discount_category_ids',
+		'memberAdvanceCategoryIds' => 'member_advance_category_ids',
 	];
 
 	public function __construct(
@@ -110,6 +112,8 @@ final class SettingsService {
 			'internal_expense_category_ids' => [json_encode($roles->internalExpenseCategoryIds, JSON_THROW_ON_ERROR), IQueryBuilder::PARAM_STR],
 			'surplus_category_ids' => [json_encode($roles->surplusCategoryIds, JSON_THROW_ON_ERROR), IQueryBuilder::PARAM_STR],
 			'capital_category_ids' => [json_encode($roles->capitalCategoryIds, JSON_THROW_ON_ERROR), IQueryBuilder::PARAM_STR],
+			'liquid_discount_category_ids' => [json_encode($roles->liquidDiscountCategoryIds, JSON_THROW_ON_ERROR), IQueryBuilder::PARAM_STR],
+			'member_advance_category_ids' => [json_encode($roles->memberAdvanceCategoryIds, JSON_THROW_ON_ERROR), IQueryBuilder::PARAM_STR],
 			'payment_day' => [$settings->paymentDay, $settings->paymentDay === null ? IQueryBuilder::PARAM_NULL : IQueryBuilder::PARAM_INT],
 			'production_model' => [$settings->productionModel, IQueryBuilder::PARAM_STR],
 			'updated_by' => [$uid, IQueryBuilder::PARAM_STR],

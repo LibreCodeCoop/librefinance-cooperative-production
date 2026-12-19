@@ -27,6 +27,8 @@ namespace OCA\LibreFinanceCooperativeProduction;
  *     internalExpenseCategoryIds: list<int>,
  *     surplusCategoryIds: list<int>,
  *     capitalCategoryIds: list<int>,
+ *     liquidDiscountCategoryIds: list<int>,
+ *     memberAdvanceCategoryIds: list<int>,
  *     updatedBy: ?string,
  *     updatedAt: ?int,
  * }
@@ -284,6 +286,8 @@ namespace OCA\LibreFinanceCooperativeProduction;
  *     irpfBaseCents: ?int,
  *     irpfCents: ?int,
  *     otherDiscountsCents: ?int,
+ *     liquidDiscountCents: ?int,
+ *     advancesCents: ?int,
  *     capitalCents: int,
  *     discountsCents: int,
  *     netCents: int,
@@ -304,6 +308,7 @@ namespace OCA\LibreFinanceCooperativeProduction;
  *     run: LibreFinanceCooperativeProductionRun,
  *     member: LibreFinanceCooperativeProductionRunMember,
  *     work: list<LibreFinanceCooperativeProductionRunLine>,
+ *     deductions: list<LibreFinanceCooperativeProductionRunLine>,
  *     formulas: array<string, string>,
  *     valued?: list<LibreFinanceCooperativeProductionRunValuedGroup>,
  * }

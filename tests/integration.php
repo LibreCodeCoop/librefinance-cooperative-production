@@ -1013,6 +1013,128 @@ $t->checkModule('approve the month with the counted drafts', $a, $app, 'POST', $
 $t->checkModule('a counted draft is read by the approved run: its treatment is closed', $a, $app, 'PUT', $base . '/overrides',
 	['entityKind' => 'document', 'entityKey' => (string)$draftOverride, 'treatment' => 'ignore'], 409,
 	static fn (array $v): bool => ($v['error'] ?? null) === 'competence_closed');
+// Slice 8d: member deductions (legacy atualizaDescontosLiquido / atualizaAdiantamentos). Liquid discount bills
+// (the member's own, or a supplier's naming the member in a line) and paid advance bills of the revenue month, plus
+// an advance paid by a standalone journal naming the member, are deducted from the net only; the PDC carries one
+// negative line each (synthetic contacts, tax ids, numbers and money).
+$mdCpf = $checkDigits('8' . $seed);
+$mdContact = (int)($t->check('create synthetic member with deductions', $a, 'POST', $base . '/contacts',
+	['name' => 'Synthetic deductions member ' . $tag, 'kind' => 'vendor'], 201)['id'] ?? 0);
+$mdMember = (int)($t->checkModule('register the member with deductions', $a, $app, 'POST', $base . '/members',
+	['contactId' => $mdContact, 'taxId' => $mdCpf, 'weight' => '1', 'contractedHours' => 160, 'activeFrom' => '2026-09',
+		'dependents' => 0, 'capitalDeductionMinor' => 0], 201)['member']['id'] ?? 0);
+$mdSupplier = (int)($t->check('create synthetic health plan supplier', $a, 'POST', $base . '/contacts',
+	['name' => 'Synthetic health plan ' . $tag, 'kind' => 'vendor'], 201)['id'] ?? 0);
+$mdCategory = static fn (string $code, string $name): int => (int)($t->check('create synthetic ' . $name . ' category', $a,
+	'POST', $base . '/categories', ['code' => $code . strtoupper($tag), 'name' => 'Synthetic ' . $name . ' ' . $tag,
+		'kind' => 'expense', 'accountId' => $chart['5000']], 201)['id'] ?? 0);
+$ldCat = $mdCategory('LFCPL', 'liquid discount');
+$advCat = $mdCategory('LFCPA', 'member advance');
+$mdRoles = $roles + ['liquidDiscountCategoryIds' => [$ldCat], 'memberAdvanceCategoryIds' => [$advCat]];
+$t->checkModule('a deduction role cannot overlap another role', $a, $app, 'PUT', $base . '/settings',
+	$settings + array_replace($mdRoles, ['memberAdvanceCategoryIds' => [(int)$intExp['id']]]), 422,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'overlapping_category_roles');
+$t->checkModule('save the member deduction roles', $a, $app, 'PUT', $base . '/settings', $settings + $mdRoles, 200,
+	static fn (array $v): bool => ($v['liquidDiscountCategoryIds'] ?? null) === [$ldCat]
+		&& ($v['memberAdvanceCategoryIds'] ?? null) === [$advCat] && ($v['capitalCategoryIds'] ?? null) === [(int)$capital['id']]);
+$t->checkModule('hours of the worked month September 2026', $a, $app, 'POST', $hours . '/2026-09/csv',
+	['csv' => "member_id,customer_contact_id,competence,seconds\n$mdMember,$cfCustomer,2026-09,360000\n"], 201);
+$cfJournal('october 2026 receipt', '2026-10-08', $chart['1000'], $chart['4000'], 1000000, (int)$income['id'],
+	[(string)$cfCnpj => $cfTaxInput]);
+$journal('october 2026 internal expense', '2026-10-09', $chart['5000'], $chart['1000'], 100000, (int)$intExp['id']);
+$mdBill = static function (string $label, int $contact, string $due, array $lines, int $category, bool $issue)
+	use ($t, $a, $inv, $base, $tag): int {
+	$id = (int)($t->checkModule('create synthetic bill: ' . $label, $a, $inv, 'POST', $base . '/invoices', [
+		'number' => 'LFCP-MD-' . strtoupper(str_replace(' ', '-', $label)) . '-' . strtoupper($tag), 'kind' => 'bill',
+		'contactId' => $contact, 'issueOn' => $due, 'dueOn' => $due, 'country' => 'BR',
+		'lines' => array_map(static fn (array $l): array => ['description' => $l[0], 'quantity' => 1, 'unitPriceMinor' => $l[1]],
+			$lines)], 201)['id'] ?? 0);
+	$version = (int)($t->checkModule('read synthetic bill: ' . $label, $a, $inv, 'GET', $base . '/invoices/' . $id, null, 200)
+		['invoice']['version'] ?? 0);
+	$t->checkModule('classify synthetic bill: ' . $label, $a, $inv, 'PUT', $base . '/invoices/' . $id . '/category',
+		['categoryId' => $category, 'expectedVersion' => $version], 200);
+	if ($issue) {
+		$t->checkModule('issue synthetic bill: ' . $label, $a, $inv, 'POST', $base . '/invoices/' . $id . '/issue', [], 200);
+	}
+	return $id;
+};
+$mdPay = static function (string $label, int $bill, string $date, int $minor) use ($t, $a, $inv, $base, $tag, $chart): void {
+	$journalId = (int)($t->check('post synthetic payment of ' . $label, $a, 'POST', $base . '/journals',
+		['debitId' => $chart['5000'], 'creditId' => $chart['1000'], 'amountMinor' => $minor, 'date' => $date,
+			'memo' => 'Synthetic payment of ' . $label, 'externalKey' => 'lfcp:md-pay:' . str_replace(' ', '-', $label) . ':' . $tag],
+		201)['id'] ?? 0);
+	$t->checkModule('allocate the payment of ' . $label, $a, $inv, 'POST', $base . '/invoices/' . $bill . '/allocations',
+		['journalId' => $journalId, 'bankAccountId' => $chart['1000'], 'amountMinor' => $minor], 201);
+};
+$ldOwn = $mdBill('own liquid discount', $mdContact, '2026-10-10', [['Synthetic discount', 30000]], $ldCat, true);
+// A supplier's bill naming the member in a line; still a draft (the legacy read every status).
+$ldPlan = $mdBill('health plan', $mdSupplier, '2026-10-11', [['Cooperado: Synthetic, CPF: ' . $mdCpf, 12345],
+	['Synthetic administrative fee', 1000]], $ldCat, false);
+$advPaid = $mdBill('paid advance', $mdContact, '2026-10-05', [['Synthetic advance', 50000]], $advCat, true);
+$mdPay('paid advance', $advPaid, '2026-10-05', 50000);
+$advOpen = $mdBill('unpaid advance', $mdContact, '2026-10-12', [['Synthetic advance', 7000]], $advCat, true);
+$advIdle = $mdBill('advance of a member without production', (int)$company['id'], '2026-10-13',
+	[['Synthetic advance', 2000]], $advCat, true);
+$mdPay('advance of a member without production', $advIdle, '2026-10-13', 2000);
+$advJournal = $journal('october 2026 advance', '2026-10-20', $chart['5000'], $chart['1000'], 20000, $advCat);
+$mdCalc = $base . '/competences/2026-09/runs';
+$t->checkModule('an advance journal without its member blocks', $a, $app, 'POST', $mdCalc, [], 201,
+	static fn (array $v): bool => ($v['run']['status'] ?? null) === 'blocked'
+		&& array_map(static fn (array $b): string => $b['code'] . ':' . $b['reference'], $v['run']['blockers'] ?? [])
+			=== ['deduction_without_member:advance:event:journal:' . $advJournal]);
+$t->checkModule('the advance journal names the member', $a, $app, 'PUT', $base . '/overrides',
+	['entityKind' => 'event', 'entityKey' => 'journal:' . $advJournal, 'customerContactId' => $mdContact], 200);
+$mdRun = $t->checkModule('liquid discounts and advances are deducted from the net only', $a, $app, 'POST', $mdCalc, [], 201,
+	static function (array $v) use ($hasLine, $mdMember, $ldOwn, $ldPlan, $advPaid, $advOpen, $advIdle, $advJournal): bool {
+		$m = array_column($v['members'] ?? [], null, 'memberId')[$mdMember] ?? [];
+		$ind = array_column($v['indicators'] ?? [], 'value', 'key');
+		$lines = array_column($v['lines'] ?? [], null, 'key');
+		return ($v['run']['status'] ?? null) === 'calculated'
+			&& ($m['liquidDiscountCents'] ?? null) === 30000 + 12345 && ($m['advancesCents'] ?? null) === 50000 + 20000
+			&& ($m['otherDiscountsCents'] ?? null) === 112345 && ($m['capitalCents'] ?? null) === 0
+			&& ($m['taxableCents'] ?? null) === ($m['grossCents'] ?? -1) && ($m['inssCents'] ?? 0) > 0
+			&& ($m['netCents'] ?? null) === $m['grossCents'] - $m['inssCents'] - $m['irpfCents'] + $m['allowanceCents'] - 112345
+			&& ($ind['liquid_discount_total'] ?? null) === '42345' && ($ind['advances_total'] ?? null) === '70000'
+			&& $hasLine($v, 'liquid-discount:document:' . $ldOwn, 'liquid_discount')
+			&& ($lines['liquid-discount:document:' . $ldPlan . ':1']['amountCents'] ?? null) === 12345
+			&& ($lines['liquid-discount:document:' . $ldPlan . ':1']['memberId'] ?? null) === $mdMember
+			&& !isset($lines['liquid-discount:document:' . $ldPlan . ':2'])
+			&& $hasLine($v, 'advance:document:' . $advPaid, 'member_advance')
+			&& $hasLine($v, 'advance:document:' . $advOpen, 'excluded', 'unpaid')
+			&& $hasLine($v, 'advance:document:' . $advIdle, 'excluded', 'member_without_production')
+			&& ($lines['advance:event:journal:' . $advJournal]['detail']['adjustments'][0]['source'] ?? null) === 'override'
+			&& in_array('deduction_member_without_production:advance:document:' . $advIdle, array_map(static fn (array $w): string =>
+				$w['code'] . ':' . $w['reference'], $v['run']['warnings'] ?? []), true);
+	});
+$mdRunId = (int)($mdRun['run']['id'] ?? 0);
+$t->checkModule('the member statement lists the deductions apart from the work', $a, $app, 'GET',
+	$runs . '/' . $mdRunId . '/members/' . $mdMember, null, 200,
+	static fn (array $v): bool => count($v['work'] ?? []) === 1 && array_column($v['deductions'] ?? [], 'key') === [
+		'liquid-discount:document:' . $ldOwn, 'liquid-discount:document:' . $ldPlan . ':1', 'advance:document:' . $advPaid,
+		'advance:document:' . $advOpen, 'advance:event:journal:' . $advJournal]
+		&& ($v['member']['advancesCents'] ?? null) === 70000 && isset($v['formulas']['liquid_discount']));
+$t->checkModule('approve the month with deductions', $a, $app, 'POST', $runs . '/' . $mdRunId . '/approve', [], 200,
+	static fn (array $v): bool => ($v['run']['status'] ?? null) === 'approved');
+$t->checkModule('a deduction read by the approved run is closed', $a, $app, 'PUT', $base . '/overrides',
+	['entityKind' => 'document', 'entityKey' => (string)$advPaid, 'treatment' => 'ignore'], 409,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'competence_closed');
+$mdPub = $t->checkModule('publish the month with deductions', $a, $app, 'POST', $runs . '/' . $mdRunId . '/publish', [], 201,
+	static fn (array $v): bool => ($v['status'] ?? null) === 'published'
+		&& ($v['bills'][0]['number'] ?? null) === 'PDC_' . $mdCpf . '-2026-10'
+		&& ($v['bills'][0]['totalCents'] ?? null) === (array_column($mdRun['members'] ?? [], 'netCents', 'memberId')[$mdMember] ?? -1));
+$t->checkModule('the PDC has one negative line per liquid discount and advance', $a, $inv, 'GET',
+	$base . '/invoices/' . (int)($mdPub['bills'][0]['invoiceId'] ?? 0), null, 200,
+	static function (array $r): bool {
+		$negative = array_values(array_filter($r['lines'] ?? [], static fn (array $l): bool => $l['total_minor'] < 0
+			|| $l['quantity'] < 0));
+		$descriptions = array_column($negative, 'description');
+		return count($negative) === 4
+			&& str_starts_with($descriptions[0] ?? '', 'Desconto líquido - Número: LFCP-MD-OWN-LIQUID-DISCOUNT-')
+			&& str_starts_with($descriptions[1] ?? '', 'Desconto líquido - Número: LFCP-MD-HEALTH-PLAN-')
+			&& str_starts_with($descriptions[2] ?? '', 'Adiantamento - Número: LFCP-MD-PAID-ADVANCE-')
+			&& str_starts_with($descriptions[3] ?? '', 'Adiantamento - Lançamento: ')
+			&& !in_array('Descontos (adiantamentos, desconto líquido)', array_column($r['lines'] ?? [], 'description'), true);
+	});
 // Slice 9: valued production entries posted by a source app (production model valued_entries), in a workspace of
 // its own; the settlement, publication and capital retention of the run are the usual ones (synthetic data only).
 $veSpace = $t->check('create synthetic valued-production workspace', $a, 'POST', '/spaces',
