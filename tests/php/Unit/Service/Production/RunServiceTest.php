@@ -21,6 +21,7 @@ use OCA\LibreFinanceCooperativeProduction\Service\Production\OverrideService;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\ProductionEntryService;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\RunRepository;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\RunService;
+use OCA\LibreFinanceCooperativeProduction\Service\SectorContactService;
 use OCA\LibreFinanceCooperativeProduction\Service\SettingsService;
 use OCA\LibreFinanceCooperativeProduction\Tests\Unit\Domain\Production\InputClassifierTest as C;
 use OCA\LibreFinanceCooperativeProduction\Tests\Unit\Service\DatabaseTestCase;
@@ -142,7 +143,8 @@ final class RunServiceTest extends DatabaseTestCase {
 			new KimaiClient($this->createStub(IClientService::class)), $settings, $this->repository);
 		$overrides = new OverrideService($db, $finance, $time, $this->repository);
 		$assembler = new InputAssembler($finance, $settings, $overrides, $members, $this->hours, $this->repository,
-			new ProductionEntryService($db, $finance, $time, $settings, $this->repository));
+			new ProductionEntryService($db, $finance, $time, $settings, $this->repository),
+			new SectorContactService($db, $finance, $time));
 		return new RunService($db, $time, $assembler, $this->repository, $overrides);
 	}
 

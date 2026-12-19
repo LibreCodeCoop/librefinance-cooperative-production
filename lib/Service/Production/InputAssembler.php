@@ -21,6 +21,7 @@ use OCA\LibreFinanceCooperativeProduction\Domain\Production\InputClassifier;
 use OCA\LibreFinanceCooperativeProduction\Domain\Production\LegacyFields;
 use OCA\LibreFinanceCooperativeProduction\Service\HoursService;
 use OCA\LibreFinanceCooperativeProduction\Service\MemberService;
+use OCA\LibreFinanceCooperativeProduction\Service\SectorContactService;
 use OCA\LibreFinanceCooperativeProduction\Service\SettingsService;
 
 /**
@@ -45,7 +46,9 @@ use OCA\LibreFinanceCooperativeProduction\Service\SettingsService;
  * reads the entry (competence_out_of_window). The returned
  * 'overrides' are the explicit ones only (the approval compares them again
  * under the workspace lock); the applied adjustments, with their source, are
- * part of the lines and so of the hash.
+ * part of the lines and so of the hash. A customer tax id with a sector
+ * resolves through the workspace's sector contacts (SectorContactService);
+ * the sector contacts the read entries name are part of the hash too.
  */
 final class InputAssembler {
 	public const WINDOW_MONTHS = 3;
@@ -62,6 +65,7 @@ final class InputAssembler {
 		private HoursService $hours,
 		private RunRepository $runs,
 		private ProductionEntryService $entries,
+		private SectorContactService $sectors,
 		private InputClassifier $classifier = new InputClassifier(),
 	) {
 	}
@@ -163,8 +167,9 @@ final class InputAssembler {
 			$after = $page['nextAfterId'];
 		} while ($after !== null);
 
+		$sectorContacts = [];
 		$effective = $this->withCustomFields($spaceId, $overrides, $events, $documents, $due,
-			InputClassifier::withRole($categories, $roles->surplusCategoryIds), $blockers, $warnings);
+			InputClassifier::withRole($categories, $roles->surplusCategoryIds), $blockers, $warnings, $sectorContacts);
 
 		$classified = $this->classifier->classify($revenue, $events, $documents, $due, $categories, [
 			'production' => $settings->productionCategoryIds,
@@ -273,7 +278,9 @@ final class InputAssembler {
 			'lines' => $lines,
 			'blockers' => $blockers,
 			'warnings' => $warnings,
-		], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+			// Only when an entry names one: runs without sector customers keep their hash.
+		] + ($sectorContacts === [] ? [] : ['sectorContacts' => $sectorContacts]),
+			JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
 
 		return [
 			'competence' => $competence,
@@ -414,7 +421,9 @@ final class InputAssembler {
 	 * and inherited by each of its cash events, except the fields the
 	 * document's explicit override sets) and journals (applied to every
 	 * cash event of the journal, above the inherited document values),
-	 * customer tax ids resolved to contacts. A custom field competence, or the
+	 * customer tax ids resolved to contacts (with a sector: through the sector
+	 * contacts, those named returned in $sectorContacts as
+	 * 'taxId|sector' → contact id). A custom field competence, or the
 	 * document competence a payment without one of its own counts in, more
 	 * than WINDOW_MONTHS from the entry's own month (booking month of an
 	 * event, due month of a document) adds the blocker
@@ -429,10 +438,11 @@ final class InputAssembler {
 	 * @param array<int, true> $surplusCategories categories of the surplus role (InputClassifier::withRole)
 	 * @param list<array{code: string, reference: string}> $blockers
 	 * @param list<array{code: string, reference: string}> $warnings
+	 * @param array<string, int> $sectorContacts
 	 * @return array<string, array<string, mixed>>
 	 */
 	private function withCustomFields(int $spaceId, array $overrides, array $events, array $documents, array $due,
-		array $surplusCategories, array &$blockers, array &$warnings): array {
+		array $surplusCategories, array &$blockers, array &$warnings, array &$sectorContacts): array {
 		$ids = ['invoice' => [], 'bill' => [], 'journal' => []];
 		$ownMonths = [];
 		$kindOf = [];
@@ -512,7 +522,16 @@ final class InputAssembler {
 				$contacts[(string)$contact['normalizedTaxId']][] = (int)$contact['id'];
 			}
 		}
-		$merged = LegacyFields::merge($overrides, $defaults, $contacts, $inherited);
+		$named = [...array_values($defaults), ...array_values($inherited)];
+		$sectors = [];
+		foreach ($named as $default) {
+			if ($default['customerTaxId'] !== null && $default['customerSector'] !== null) {
+				$sectors = $this->sectors->lookup($spaceId);
+				break;
+			}
+		}
+		$sectorContacts = LegacyFields::sectorContactsUsed($named, $sectors);
+		$merged = LegacyFields::merge($overrides, $defaults, $contacts, $inherited, $sectors);
 		$ownMonths = self::withoutPaymentsOnly($ownMonths, $merged, $byId, $surplusCategories);
 		array_push($blockers, ...LegacyFields::outOfWindow($merged, $ownMonths, self::WINDOW_MONTHS, $documentOf));
 		return $merged;

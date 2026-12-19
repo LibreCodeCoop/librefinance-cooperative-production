@@ -30,8 +30,10 @@ use OCA\LibreFinanceCooperativeProduction\Domain\Member\Competence;
  * discount and the customer of a document's money are the document's only
  * (the classifier neither applies nor lists a payment's own). Every
  * applied adjustment carries its source
- * (SOURCE_OVERRIDE, SOURCE_CUSTOM_FIELD or SOURCE_DOCUMENT_CUSTOM_FIELD), so
- * the calculation memory shows where it came from. A custom field `ignore`
+ * (SOURCE_OVERRIDE, SOURCE_CUSTOM_FIELD or SOURCE_DOCUMENT_CUSTOM_FIELD; a
+ * customer resolved through the workspace's sector contacts
+ * SOURCE_SECTOR_MAPPING or SOURCE_DOCUMENT_SECTOR_MAPPING), so the
+ * calculation memory shows where it came from. A custom field `ignore`
  * is kept even when the explicit override only acknowledges a duplicate
  * (`distinct`): clearing a custom field value is done by editing the core
  * field.
@@ -39,7 +41,10 @@ use OCA\LibreFinanceCooperativeProduction\Domain\Member\Competence;
  * Values that cannot be read safely are issues: they block the month only
  * when the entry is read for it (an invalid month, discount or treatment) or
  * when its customer is needed (an unknown, ambiguous or sector-qualified
- * customer tax id), never silently ignored.
+ * customer tax id), never silently ignored. A tax id with a sector names the
+ * legacy customer `<tax id>|<sector>`: it resolves only through the
+ * workspace's sector contacts (lfcp_sector_contacts), never through the
+ * contacts of the tax id.
  */
 final class LegacyFields {
 	/** Financial competence 'YYYY-MM' of the entry (invoice, bill, journal). */
@@ -62,6 +67,14 @@ final class LegacyFields {
 	public const SOURCE_CUSTOM_FIELD = 'custom_field';
 	/** A document payment's adjustment inherited from the document's custom field. */
 	public const SOURCE_DOCUMENT_CUSTOM_FIELD = 'document_custom_field';
+	/** The entry's customer_cnpj + sector resolved through the workspace's sector contacts. */
+	public const SOURCE_SECTOR_MAPPING = 'sector_mapping';
+	/** A document payment's customer inherited from the document's customer_cnpj + sector, through the sector contacts. */
+	public const SOURCE_DOCUMENT_SECTOR_MAPPING = 'document_sector_mapping';
+	/** Sources of a payment's values inherited from its document. */
+	public const INHERITED_SOURCES = [self::SOURCE_DOCUMENT_CUSTOM_FIELD, self::SOURCE_DOCUMENT_SECTOR_MAPPING];
+	/** Longest sector of a sector contact, in characters. */
+	public const SECTOR_MAX_LENGTH = 120;
 	/** Classifier override fields, in the order the memory lists them. */
 	public const FIELDS = ['competence', 'discountPercent', 'treatment', 'customerContactId'];
 
@@ -132,7 +145,9 @@ final class LegacyFields {
 	 * Merge the explicit overrides with the custom field defaults, field by
 	 * field: explicit first, then the entry's own custom field ($defaults),
 	 * then the document's custom field inherited by its payments ($inherited),
-	 * resolving the customer tax id to a contact. The customer comes from the
+	 * resolving the customer tax id to a contact (with a sector: through the
+	 * sector contacts $sectors only, source SOURCE_SECTOR_MAPPING or, inherited,
+	 * SOURCE_DOCUMENT_SECTOR_MAPPING). The customer comes from the
 	 * first layer naming a tax id (an unknown one is an issue, never replaced
 	 * by the next layer's). A custom field `ignore` wins over an explicit
 	 * `distinct`, which only acknowledges a duplicate pairing.
@@ -144,10 +159,12 @@ final class LegacyFields {
 	 * @param array<string, array{entity: string, competence: ?string, discountPercent: ?string, treatment: ?string,
 	 *     customerTaxId: ?string, customerSector: ?string, issues: list<array{code: string, reference: string}>}> $inherited
 	 *     document defaults of the payments ('event:<eventKey>')
+	 * @param array<string, array<string, int>> $sectors sector contacts: normalized tax id → normalized sector → contact id
 	 * @return array<string, array<string, mixed>> classifier overrides with 'sources', 'values', 'issues'
 	 *     and 'customerIssue'
 	 */
-	public static function merge(array $explicit, array $defaults, array $contacts, array $inherited = []): array {
+	public static function merge(array $explicit, array $defaults, array $contacts, array $inherited = [],
+		array $sectors = []): array {
 		$merged = [];
 		foreach ($explicit as $key => $override) {
 			$merged[$key] = $override;
@@ -181,9 +198,10 @@ final class LegacyFields {
 				}
 				if (!$customerDecided && $default['customerTaxId'] !== null) {
 					$customerDecided = true;
-					[$customer, $customerIssue] = self::customer($default, $contacts);
+					[$customer, $customerIssue, $bySector] = self::customer($default, $contacts, $sectors);
 					if ($customer !== null) {
-						$values['customerContactId'][] = [$customer, $source];
+						$values['customerContactId'][] = [$customer, !$bySector ? $source
+							: ($source === self::SOURCE_CUSTOM_FIELD ? self::SOURCE_SECTOR_MAPPING : self::SOURCE_DOCUMENT_SECTOR_MAPPING)];
 					}
 				}
 				foreach ($default['issues'] as $issue) {
@@ -254,21 +272,67 @@ final class LegacyFields {
 	/**
 	 * @param array{entity: string, customerTaxId: ?string, customerSector: ?string} $default
 	 * @param array<string, list<int>> $contacts
-	 * @return array{0: ?int, 1: ?array{code: string, reference: string}} contact id, else the issue
+	 * @param array<string, array<string, int>> $sectors
+	 * @return array{0: ?int, 1: ?array{code: string, reference: string}, 2: bool} contact id, else the issue;
+	 *     whether the sector contacts resolved it
 	 */
-	private static function customer(array $default, array $contacts): array {
+	private static function customer(array $default, array $contacts, array $sectors): array {
 		// The reference names the field, never the tax id itself.
-		$ids = $contacts[(string)$default['customerTaxId']] ?? [];
+		$taxId = (string)$default['customerTaxId'];
 		if ($default['customerSector'] !== null) {
-			return [null, ['code' => 'customer_sector_unresolved', 'reference' => $default['entity'] . '|' . self::SECTOR]];
+			$sector = self::sector($default['customerSector']);
+			$mapped = $sector === null ? null : ($sectors[$taxId][$sector] ?? null);
+			if ($mapped !== null) {
+				return [$mapped, null, true];
+			}
+			return [null, ['code' => 'customer_sector_unresolved', 'reference' => $default['entity'] . '|' . self::SECTOR], false];
 		}
+		$ids = $contacts[$taxId] ?? [];
 		if ($ids === []) {
-			return [null, ['code' => 'customer_cnpj_unknown', 'reference' => $default['entity'] . '|' . self::CUSTOMER]];
+			return [null, ['code' => 'customer_cnpj_unknown', 'reference' => $default['entity'] . '|' . self::CUSTOMER], false];
 		}
 		if (count($ids) > 1) {
-			return [null, ['code' => 'customer_cnpj_ambiguous', 'reference' => $default['entity'] . '|' . self::CUSTOMER]];
+			return [null, ['code' => 'customer_cnpj_ambiguous', 'reference' => $default['entity'] . '|' . self::CUSTOMER], false];
 		}
-		return [$ids[0], null];
+		return [$ids[0], null, false];
+	}
+
+	/**
+	 * Sector as the legacy keyed it: trimmed, lower case. Null when empty,
+	 * longer than $maxLength characters or with control characters.
+	 */
+	public static function sector(string $value, int $maxLength = self::SECTOR_MAX_LENGTH): ?string {
+		$value = mb_strtolower(trim($value), 'UTF-8');
+		if ($value === '' || !mb_check_encoding($value, 'UTF-8') || mb_strlen($value, 'UTF-8') > $maxLength
+			|| preg_match('/[\x00-\x1F\x7F]/', $value)) {
+			return null;
+		}
+		return $value;
+	}
+
+	/**
+	 * The sector contacts an entry read for a run names (customer tax id with a
+	 * sector, own or inherited), as 'taxId|sector' → contact id, sorted: part
+	 * of the run's input hash, so a changed mapping is seen at approval.
+	 *
+	 * @param list<array{customerTaxId: ?string, customerSector: ?string}> $defaults
+	 * @param array<string, array<string, int>> $sectors
+	 * @return array<string, int>
+	 */
+	public static function sectorContactsUsed(array $defaults, array $sectors): array {
+		$used = [];
+		foreach ($defaults as $default) {
+			if ($default['customerTaxId'] === null || $default['customerSector'] === null) {
+				continue;
+			}
+			$sector = self::sector($default['customerSector']);
+			$contact = $sector === null ? null : ($sectors[$default['customerTaxId']][$sector] ?? null);
+			if ($contact !== null) {
+				$used[$default['customerTaxId'] . '|' . $sector] = $contact;
+			}
+		}
+		ksort($used, SORT_STRING);
+		return $used;
 	}
 
 	private static function monthIndex(string $month): int {

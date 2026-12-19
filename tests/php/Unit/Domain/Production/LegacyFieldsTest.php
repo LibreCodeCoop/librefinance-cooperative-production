@@ -103,6 +103,66 @@ final class LegacyFieldsTest extends TestCase {
 		self::assertSame([], LegacyFields::merge([], ['document:6' => $default(['sector' => 'north'])], $contacts));
 	}
 
+	public function testSectorCustomersResolveThroughTheSectorContacts(): void {
+		$default = static fn (string $entity, array $values): array => ['entity' => $entity] + LegacyFields::defaults($entity, $values);
+		$contacts = ['11222333000181' => [301]];
+		$sectors = ['11222333000181' => ['north' => 305, 'saúde pública' => 306]];
+		// Sector compared trimmed and case-insensitive; source sector_mapping; never the tax id's own contact.
+		$merged = LegacyFields::merge([], ['document:5' => $default('bill:5', ['customer_cnpj' => '11.222.333/0001-81',
+			'sector' => '  North '])], $contacts, [], $sectors);
+		self::assertSame(305, $merged['document:5']['customerContactId']);
+		self::assertSame(['customerContactId' => 'sector_mapping'], $merged['document:5']['sources']);
+		self::assertArrayNotHasKey('customerIssue', $merged['document:5']);
+		self::assertSame([['entity' => 'document:5', 'field' => 'customerContactId', 'source' => 'sector_mapping', 'value' => 305]],
+			LegacyFields::adjustments(['document:5'], $merged));
+		$merged = LegacyFields::merge([], ['document:5' => $default('bill:5', ['customer_cnpj' => '11222333000181',
+			'sector' => 'SAÚDE PÚBLICA'])], $contacts, [], $sectors);
+		self::assertSame(306, $merged['document:5']['customerContactId']);
+		// An unmapped sector, or a mapped sector of another tax id, still blocks.
+		foreach ([['11222333000181', 'south'], ['99888777000166', 'north']] as [$taxId, $sector]) {
+			$merged = LegacyFields::merge([], ['document:5' => $default('bill:5', ['customer_cnpj' => $taxId,
+				'sector' => $sector])], $contacts + ['99888777000166' => [307]], [], $sectors);
+			self::assertNull($merged['document:5']['customerContactId'], $sector);
+			self::assertSame(['code' => 'customer_sector_unresolved', 'reference' => 'bill:5|sector'],
+				$merged['document:5']['customerIssue']);
+		}
+		// An explicit customer still wins over the mapping.
+		$merged = LegacyFields::merge(['document:5' => ['competence' => null, 'discountPercent' => null, 'treatment' => null,
+			'customerContactId' => 304]], ['document:5' => $default('bill:5', ['customer_cnpj' => '11222333000181',
+			'sector' => 'north'])], $contacts, [], $sectors);
+		self::assertSame(304, $merged['document:5']['customerContactId']);
+		self::assertSame(['customerContactId' => 'override'], $merged['document:5']['sources']);
+		// A payment inherits the document's mapped customer (document_sector_mapping); its journal's own
+		// unmapped sector customer decides first and blocks.
+		$document = $default('invoice:1', ['customer_cnpj' => '11222333000181', 'sector' => 'north']);
+		$merged = LegacyFields::merge([], [], $contacts, ['event:alloc:9' => $document], $sectors);
+		self::assertSame(305, $merged['event:alloc:9']['customerContactId']);
+		self::assertSame(['customerContactId' => 'document_sector_mapping'], $merged['event:alloc:9']['sources']);
+		$merged = LegacyFields::merge([], ['event:alloc:9' => $default('journal:9', ['customer_cnpj' => '11222333000181',
+			'sector' => 'east'])], $contacts, ['event:alloc:9' => $document], $sectors);
+		self::assertNull($merged['event:alloc:9']['customerContactId']);
+		self::assertSame(['code' => 'customer_sector_unresolved', 'reference' => 'journal:9|sector'],
+			$merged['event:alloc:9']['customerIssue']);
+	}
+
+	public function testSectorContactsUsedAreTheOnesTheEntriesName(): void {
+		$default = static fn (array $values): array => LegacyFields::defaults('bill:5', $values);
+		$sectors = ['11222333000181' => ['north' => 305, 'south' => 306], '99888777000166' => ['north' => 307]];
+		self::assertSame(['11222333000181|north' => 305, '99888777000166|north' => 307], LegacyFields::sectorContactsUsed([
+			$default(['customer_cnpj' => '99888777000166', 'sector' => 'North']),
+			$default(['customer_cnpj' => '11222333000181', 'sector' => ' north']),
+			$default(['customer_cnpj' => '11222333000181', 'sector' => 'west']),
+			$default(['customer_cnpj' => '11222333000181']),
+			$default(['sector' => 'south']),
+		], $sectors));
+		self::assertSame([], LegacyFields::sectorContactsUsed([$default(['customer_cnpj' => '11222333000181'])], $sectors));
+		self::assertSame('saúde', LegacyFields::sector(' SAÚDE '));
+		self::assertNull(LegacyFields::sector('   '));
+		self::assertNull(LegacyFields::sector(str_repeat('a', 121)));
+		self::assertSame(str_repeat('a', 120), LegacyFields::sector(str_repeat('A', 120)));
+		self::assertNull(LegacyFields::sector("north\tside"));
+	}
+
 	public function testPaymentsInheritTheirDocumentBelowTheJournalAndTheExplicitOverride(): void {
 		$layer = static fn (string $entity, array $values): array => ['entity' => $entity] + LegacyFields::defaults($entity, $values);
 		$document = $layer('invoice:1', ['transaction_of_month' => '2026-03', 'discount_percentage' => '10',

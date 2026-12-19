@@ -23,6 +23,7 @@ use OCA\LibreFinanceCooperativeProduction\Service\Production\OverrideService;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\ProductionEntryService;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\RunRepository;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\RunService;
+use OCA\LibreFinanceCooperativeProduction\Service\SectorContactService;
 use OCA\LibreFinanceCooperativeProduction\Service\SettingsService;
 use OCA\LibreFinanceCooperativeProduction\Tests\Unit\Domain\Production\ValuedEntriesTest;
 use OCA\LibreFinanceCooperativeProduction\Tests\Unit\Service\DatabaseTestCase;
@@ -93,7 +94,8 @@ final class ValuedRunServiceTest extends DatabaseTestCase {
 			new KimaiClient($this->createStub(IClientService::class)), $settings, $this->repository);
 		$overrides = new OverrideService($db, $finance, $time, $this->repository);
 		$this->entries = new ProductionEntryService($db, $finance, $time, $settings, $this->repository);
-		$assembler = new InputAssembler($finance, $settings, $overrides, $members, $hours, $this->repository, $this->entries);
+		$assembler = new InputAssembler($finance, $settings, $overrides, $members, $hours, $this->repository, $this->entries,
+			new SectorContactService($db, $finance, $time));
 		return new RunService($db, $time, $assembler, $this->repository, $overrides);
 	}
 
