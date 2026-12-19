@@ -62,7 +62,8 @@ abstract class ModuleApiController extends Controller {
 			'kimai_user_conflict', 'run_blocked', 'run_already_approved', 'run_superseded', 'inputs_changed',
 			'competence_already_approved', 'import_conflict', 'over_appropriated', 'run_not_approved', 'run_imported',
 			'competence_already_published', 'idempotency_conflict', 'invoice_number_conflict', 'fiscal_period_closed',
-			'invoice_not_cancellable', 'invoice_has_dependents', 'tax_year_boundary' => 409,
+			'invoice_not_cancellable', 'invoice_has_dependents', 'tax_year_boundary',
+			'frra_annual_settlement' => 409,
 			'kimai_request_failed', 'kimai_unauthorized', 'kimai_invalid_response', 'kimai_too_many_pages' => 502,
 			default => 422,
 		};

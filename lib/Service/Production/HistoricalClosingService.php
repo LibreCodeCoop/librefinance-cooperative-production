@@ -101,6 +101,10 @@ final class HistoricalClosingService {
 				}
 				$rows[$memberId] = ['memberId' => $memberId, 'taxId' => $byId[$memberId]] + $m;
 				unset($rows[$memberId]['row']);
+				// No capital and zero capital are the same content (and keep the hash of closings without it).
+				if (($m['capital'] ?? 0) === 0) {
+					unset($rows[$memberId]['capital']);
+				}
 			}
 			ksort($rows);
 			$content = [$source, $closing['competence'], $closing['externalKey'], array_values($rows), $closing['totals']];
@@ -180,6 +184,7 @@ final class HistoricalClosingService {
 					'inss_cents' => $m['inss'],
 					'irpf_cents' => $m['irpf'],
 					'discounts_cents' => $m['discounts'],
+					'capital_cents' => $m['capital'] ?? 0,
 					'net_cents' => $m['net'],
 					'transfer_cents' => $m['transfer'],
 				], $plan['rows']));
@@ -202,6 +207,7 @@ final class HistoricalClosingService {
 				$memory = [
 					['indicator' => 'imported_production', 'value' => (string)$sum('production'), 'unit' => 'cents'],
 					['indicator' => 'imported_discounts', 'value' => (string)$sum('discounts'), 'unit' => 'cents'],
+					['indicator' => 'capital_total', 'value' => (string)$sum('capital'), 'unit' => 'cents'],
 					['indicator' => 'imported_net', 'value' => (string)$sum('net'), 'unit' => 'cents'],
 					['indicator' => 'imported_transfer', 'value' => (string)$sum('transfer'), 'unit' => 'cents'],
 					['indicator' => 'imported_shifts', 'value' => (string)$sum('shifts'), 'unit' => 'count'],

@@ -184,6 +184,11 @@ final class RunServiceTest extends DatabaseTestCase {
 			$cpf['netCents']);
 		self::assertGreaterThan(0, $cpf['inssCents']);
 		self::assertSame(5000, $cpf['otherDiscountsCents']);
+		// The capital deduction of the terms is the capital part of the other discounts.
+		self::assertSame(5000, $cpf['capitalCents']);
+		self::assertSame(0, $members[2]['capitalCents']);
+		self::assertSame('5000', $ind['capital_total']);
+		self::assertSame('sum(members.capital)', array_column($run['indicators'], 'formula', 'key')['capital_total']);
 		self::assertSame($cpf['productionCents'] - $cpf['netCents'], $cpf['discountsCents']);
 		self::assertSame([2026, 3], [$cpf['taxYear'], $cpf['taxMonth']]);
 		$cnpj = $members[2];

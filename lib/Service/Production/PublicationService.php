@@ -35,7 +35,9 @@ use Throwable;
  * one active (pending or published) publication. Unpublishing voids the
  * bills (refused by the core while any is paid) and keeps the row as voided;
  * a later publication of the competence takes the next revision, whose bill
- * numbers carry `-R<n>` because cancelled numbers stay reserved. Callers pass
+ * numbers carry `-R<n>` because cancelled numbers stay reserved. An
+ * unpublish of a pending row while its publish is in the core call marks it
+ * voided; that publish then voids the bills the core created. Callers pass
  * the FinanceApi module gate first.
  *
  * @psalm-import-type LibreFinanceCooperativeProductionPublication from ResponseDefinitions
@@ -47,9 +49,12 @@ final class PublicationService {
 	public const VOIDED = 'voided';
 	private const TABLE = 'lfcp_publications';
 	private const BILLS = 'lfcp_publication_bills';
-	/** Errors raised before the core looks at the key: they say nothing about what the key holds. */
-	private const GATE_ERRORS = ['permission_denied', 'module_disabled', 'module_not_found', 'space_not_found',
-		'authentication_required', 'idempotency_conflict', 'invalid_idempotency_key'];
+	/**
+	 * Errors that say nothing about what the key holds (raised before the
+	 * core looks at it, or transient): the pending plan is kept for a retry.
+	 */
+	private const KEEP_ERRORS = ['permission_denied', 'module_disabled', 'module_not_found', 'space_not_found',
+		'authentication_required', 'idempotency_conflict', 'invalid_idempotency_key', 'concurrent_change'];
 
 	public function __construct(
 		private IDBConnection $db,
@@ -98,14 +103,25 @@ final class PublicationService {
 			$result = $this->finance->createModuleBills($spaceId, Application::APP_ID, (string)$publication['op_key'],
 				$request['bills']);
 		} catch (DomainException $e) {
-			if (!in_array($e->getMessage(), self::GATE_ERRORS, true)) {
+			if (!in_array($e->getMessage(), self::KEEP_ERRORS, true)) {
 				// The core creates all or nothing and replays a key that holds bills: nothing exists under it.
 				$this->dropPending($spaceId, (int)$publication['id']);
 			}
 			throw $e;
 		}
 		$this->record($spaceId, (int)$publication['id'], $competence, $result['bills'] ?? [], self::PUBLISHED, null, null);
-		return ['created' => true, 'publication' => $this->view($spaceId, $this->find($spaceId, (int)$publication['id']))];
+		$row = $this->find($spaceId, (int)$publication['id']);
+		if ($row['status'] === self::VOIDED) {
+			// Unpublished while the core call was in flight: the unpublish found no bills under the
+			// key and marked the plan voided, then the core created them. Void them now (idempotent
+			// in the core), so a later revision never doubles the payables.
+			$voided = $this->finance->voidModuleBills($spaceId, Application::APP_ID, (string)$row['op_key'],
+				(string)$row['void_reason']);
+			$this->record($spaceId, (int)$row['id'], $competence, $voided['bills'] ?? [], self::VOIDED,
+				($row['voided_by'] ?? null) === null ? null : (string)$row['voided_by'], (string)$row['void_reason']);
+			$row = $this->find($spaceId, (int)$row['id']);
+		}
+		return ['created' => !($result['replayed'] ?? false), 'publication' => $this->view($spaceId, $row)];
 	}
 
 	/**
@@ -132,17 +148,21 @@ final class PublicationService {
 		if ($publication === null) {
 			throw new DomainException('publication_not_found');
 		}
+		$expect = null;
 		try {
 			$result = $this->finance->voidModuleBills($spaceId, Application::APP_ID, (string)$publication['op_key'], $reason);
 		} catch (DomainException $e) {
 			if ($e->getMessage() !== 'module_bills_not_found' || $publication['status'] !== self::PENDING) {
 				throw $e;
 			}
-			// A pending publication whose request the core never accepted.
+			// A pending publication whose request the core never accepted (or whose publish is still in
+			// flight: that publish voids the bills it gets). Only while the row is still pending: a publish
+			// that recorded its bills meanwhile makes this concurrent_change, and a retry voids them.
 			$result = ['bills' => []];
+			$expect = self::PENDING;
 		}
 		$this->record($spaceId, (int)$publication['id'], (string)$run['competence'], $result['bills'] ?? [], self::VOIDED,
-			$uid, $reason);
+			$uid, $reason, $expect);
 		return $this->view($spaceId, $this->find($spaceId, (int)$publication['id']));
 	}
 
@@ -238,14 +258,18 @@ final class PublicationService {
 	 * after a lost response) finds the bills and only refreshes them.
 	 *
 	 * @param list<array<string, mixed>> $bills core bills in request order
+	 * @param ?string $expect the status the row must still have (concurrent_change otherwise)
 	 */
 	private function record(int $spaceId, int $publicationId, string $competence, array $bills, string $status,
-		?string $uid, ?string $reason): void {
+		?string $uid, ?string $reason, ?string $expect = null): void {
 		$now = $this->time->getTime();
 		$this->db->beginTransaction();
 		try {
 			$this->runs->lock($spaceId, $competence);
 			$current = $this->find($spaceId, $publicationId);
+			if ($expect !== null && $current['status'] !== $expect) {
+				throw new DomainException('concurrent_change');
+			}
 			$values = $status === self::PUBLISHED
 				? ['status' => self::PUBLISHED, 'published_at' => $now]
 				: ['status' => self::VOIDED, 'voided_by' => $uid, 'voided_at' => $now, 'void_reason' => $reason];

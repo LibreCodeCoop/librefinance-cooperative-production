@@ -110,7 +110,7 @@ final class PublicationController extends ModuleApiController {
 	 * 401: Authentication required
 	 * 403: Manager role required, module or a LibreFinance capability disabled
 	 * 404: Workspace, module, run, contact or category not found
-	 * 409: Run not approved or imported, competence published by another run, natural persons paid in another tax year (tax_year_boundary), bill number already used, fiscal period closed, idempotency conflict or concurrent change
+	 * 409: Run not approved or imported, competence published by another run, natural persons paid in another tax year (tax_year_boundary), natural persons paid in the annual FRRA settlement month, whose release runs do not compute yet (frra_annual_settlement), bill number already used, fiscal period closed, idempotency conflict or concurrent change
 	 * 422: Publication not configured, a member without a positive net, LibreFinance bill API unavailable (core_bill_api_unavailable) or a bill refused by LibreFinance
 	 */
 	#[OpenAPI(scope: OpenAPI::SCOPE_DEFAULT)]

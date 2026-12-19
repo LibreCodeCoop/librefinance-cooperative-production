@@ -17,8 +17,9 @@ use DomainException;
  *
  * - one production bill per member (`PDC_<taxId>-<revenue month>`, legacy
  *   ProducaoCooperativista): "Bruto produção" with the INSS and IRRF withheld
- *   recorded on it, "Ajuda de custo" (allowance) and one negative line for the
- *   member's other discounts; its total is the member's net;
+ *   recorded on it, "Ajuda de custo" (allowance) and negative lines for the
+ *   member's other discounts, split into "Descontos" and "Integralização de
+ *   cota parte" (the capital retained); its total is the member's net;
  * - one FRRA bill per natural person with a reserve
  *   (`FRRA_<taxId>-<revenue month>-M`, legacy FRRA), due on the FRRA payment date;
  * - one bill per withheld tax to its government contact (`INSS_<revenue
@@ -53,16 +54,26 @@ final class BillPlanner {
 		$worked = (string)$run['competence'];
 		$suffix = $revision > 1 ? '-R' . $revision : '';
 		[$scheduled, $frraScheduled] = self::schedule($worked, $paymentDay, $settings);
-		foreach ($members as $m) {
-			// Legacy TaxYearPublicationGuard: the IRPF of a natural person follows the worked month's
-			// table, so a payment scheduled in another calendar year needs a fiscal review first.
-			if (strlen((string)$m['tax_id']) === 11 && (int)($m['gross_cents'] ?? 0) > 0
-				&& substr($scheduled, 0, 4) !== substr($worked, 0, 4)) {
-				throw new DomainException('tax_year_boundary');
-			}
-		}
 		$dueOn = max($scheduled, $issueOn);
 		$frraDueOn = max($frraScheduled, $issueOn);
+		$settlement = (int)substr($scheduled, 5, 2) === $settings->frraPaymentMonth;
+		foreach ($members as $m) {
+			if (strlen((string)$m['tax_id']) !== 11 || (int)($m['gross_cents'] ?? 0) <= 0) {
+				continue;
+			}
+			// Legacy TaxYearPublicationGuard against getDataPagamento (the scheduled payment, or the
+			// publication day when later): the IRPF of a natural person follows the worked month's
+			// table, so a payment in another calendar year needs a fiscal review first.
+			if (substr($dueOn, 0, 4) !== substr($worked, 0, 4)) {
+				throw new DomainException('tax_year_boundary');
+			}
+			// Legacy isAnnualFrraSettlement: in the FRRA payment month the year's reserve is released
+			// inside the taxed production bill and no FRRA bill is published (FRRA::save refuses).
+			// Runs do not compute that release yet, so such a month is not published.
+			if ($settlement) {
+				throw new DomainException('frra_annual_settlement');
+			}
+		}
 		$reference = static fn (string $what): string => 'lfcp:run:' . (int)$run['id'] . ':r' . $revision . ':' . $what;
 
 		usort($members, static fn (array $a, array $b): int => (int)$a['member_id'] <=> (int)$b['member_id']);
@@ -78,8 +89,10 @@ final class BillPlanner {
 			$inss = (int)($m['inss_cents'] ?? 0);
 			$irpf = (int)($m['irpf_cents'] ?? 0);
 			$reserve = (int)($m['frra_cents'] ?? 0);
+			$capital = (int)($m['capital_cents'] ?? 0);
 			$net = (int)$m['net_cents'];
 			if ($gross < 0 || $allowance < 0 || $other < 0 || $inss < 0 || $irpf < 0 || $reserve < 0
+				|| $capital < 0 || $capital > $other
 				|| $gross + $allowance - $other - $inss - $irpf !== $net) {
 				throw new DomainException('publication_inconsistent_run');
 			}
@@ -105,9 +118,13 @@ final class BillPlanner {
 				if ($allowance > 0) {
 					$lines[] = ['description' => 'Ajuda de custo', 'amountMinor' => $allowance];
 				}
-				if ($other > 0) {
-					$lines[] = ['description' => 'Descontos (capital social, adiantamentos, desconto líquido)',
-						'amountMinor' => -$other];
+				if ($other - $capital > 0) {
+					$lines[] = ['description' => 'Descontos (adiantamentos, desconto líquido)',
+						'amountMinor' => $capital - $other];
+				}
+				if ($capital > 0) {
+					// The part of the discounts retained as capital (cota parte); no capital posting yet.
+					$lines[] = ['description' => 'Integralização de cota parte', 'amountMinor' => -$capital];
 				}
 				$production[] = [[
 					'contactId' => $contactId, 'number' => $number, 'issueOn' => $issueOn, 'dueOn' => $dueOn,

@@ -34,6 +34,7 @@ final class Formulas {
 		'surplus_invoices' => 'sum(lines[surplus].amount)',
 		'underwork_retained' => 'variable pool * (1 - worked / contracted) when worked < contracted',
 		'distributed_total' => 'sum(members.base)',
+		'capital_total' => 'sum(members.capital)',
 	];
 
 	public const VALUES = [
@@ -58,6 +59,7 @@ final class Formulas {
 		'inss' => 'INSS table of the tax year on gross (librecodecoop/impostos)',
 		'irpf' => 'IRPF table of the tax year and month on gross - INSS - dependents (librecodecoop/impostos)',
 		'other_discounts' => 'capital deduction of the member terms',
+		'capital' => 'part of the discounts retained as capital (cota parte): capital deduction of the member terms, or the imported capital',
 		'net' => 'gross - INSS - IRPF + allowance - other_discounts',
 		'discounts' => 'production - net',
 		'transfer' => 'net',

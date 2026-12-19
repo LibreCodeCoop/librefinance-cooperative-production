@@ -343,6 +343,7 @@ final class RunService {
 				'irpf_base_cents' => $s->irpfBaseCents,
 				'irpf_cents' => $s->irpfCents,
 				'other_discounts_cents' => $other,
+				'capital_cents' => $s->capitalDeductionCents,
 				'discounts_cents' => $base - $s->netCents,
 				'net_cents' => $s->netCents,
 				'transfer_cents' => $s->netCents,
@@ -364,6 +365,8 @@ final class RunService {
 		}
 		$rows[] = ['indicator' => 'distributed_total',
 			'value' => (string)array_sum(array_column($statements, 'production_cents')), 'unit' => 'cents'];
+		$rows[] = ['indicator' => 'capital_total',
+			'value' => (string)array_sum(array_column($statements, 'capital_cents')), 'unit' => 'cents'];
 		$values = [
 			'reference_percent' => $result->referencePercent,
 			'effective_percent' => $result->effectivePercent,
@@ -507,6 +510,7 @@ final class RunService {
 			'irpfBaseCents' => $int($row['irpf_base_cents'] ?? null),
 			'irpfCents' => $int($row['irpf_cents'] ?? null),
 			'otherDiscountsCents' => $int($row['other_discounts_cents'] ?? null),
+			'capitalCents' => (int)($row['capital_cents'] ?? 0),
 			'discountsCents' => (int)$row['discounts_cents'],
 			'netCents' => (int)$row['net_cents'],
 			'transferCents' => $int($row['transfer_cents'] ?? null),

@@ -1295,6 +1295,7 @@
                     "irpfBaseCents",
                     "irpfCents",
                     "otherDiscountsCents",
+                    "capitalCents",
                     "discountsCents",
                     "netCents",
                     "transferCents",
@@ -1375,6 +1376,10 @@
                         "type": "integer",
                         "format": "int64",
                         "nullable": true
+                    },
+                    "capitalCents": {
+                        "type": "integer",
+                        "format": "int64"
                     },
                     "discountsCents": {
                         "type": "integer",
@@ -1600,7 +1605,7 @@
                                         "type": "array",
                                         "nullable": true,
                                         "default": null,
-                                        "description": "JSON closings: competence, externalKey (default the competence), members (memberId or taxId, hours, shifts, production, discounts, net, transfer, inss, irpf; numbers or strings, never booleans), optional totals and optional appropriations (documentId or eventKey with integer cents already distributed)",
+                                        "description": "JSON closings: competence, externalKey (default the competence), members (memberId or taxId, hours, shifts, production, discounts, net, transfer, inss, irpf, capital (the part of the discounts retained as capital, cota parte); numbers or strings, never booleans), optional totals and optional appropriations (documentId or eventKey with integer cents already distributed)",
                                         "items": {
                                             "type": "object",
                                             "additionalProperties": {
@@ -4673,7 +4678,7 @@
                         }
                     },
                     "409": {
-                        "description": "Run not approved or imported, competence published by another run, natural persons paid in another tax year (tax_year_boundary), bill number already used, fiscal period closed, idempotency conflict or concurrent change",
+                        "description": "Run not approved or imported, competence published by another run, natural persons paid in another tax year (tax_year_boundary), natural persons paid in the annual FRRA settlement month, whose release runs do not compute yet (frra_annual_settlement), bill number already used, fiscal period closed, idempotency conflict or concurrent change",
                         "content": {
                             "application/json": {
                                 "schema": {

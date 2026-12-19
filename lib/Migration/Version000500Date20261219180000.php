@@ -18,7 +18,8 @@ use OCP\Migration\SimpleMigrationStep;
  * the defaults), one row per publication attempt of a run (lfcp_publications:
  * revision, idempotency key, the exact bill request, status pending →
  * published → voided) and one row per bill the core created
- * (lfcp_publication_bills). Same portability rules as the earlier migrations.
+ * (lfcp_publication_bills), and the capital part of each member's discounts
+ * (lfcp_run_members.capital_cents). Same portability rules as the earlier migrations.
  */
 final class Version000500Date20261219180000 extends SimpleMigrationStep {
 	public function changeSchema(IOutput $output, Closure $schemaClosure, array $options): ?ISchemaWrapper {
@@ -43,6 +44,13 @@ final class Version000500Date20261219180000 extends SimpleMigrationStep {
 			if (!$settings->hasColumn($name)) {
 				$settings->addColumn($name, $type, $opts);
 			}
+		}
+
+		// The part of a member's discounts retained as capital (cota parte), for calculated
+		// (capital deduction of the terms) and imported runs alike; rows before 0.5.0 have none.
+		$members = $schema->getTable('lfcp_run_members');
+		if (!$members->hasColumn('capital_cents')) {
+			$members->addColumn('capital_cents', 'bigint', ['notnull' => false, 'default' => 0]);
 		}
 
 		if (!$schema->hasTable('lfcp_publications')) {

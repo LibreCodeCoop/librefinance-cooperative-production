@@ -274,7 +274,12 @@ rounded half away from zero), the only float boundary
 publication refuses such a run (`tax_year_boundary`, see
 [PUBLICATION.md](PUBLICATION.md#bills)).
 
-`discounts` = production − net, `transfer` = net. Not yet in runs (open; the
+`discounts` = production − net, `transfer` = net. `capital` (`capitalCents`)
+is the part of `other_discounts` retained as capital (cota parte): the
+capital deduction of the terms; imported runs carry the imported
+`capital` (see [HISTORICAL-CLOSINGS.md](HISTORICAL-CLOSINGS.md#fields)).
+The memory indicator `capital_total` sums it. It changes no other amount.
+Not yet in runs (open; the
 publication publishes what the runs hold, see
 [PUBLICATION.md](PUBLICATION.md#deviations-from-the-legacy)): liquid discounts and advances
 (`atualizaDescontosLiquido`/`atualizaAdiantamentos`,

@@ -31,7 +31,7 @@ final class BillPlannerTest extends TestCase {
 				'gross_cents' => 50000, 'inss_cents' => 0, 'irpf_cents' => 0, 'other_discounts_cents' => 0, 'net_cents' => 50000],
 			['member_id' => 1, 'tax_id' => self::CPF, 'production_cents' => 100000, 'frra_cents' => 8333,
 				'allowance_cents' => 20000, 'gross_cents' => 71667, 'inss_cents' => 7883, 'irpf_cents' => 1000,
-				'other_discounts_cents' => 5000, 'net_cents' => 77784],
+				'other_discounts_cents' => 5000, 'capital_cents' => 3000, 'net_cents' => 77784],
 		];
 	}
 
@@ -60,7 +60,8 @@ final class BillPlannerTest extends TestCase {
 				['code' => 'INSS', 'label' => 'INSS', 'amountMinor' => 7883],
 				['code' => 'IRRF', 'label' => 'IRRF', 'amountMinor' => 1000]]],
 			['description' => 'Ajuda de custo', 'amountMinor' => 20000],
-			['description' => 'Descontos (capital social, adiantamentos, desconto líquido)', 'amountMinor' => -5000],
+			['description' => 'Descontos (adiantamentos, desconto líquido)', 'amountMinor' => -2000],
+			['description' => 'Integralização de cota parte', 'amountMinor' => -3000],
 		], $pdc['lines']);
 		self::assertSame(77784, self::total($pdc));
 		self::assertSame('lfcp:run:10:r1:member:1', $pdc['reference']);
@@ -113,6 +114,11 @@ final class BillPlannerTest extends TestCase {
 		$broken = self::members();
 		$broken[1]['net_cents']++;
 		$cases['publication_inconsistent_run'] = [$broken, self::settings()];
+		$capital = self::members();
+		$capital[1]['capital_cents'] = 5001;
+		$cases['publication_inconsistent_run '] = [$capital, self::settings()];
+		$capital[1]['capital_cents'] = -1;
+		$cases['publication_inconsistent_run  '] = [$capital, self::settings()];
 		$negative = self::members();
 		$negative[1] = array_replace($negative[1], ['other_discounts_cents' => 90000, 'net_cents' => 71667 + 20000 - 90000 - 8883]);
 		$cases['member_net_not_positive'] = [$negative, self::settings()];
@@ -156,6 +162,55 @@ final class BillPlannerTest extends TestCase {
 		// A legal entity has no withholding: its payment may fall in the next year.
 		$plan = (new BillPlanner())->plan($november, [self::members()[0]], self::CONTACTS, self::settings(), null, '2026-12-20', 1);
 		self::assertSame('2027-01-08', $plan['dueOn']);
+	}
+
+	public function testAllTheOtherDiscountsAsCapitalIsOneCotaParteLine(): void {
+		$members = self::members();
+		$members[1]['capital_cents'] = 5000;
+		$plan = (new BillPlanner())->plan(self::RUN, $members, self::CONTACTS, self::settings(), null, '2026-07-20', 1);
+		self::assertSame([['description' => 'Integralização de cota parte', 'amountMinor' => -5000]],
+			array_slice($plan['bills'][0]['lines'], 2));
+		self::assertSame(77784, self::total($plan['bills'][0]));
+	}
+
+	public function testTheTaxYearFollowsTheActualPaymentDate(): void {
+		// Worked in October, scheduled for December 8th (FRRA in June, so no annual settlement):
+		// published on January 5th the payment is then, in another tax year (legacy getDataPagamento).
+		$october = ['id' => 12, 'competence' => '2026-10', 'revenueCompetence' => '2026-11'];
+		$settings = new PublicationSettings(900, 901, 11, 33, 38, frraPaymentMonth: 6);
+		$plan = (new BillPlanner())->plan($october, self::members(), self::CONTACTS, $settings, null, '2026-12-01', 1);
+		self::assertSame('2026-12-08', $plan['dueOn']);
+		try {
+			(new BillPlanner())->plan($october, self::members(), self::CONTACTS, $settings, null, '2027-01-05', 1);
+			self::fail('expected tax_year_boundary');
+		} catch (DomainException $e) {
+			self::assertSame('tax_year_boundary', $e->getMessage());
+		}
+	}
+
+	public function testTheAnnualFrraSettlementMonthIsRefusedForNaturalPersons(): void {
+		// Worked in October: paid in December, the FRRA payment month, where the legacy releases the
+		// year's reserve inside the taxed production bill instead of publishing FRRA bills.
+		$october = ['id' => 12, 'competence' => '2026-10', 'revenueCompetence' => '2026-11'];
+		try {
+			(new BillPlanner())->plan($october, self::members(), self::CONTACTS, self::settings(), null, '2026-11-20', 1);
+			self::fail('expected frra_annual_settlement');
+		} catch (DomainException $e) {
+			self::assertSame('frra_annual_settlement', $e->getMessage());
+		}
+		$june = new PublicationSettings(900, 901, 11, 33, 38, frraPaymentMonth: 8);
+		try {
+			(new BillPlanner())->plan(self::RUN, self::members(), self::CONTACTS, $june, 15, '2026-07-20', 1);
+			self::fail('expected frra_annual_settlement');
+		} catch (DomainException $e) {
+			self::assertSame('frra_annual_settlement', $e->getMessage());
+		}
+		// A legal entity has no FRRA: its month is published.
+		$plan = (new BillPlanner())->plan($october, [self::members()[0]], self::CONTACTS, self::settings(), null, '2026-11-20', 1);
+		self::assertSame(['PDC_' . self::CNPJ . '-2026-11'], array_column($plan['bills'], 'number'));
+		// Another month is not a settlement.
+		self::assertCount(5, (new BillPlanner())->plan(self::RUN, self::members(), self::CONTACTS, self::settings(), null,
+			'2026-07-20', 1)['bills']);
 	}
 
 	public function testSettingsAreValidated(): void {

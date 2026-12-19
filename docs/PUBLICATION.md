@@ -53,7 +53,7 @@ All amounts come from the run's member statements (`lfcp_run_members`), never re
 
 | Bill | Number | Contact, category, due | Lines | Legacy |
 | --- | --- | --- | --- | --- |
-| Member production, one per member with gross or allowance | `PDC_<taxId>-<revenue month>` | member's contact, production category, payment date | `Bruto produção` = gross, with the INSS and IRRF withheld recorded on it (codes `INSS`, `IRRF`); `Ajuda de custo` = allowance; one negative line `Descontos (capital social, adiantamentos, desconto líquido)` = other discounts. Total = the member's net | `ProducaoCooperativista.php:569-581` (number), `:592-635` (category, notes, `Bruto produção`, `Ajuda de custo`), `ADocument.php:279-294` (INSS/IRRF items), `:638-662`, `:768-781` (discounts, advances) |
+| Member production, one per member with gross or allowance | `PDC_<taxId>-<revenue month>` | member's contact, production category, payment date | `Bruto produção` = gross, with the INSS and IRRF withheld recorded on it (codes `INSS`, `IRRF`); `Ajuda de custo` = allowance; the other discounts as negative lines: `Descontos (adiantamentos, desconto líquido)` = other discounts − capital, and `Integralização de cota parte` = the capital part (`capitalCents`, the capital deduction of the terms) when > 0. Total = the member's net | `ProducaoCooperativista.php:569-581` (number), `:592-635` (category, notes, `Bruto produção`, `Ajuda de custo`), `ADocument.php:279-294` (INSS/IRRF items), `:638-662`, `:768-781` (discounts, advances) |
 | FRRA, one per natural person with a reserve | `FRRA_<taxId>-<revenue month>-M` | member's contact, FRRA category, FRRA payment date | `FRRA Referente ao ano/mês: <revenue month>` = the month's FRRA | `FRRA.php:53-65`, `:129-155` |
 | INSS withheld | `INSS_<revenue month>` | INSS contact, tax category, payment date | one line per member, `INSS Documento: <PDC number>` | `Taxes/InssIrpf.php:53-87` |
 | IRPF withheld | `IRRF_<revenue month>` | IRPF contact, tax category, payment date | one line per member, `IRRF Documento: <PDC number>` | idem |
@@ -72,9 +72,30 @@ year, or the next year when the payment month is later (`getAnnualFrraDueAtForWo
 before `issueOn` becomes `issueOn`, as in the legacy.
 
 **Tax year.** As the legacy `TaxYearPublicationGuard` (`TaxYearPublicationGuard.php:21-34`, called at
-`LibreCodeAkauntingPublisher.php:66-76`), a run with a natural person whose scheduled payment falls in
-another calendar year than the worked month is refused (`409 tax_year_boundary`): the IRPF used the worked
-month's table.
+`LibreCodeAkauntingPublisher.php:66-76` with `getDataPagamento`, the scheduled payment or the processing
+day when later), a run with a natural person with gross production whose payment date (`dueOn` =
+max(scheduled payment, `issueOn`)) falls in another calendar year than the worked month is refused
+(`409 tax_year_boundary`): the IRPF used the worked month's table. A late publication of a past month
+whose payment date slips into the next year is refused too.
+
+**Annual FRRA settlement.** In the legacy, when the payment month is the FRRA payment month
+(`Dates::isAnnualFrraSettlement`, `Helper/Dates.php:132-136`) no FRRA bill is published
+(`LibreCodeAkauntingPublisher.php:109`, `FRRA::save` refuses: "Na última folha do exercício, o FRRA deve
+integrar a produção") and the year's reserve is released inside the taxed production bill
+(`applyAnnualFrra`). Runs do not compute that release yet, so a run whose payment month (worked month + 2)
+is `frraPaymentMonth` and that has a natural person with gross production is refused (`409
+frra_annual_settlement`). **Open item:** compute the annual release (and its taxation) in the runs, then
+publish it inside the PDC.
+
+**Blocking members.** A member with production or allowance but a net ≤ 0 (`422
+member_net_not_positive`), or a member without a LibreFinance contact, refuses the **whole**
+publication: nothing is created for the other members (all or nothing); correct the member and
+recalculate.
+
+**Numbers and personal data.** As in the legacy, production and FRRA bill numbers carry the member's
+CPF/CNPJ (`PDC_<taxId>-…`), which makes the CPF of natural persons visible wherever bill numbers are
+listed or exported. This keeps legacy parity and lookups; under the LGPD a future setting could number them
+by member id instead.
 
 ## Idempotency and recovery
 
@@ -85,8 +106,12 @@ the response is lost or the recording fails, the pending row stays and the next 
 request under the same key: the core replays it and the result is recorded. When the core refuses the
 request itself (it creates all or nothing), the pending row is dropped and the next call plans again
 under the same revision; errors raised before the core looks at the key (permissions, module state,
-`idempotency_conflict`) keep it. Unpublishing a pending publication the core never accepted
-(`module_bills_not_found`) just marks it voided.
+`idempotency_conflict`) and transient ones (`concurrent_change`) keep it. The response is `201` when the
+core created the bills and `200` when it replayed them. Unpublishing a pending publication the core never
+accepted (`module_bills_not_found`) just marks it voided, and only while it is still pending (`409
+concurrent_change` when its publish recorded the bills meanwhile: a retry voids them). If that publish was
+still inside the core call, it finds its row voided after recording the bills and voids them itself
+(`voidModuleBills`, idempotent), so a later revision never doubles the payables.
 
 **Revisions.** Cancelled bill numbers stay reserved in the core, so every later publication of the
 competence (the same run again, or a superseding run) takes the next revision and every number gets
@@ -98,11 +123,11 @@ competence (the same run again, or a superseding run) takes the next revision an
 | --- | --- |
 | Draft Akaunting documents, updated in place on a new calculation (`ADocument::persistDocument`) | Issued (open) native bills, immutable; a new calculation is published after an unpublish, under a new revision and numbers |
 | One FRRA document per member and year (`FRRA_<taxId>-<YYYY-12>`), a draft accumulating one item per month (`FRRA.php:53-65`, `:106-127`) | One FRRA bill per member and month, due on the FRRA date; `-M` keeps the number apart from legacy accumulators |
-| Annual settlement: in the FRRA month the reserve is released inside the PDC and taxed (`applyAnnualFrra`, `LibreCodeAkauntingPublisher.php:109`) | Not computed by runs yet: the monthly FRRA bills are due on the FRRA date; the release and its taxation are open |
+| Annual settlement: in the FRRA month the reserve is released inside the PDC and taxed (`applyAnnualFrra`, `LibreCodeAkauntingPublisher.php:109`) | Not computed by runs yet: such a month with natural persons is refused (`frra_annual_settlement`); the release and its taxation are open |
 | One INSS+IRRF bill to one contact, numbered by due date (`INSS_IRRF_<YYYY-MM-DD>`, `ADocument.php:136`) | One bill per tax and government contact, numbered by revenue month (a due date shared by two late publications would collide) |
 | Business days skip Brazilian national holidays (`br-national`) | Monday to Friday only (no holiday calendar in the module) |
-| Tax-year guard against the expected payment date, which becomes today for a late publication | Against the scheduled payment date, so a late publication of a past month is not refused for that reason alone |
-| Discounts as separate items (`Desconto líquido` per discount bill, `Adiantamento` per advance, capital social) | One negative line with the run's other discounts total (runs keep the total only; liquid discounts and advances are not read by runs yet) |
+| Discounts as separate items (`Desconto líquido` per discount bill, `Adiantamento` per advance, capital social) | Two negative lines: the capital part (`Integralização de cota parte`) and the rest of the other discounts (liquid discounts and advances are not read by runs yet) |
+| Capital social retained on the PDC | Recorded on the bill line only: **open item**, posting the capital integralization to the member's equity (`lf_member_equity`) is a follow-up |
 | Company taxes on customer invoices (`IrpfRetidoNaNota`, `Cofins`, `Pis`, `Iss`, `:121-159`) and contact creation in Akaunting (`CooperadoContactRegistry`) | Not part of a run: not published; members are linked to existing LibreFinance contacts |
 | Bills of a CNPJ member (`> 11` digits) skip FRRA and withholding | Same (the run statements carry none) |
 

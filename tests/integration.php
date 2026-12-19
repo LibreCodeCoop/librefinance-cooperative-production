@@ -413,6 +413,7 @@ $first = $t->checkModule('calculate June from July money', $a, $app, 'POST', $ca
 			&& $members[$memberId]['netCents'] === $members[$memberId]['grossCents'] - $members[$memberId]['inssCents']
 				- $members[$memberId]['irpfCents'] + $members[$memberId]['allowanceCents']
 			&& $members[$memberId]['taxYear'] === 2026 && $members[$memberId]['taxMonth'] === 6
+			&& $members[$memberId]['capitalCents'] === 0 && ($ind['capital_total'] ?? null) === '0'
 			&& ($blockedCost['run']['id'] ?? 0) < ($v['run']['id'] ?? 0);
 	});
 $firstId = (int)($first['run']['id'] ?? 0);
@@ -473,8 +474,8 @@ $distinct = $t->checkModule('distinct is allowed on an entry the approved run re
 $t->checkModule('a distinct override can be removed', $a, $app, 'DELETE', $base . '/overrides/' . (int)($distinct['id'] ?? 0), null, 200);
 
 $formatted = substr($cpf, 0, 3) . '.' . substr($cpf, 3, 3) . '.' . substr($cpf, 6, 3) . '-' . substr($cpf, 9);
-$closingCsv = "Competência;Cooperado;Plantões;Horas;Produção;Descontos;Líquido;Repasse\n"
-	. "2026-01;$formatted;4;48;1.200,00;200,00;1.000,00;950,00\n2026-01;$cnpjMemberId;;12,5;300,00;0,00;300,00;300,00\n";
+$closingCsv = "Competência;Cooperado;Plantões;Horas;Produção;Descontos;Líquido;Repasse;Cota parte\n"
+	. "2026-01;$formatted;4;48;1.200,00;200,00;1.000,00;950,00;50,00\n2026-01;$cnpjMemberId;;12,5;300,00;0,00;300,00;300,00;\n";
 $imported = $t->checkModule('import a historical closing', $a, $app, 'POST', $base . '/closings/import',
 	['source' => 'coop-na-mao', 'csv' => $closingCsv], 201,
 	static fn (array $v): bool => ($v['closings'][0]['competence'] ?? null) === '2026-01'
@@ -496,11 +497,23 @@ $t->checkModule('closing with inconsistent net refused', $a, $app, 'POST', $base
 	['source' => 'coop-na-mao', 'closings' => [['competence' => '2026-02', 'members' => [
 		['memberId' => $memberId, 'hours' => '1', 'production' => '10', 'discounts' => '1', 'net' => '10']]]]], 422,
 	static fn (array $v): bool => $hasError($v, 1, 'inconsistent_net'));
+$t->checkModule('closing with capital above the discounts refused', $a, $app, 'POST', $base . '/closings/import',
+	['source' => 'coop-na-mao', 'closings' => [['competence' => '2026-02', 'members' => [
+		['memberId' => $memberId, 'hours' => '1', 'production' => '10', 'discounts' => '1', 'net' => '9',
+			'capital' => '1.01']]]]], 422,
+	static fn (array $v): bool => $hasError($v, 1, 'capital_above_discounts'));
 $t->checkModule('imported closing is an approved run', $a, $app, 'GET', $runs . '/' . (int)($imported['closings'][0]['runId'] ?? 0), null, 200,
 	static fn (array $v): bool => ($v['run']['source'] ?? null) === 'imported' && ($v['run']['status'] ?? null) === 'approved'
 		&& ($v['run']['importSource'] ?? null) === 'coop-na-mao'
 		&& (array_column($v['indicators'] ?? [], 'value', 'key')['imported_transfer'] ?? null) === '125000'
-		&& array_column($v['members'] ?? [], 'transferCents', 'memberId') === [$memberId => 95000, $cnpjMemberId => 30000]);
+		&& array_column($v['members'] ?? [], 'transferCents', 'memberId') === [$memberId => 95000, $cnpjMemberId => 30000]
+		&& array_column($v['members'] ?? [], 'capitalCents', 'memberId') === [$memberId => 5000, $cnpjMemberId => 0]
+		&& array_column($v['members'] ?? [], 'netCents', 'memberId') === [$memberId => 100000, $cnpjMemberId => 30000]
+		&& (array_column($v['indicators'] ?? [], 'value', 'key')['capital_total'] ?? null) === '5000');
+$t->checkModule('imported member statement carries the capital', $a, $app, 'GET',
+	$runs . '/' . (int)($imported['closings'][0]['runId'] ?? 0) . '/members/' . $memberId, null, 200,
+	static fn (array $v): bool => ($v['member']['capitalCents'] ?? null) === 5000 && ($v['member']['discountsCents'] ?? null) === 20000
+		&& isset($v['formulas']['capital']));
 $t->checkModule('imported competence refuses hours imports', $a, $app, 'POST', $hours . '/2026-01/csv',
 	['csv' => "member_id,customer_contact_id,competence,seconds\n$memberId,$cA,2026-01,60\n"], 409,
 	static fn (array $v): bool => ($v['error'] ?? null) === 'competence_closed');

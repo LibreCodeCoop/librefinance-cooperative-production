@@ -271,6 +271,7 @@ namespace OCA\LibreFinanceCooperativeProduction;
  *     irpfBaseCents: ?int,
  *     irpfCents: ?int,
  *     otherDiscountsCents: ?int,
+ *     capitalCents: int,
  *     discountsCents: int,
  *     netCents: int,
  *     transferCents: ?int,
