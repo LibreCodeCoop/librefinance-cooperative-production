@@ -23,7 +23,7 @@ final class HistoricalClosingParser {
 	public const MAX_BYTES = 5 * 1024 * 1024;
 	public const MAX_CLOSINGS = 120;
 	public const MAX_MEMBERS = 2000;
-	private const MONEY = ['production', 'discounts', 'net', 'transfer', 'inss', 'irpf', 'capital'];
+	private const MONEY = ['production', 'discounts', 'net', 'transfer', 'inss', 'irpf', 'capital', 'frra'];
 
 	/** Normalized CSV header (lowercase, no accents, no spaces) → field. */
 	private const COLUMNS = [
@@ -38,6 +38,7 @@ final class HistoricalClosingParser {
 		'repasse' => 'transfer', 'transfer' => 'transfer',
 		'inss' => 'inss', 'irpf' => 'irpf',
 		'cotaparte' => 'capital', 'cota_parte' => 'capital', 'capital' => 'capital',
+		'frra' => 'frra',
 	];
 
 	/**
@@ -373,6 +374,12 @@ final class HistoricalClosingParser {
 			$error('capital', 'negative_capital');
 		} elseif ($money['capital'] !== null && $money['discounts'] !== null && $money['capital'] > $money['discounts']) {
 			$error('capital', 'capital_above_discounts');
+		}
+		// The FRRA reserve the closing retained (released by the annual settlement month).
+		if ($money['frra'] !== null && $money['frra'] < 0) {
+			$error('frra', 'negative_frra');
+		} elseif ($money['frra'] !== null && $money['discounts'] !== null && $money['frra'] > $money['discounts']) {
+			$error('frra', 'frra_above_discounts');
 		}
 		return ['row' => $row, 'memberId' => $memberId, 'taxId' => $taxId, 'seconds' => $seconds ?? 0,
 			'shifts' => $shifts] + array_map(static fn (?int $v): ?int => $v, $money);

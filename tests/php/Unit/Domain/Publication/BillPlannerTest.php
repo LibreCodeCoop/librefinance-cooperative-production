@@ -251,6 +251,113 @@ final class BillPlannerTest extends TestCase {
 			'2026-07-20', 1)['bills']);
 	}
 
+	/** @return array<string, mixed> a natural person of the October settlement run (legacy applyAnnualFrra) */
+	private static function settled(): array {
+		// Base 1000.00: allowance 200.00, own reserve 83.33, gross 716.67; released 416.67 of
+		// the earlier months + 83.33 = 500.00; taxes on 1216.67 (synthetic amounts).
+		return ['member_id' => 1, 'tax_id' => self::CPF, 'production_cents' => 100000, 'frra_cents' => 8333,
+			'allowance_cents' => 20000, 'gross_cents' => 71667, 'inss_cents' => 13000, 'irpf_cents' => 9000,
+			'other_discounts_cents' => 5000, 'capital_cents' => 3000, 'annual_frra_cents' => 50000,
+			'net_cents' => 71667 + 20000 + 50000 - 5000 - 13000 - 9000];
+	}
+
+	public function testTheSettlementMonthReleasesTheReserveInsideTheProductionBill(): void {
+		$october = ['id' => 12, 'competence' => '2026-10', 'revenueCompetence' => '2026-11'];
+		$annual = [1 => [
+			'lines' => [['revenue' => '2026-09', 'cents' => 20000], ['revenue' => '2026-10', 'cents' => 21667]],
+			'offsets' => [['number' => 'FRRA_' . self::CPF . '-2026-09-M', 'cents' => 20000],
+				['number' => 'FRRA_' . self::CPF . '-2026-10-M', 'cents' => 21667]],
+		]];
+		$plan = (new BillPlanner())->plan($october, [self::members()[0], self::settled()], self::CONTACTS, self::settings(),
+			null, '2026-11-20', 1, annual: $annual);
+		// No FRRA bill in the settlement month (legacy FRRA::save refuses): the reserve is in the production bill.
+		self::assertSame(['PDC_' . self::CPF . '-2026-11', 'PDC_' . self::CNPJ . '-2026-11', 'INSS_2026-11', 'IRRF_2026-11'],
+			array_column($plan['bills'], 'number'));
+		self::assertSame('2026-12-08', $plan['dueOn']);
+		$pdc = $plan['bills'][0];
+		self::assertSame([
+			['description' => 'Bruto produção', 'amountMinor' => 71667, 'withholdings' => [
+				['code' => 'INSS', 'label' => 'INSS', 'amountMinor' => 13000],
+				['code' => 'IRRF', 'label' => 'IRRF', 'amountMinor' => 9000]]],
+			['description' => 'FRRA Referente ao ano/mês: 2026-09', 'amountMinor' => 20000],
+			['description' => 'FRRA Referente ao ano/mês: 2026-10', 'amountMinor' => 21667],
+			['description' => 'FRRA Referente ao ano/mês: 2026-11', 'amountMinor' => 8333],
+			['description' => 'Ajuda de custo', 'amountMinor' => 20000],
+			['description' => 'Descontos (adiantamentos, desconto líquido)', 'amountMinor' => -2000],
+			['description' => 'Integralização de cota parte', 'amountMinor' => -3000],
+			['description' => 'FRRA pago na fatura FRRA_' . self::CPF . '-2026-09-M', 'amountMinor' => -20000],
+			['description' => 'FRRA pago na fatura FRRA_' . self::CPF . '-2026-10-M', 'amountMinor' => -21667],
+		], $pdc['lines']);
+		// The member's net less the FRRA bills already published, which pay their part on the same day.
+		self::assertSame(114667 - 41667, self::total($pdc));
+		self::assertStringContainsString('FRRA liberado no fechamento anual: 500,00', $pdc['notes']);
+		self::assertStringContainsString('FRRA já publicado em faturas FRRA: 416,67', $pdc['notes']);
+		self::assertSame([['description' => 'INSS Documento: PDC_' . self::CPF . '-2026-11', 'amountMinor' => 13000]],
+			$plan['bills'][2]['lines']);
+
+		// Taxes above the production continue on the released lines; imported sources have no FRRA bill.
+		$small = array_replace(self::settled(), ['production_cents' => 5000, 'frra_cents' => 0, 'allowance_cents' => 0,
+			'gross_cents' => 5000, 'inss_cents' => 6000, 'irpf_cents' => 1000, 'other_discounts_cents' => 0,
+			'capital_cents' => 0, 'annual_frra_cents' => 41667, 'net_cents' => 5000 + 41667 - 7000]);
+		$plan = (new BillPlanner())->plan($october, [$small], self::CONTACTS, self::settings(), null, '2026-11-20', 1,
+			annual: [1 => ['lines' => $annual[1]['lines'], 'offsets' => []]]);
+		self::assertSame([
+			['description' => 'Bruto produção', 'amountMinor' => 5000, 'withholdings' => [
+				['code' => 'INSS', 'label' => 'INSS', 'amountMinor' => 5000]]],
+			['description' => 'FRRA Referente ao ano/mês: 2026-09', 'amountMinor' => 20000, 'withholdings' => [
+				['code' => 'INSS', 'label' => 'INSS', 'amountMinor' => 1000],
+				['code' => 'IRRF', 'label' => 'IRRF', 'amountMinor' => 1000]]],
+			['description' => 'FRRA Referente ao ano/mês: 2026-10', 'amountMinor' => 21667],
+		], $plan['bills'][0]['lines']);
+		self::assertSame(39667, self::total($plan['bills'][0]));
+	}
+
+	public function testTheSettlementMonthKeepsTheDeductionLines(): void {
+		$october = ['id' => 12, 'competence' => '2026-10', 'revenueCompetence' => '2026-11'];
+		$member = self::settled() + ['liquid_discount_cents' => 1500, 'advances_cents' => 500];
+		$deductions = [1 => [
+			['kind' => 'liquid_discount', 'amountCents' => 1500, 'number' => 'PLAN-7', 'date' => '2026-11-10', 'journalId' => null],
+			['kind' => 'member_advance', 'amountCents' => 500, 'number' => 'ADV-1', 'date' => '2026-11-05', 'journalId' => null],
+		]];
+		$annual = [1 => [
+			'lines' => [['revenue' => '2026-09', 'cents' => 20000], ['revenue' => '2026-10', 'cents' => 21667]],
+			'offsets' => [['number' => 'FRRA_' . self::CPF . '-2026-09-M', 'cents' => 20000]],
+		]];
+		$pdc = (new BillPlanner())->plan($october, [$member], self::CONTACTS, self::settings(), null, '2026-11-20', 1,
+			$deductions, $annual)['bills'][0];
+		self::assertSame([
+			['description' => 'Ajuda de custo', 'amountMinor' => 20000],
+			['description' => 'Desconto líquido - Número: PLAN-7, data: 2026-11-10', 'amountMinor' => -1500],
+			['description' => 'Adiantamento - Número: ADV-1, data: 2026-11-05', 'amountMinor' => -500],
+			['description' => 'Integralização de cota parte', 'amountMinor' => -3000],
+			['description' => 'FRRA pago na fatura FRRA_' . self::CPF . '-2026-09-M', 'amountMinor' => -20000],
+		], array_slice($pdc['lines'], 4));
+		self::assertSame(114667 - 20000, self::total($pdc));
+	}
+
+	public function testTheSettlementMustMatchTheRun(): void {
+		$october = ['id' => 12, 'competence' => '2026-10', 'revenueCompetence' => '2026-11'];
+		$lines = [1 => ['lines' => [['revenue' => '2026-09', 'cents' => 20000], ['revenue' => '2026-10', 'cents' => 21667]],
+			'offsets' => []]];
+		$cases = [
+			// A release computed for another FRRA month.
+			'frra_annual_settlement' => [self::RUN, self::settled(), $lines],
+			// The released lines do not add up to the statement.
+			'publication_inconsistent_run' => [$october, self::settled(), [1 => ['lines' => [], 'offsets' => []]]],
+			// The FRRA bills already published pay all of the net.
+			'member_net_not_positive' => [$october, self::settled(),
+				[1 => ['lines' => $lines[1]['lines'], 'offsets' => [['number' => 'FRRA_X', 'cents' => 114667]]]]],
+		];
+		foreach ($cases as $code => [$run, $member, $annual]) {
+			try {
+				(new BillPlanner())->plan($run, [$member], self::CONTACTS, self::settings(), null, '2026-07-20', 1, annual: $annual);
+				self::fail('expected ' . $code);
+			} catch (DomainException $e) {
+				self::assertSame($code, $e->getMessage());
+			}
+		}
+	}
+
 	public function testSettingsAreValidated(): void {
 		$defaults = (new PublicationSettings())->toArray();
 		self::assertSame(['PDC_', 'FRRA_', 'INSS_', 'IRRF_', 'BR', 5, 12], [$defaults['productionPrefix'],

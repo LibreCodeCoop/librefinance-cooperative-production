@@ -149,6 +149,7 @@ final class PublicationService {
 		if ($publication === null) {
 			throw new DomainException('publication_not_found');
 		}
+		$this->requireNotOffset($spaceId, (int)$publication['id']);
 		$expect = null;
 		try {
 			$result = $this->finance->voidModuleBills($spaceId, Application::APP_ID, (string)$publication['op_key'], $reason);
@@ -232,11 +233,12 @@ final class PublicationService {
 				'journalId' => ($line['journal_id'] ?? null) === null ? null : (int)$line['journal_id']];
 		}
 		$issueOn = $this->time->getDateTime()->format('Y-m-d');
+		$members = $this->runs->rows('lfcp_run_members', $spaceId, (int)$run['id']);
+		[$annual, $offsetPublications] = $this->frraSettlement($spaceId, (int)$run['id'], $members);
 		$plan = $this->planner->plan(
 			['id' => (int)$run['id'], 'competence' => $competence, 'revenueCompetence' => (string)$run['revenue_competence']],
-			$this->runs->rows('lfcp_run_members', $spaceId, (int)$run['id']),
-			$contacts, $this->settings->publication($spaceId), $this->settings->settings($spaceId)->paymentDay,
-			$issueOn, $revision, $deductions);
+			$members, $contacts, $this->settings->publication($spaceId), $this->settings->settings($spaceId)->paymentDay,
+			$issueOn, $revision, $deductions, $annual);
 		$values = [
 			'space_id' => $spaceId,
 			'run_id' => (int)$run['id'],
@@ -244,7 +246,8 @@ final class PublicationService {
 			'revision' => $revision,
 			'op_key' => 'lfcp:run:' . (int)$run['id'] . ':r' . $revision,
 			'status' => self::PENDING,
-			'request' => json_encode(['bills' => $plan['bills'], 'meta' => $plan['meta']],
+			'request' => json_encode(['bills' => $plan['bills'], 'meta' => $plan['meta']]
+				+ ($offsetPublications === [] ? [] : ['frraOffsets' => $offsetPublications]),
 				JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE | JSON_UNESCAPED_SLASHES),
 			'created_by' => $uid,
 			'created_at' => $this->time->getTime(),
@@ -257,6 +260,96 @@ final class PublicationService {
 		$q->executeStatement();
 		return ['id' => $q->getLastInsertId()] + $values + ['published_at' => null, 'voided_by' => null, 'voided_at' => null,
 			'void_reason' => null];
+	}
+
+	/**
+	 * The FRRA settlement month of a run (its statements carry the released
+	 * FRRA): per member, the released reserves of the earlier months (the
+	 * run's frra_release lines) and the FRRA bills the published runs of
+	 * those months already created for them, which pay that part and become
+	 * negative lines of the production bill. Every calculated source run
+	 * with a release must be published, with the member's FRRA bill of the
+	 * same amount (frra_source_not_published otherwise: publish the months
+	 * in order). Imported closings have no FRRA bill here: their reserve is
+	 * paid by the production bill.
+	 *
+	 * @param list<array<string, mixed>> $members lfcp_run_members rows of the run
+	 * @return array{0: array<int, array{lines: list<array{revenue: string, cents: int}>, offsets: list<array{number: string, cents: int}>}>, 1: list<int>}
+	 *     the planner's settlement input and the publications whose FRRA bills it offsets
+	 */
+	private function frraSettlement(int $spaceId, int $runId, array $members): array {
+		$settled = false;
+		foreach ($members as $m) {
+			$settled = $settled || ($m['annual_frra_cents'] ?? null) !== null;
+		}
+		if (!$settled) {
+			return [[], []];
+		}
+		$annual = [];
+		$sources = [];
+		foreach ($this->runs->rows('lfcp_run_lines', $spaceId, $runId) as $line) {
+			if ($line['kind'] !== 'frra_release') {
+				continue;
+			}
+			$detail = json_decode((string)$line['detail'], true, 8, JSON_THROW_ON_ERROR);
+			$memberId = (int)$line['member_id'];
+			$annual[$memberId] ??= ['lines' => [], 'offsets' => []];
+			$annual[$memberId]['lines'][] = ['revenue' => (string)$detail['revenueCompetence'],
+				'cents' => (int)$line['amount_cents']];
+			if ($detail['source'] === RunRepository::SOURCE_CALCULATED) {
+				$sources[(int)$detail['runId']][$memberId] = (int)$line['amount_cents'];
+			}
+		}
+		$publications = [];
+		ksort($sources);
+		foreach ($sources as $sourceRunId => $released) {
+			$published = null;
+			foreach ($this->rows($spaceId, $sourceRunId) as $row) {
+				if ($row['status'] === self::PENDING) {
+					throw new DomainException('frra_source_not_published');
+				}
+				if ($row['status'] === self::PUBLISHED) {
+					$published = $row;
+				}
+			}
+			if ($published === null) {
+				throw new DomainException('frra_source_not_published');
+			}
+			$bills = [];
+			foreach ($this->view($spaceId, $published)['bills'] as $bill) {
+				if ($bill['kind'] === BillPlanner::KIND_FRRA && $bill['status'] !== 'cancelled') {
+					$bills[(int)$bill['memberId']] = $bill;
+				}
+			}
+			ksort($released);
+			foreach ($released as $memberId => $cents) {
+				$bill = $bills[$memberId] ?? throw new DomainException('frra_source_not_published');
+				if ($bill['totalCents'] !== $cents) {
+					throw new DomainException('publication_inconsistent_run');
+				}
+				$annual[$memberId]['offsets'][] = ['number' => $bill['number'], 'cents' => $cents];
+			}
+			$publications[] = (int)$published['id'];
+		}
+		return [$annual, $publications];
+	}
+
+	/**
+	 * Refuse to void a publication whose FRRA bills an active FRRA
+	 * settlement publication counts as paid (frra_year_settled): unpublish
+	 * the settlement month first.
+	 */
+	private function requireNotOffset(int $spaceId, int $publicationId): void {
+		$q = $this->db->getQueryBuilder();
+		$q->select('id', 'status', 'request')->from(self::TABLE)
+			->where($q->expr()->eq('space_id', $q->createNamedParameter($spaceId, IQueryBuilder::PARAM_INT)))
+			->andWhere($q->expr()->in('status', $q->createNamedParameter([self::PENDING, self::PUBLISHED],
+				IQueryBuilder::PARAM_STR_ARRAY)));
+		foreach ($q->executeQuery()->fetchAllAssociative() as $row) {
+			if (in_array($publicationId, self::request($row)['frraOffsets'] ?? [], true)) {
+				throw new DomainException('frra_year_settled');
+			}
+		}
 	}
 
 	/** Drop a pending publication the core refused (nothing was created under its key). */
@@ -398,7 +491,7 @@ final class PublicationService {
 
 	/**
 	 * @param array<string, mixed> $row
-	 * @return array{bills: list<array<string, mixed>>, meta: list<array{kind: string, memberId: ?int}>}
+	 * @return array{bills: list<array<string, mixed>>, meta: list<array{kind: string, memberId: ?int}>, frraOffsets?: list<int>}
 	 */
 	private static function request(array $row): array {
 		return json_decode((string)$row['request'], true, 16, JSON_THROW_ON_ERROR);

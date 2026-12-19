@@ -333,6 +333,64 @@ final class PublicationServiceTest extends DatabaseTestCase {
 		self::assertNull($voided['bills'][0]['invoiceId']);
 	}
 
+	/**
+	 * Run 20, worked in October 2026 (paid in December, the FRRA month): member 1 releases June's reserve
+	 * (run 10) plus its own; member 2 is a legal entity.
+	 */
+	private function settlementRun(int $released = 8333): void {
+		$this->tables['lfcp_runs'][] = self::runRow(20, 'approved', ['competence' => '2026-10', 'revenue_competence' => '2026-11']);
+		$cpf = ['member_id' => 1, 'tax_id' => '12345678909', 'production_cents' => 100000, 'frra_cents' => 8333,
+			'allowance_cents' => 20000, 'gross_cents' => 71667, 'inss_cents' => 9000, 'irpf_cents' => 2000,
+			'other_discounts_cents' => 5000, 'capital_cents' => 3000, 'annual_frra_cents' => 16666,
+			'net_cents' => 71667 + 20000 + 16666 - 5000 - 9000 - 2000];
+		foreach ([BillPlannerTest::members()[0], $cpf] as $m) {
+			$this->tables['lfcp_run_members'][] = $m + ['run_id' => 20, 'space_id' => self::SPACE];
+		}
+		$this->tables['lfcp_run_lines'][] = ['id' => 1, 'run_id' => 20, 'space_id' => self::SPACE, 'line_no' => 1,
+			'kind' => 'frra_release', 'line_key' => 'frra:10:1', 'identity' => null, 'member_id' => 1,
+			'amount_cents' => $released, 'detail' => json_encode(['runId' => self::RUN, 'competence' => '2026-06',
+				'revenueCompetence' => '2026-07', 'source' => 'calculated'])];
+	}
+
+	public function testTheSettlementMonthCountsThePublishedFrraBillsAsPaid(): void {
+		$this->settlementRun();
+		$service = $this->service();
+		// June's FRRA bill must exist first (legacy: one accumulator, here one bill per month).
+		$this->expectDomain('frra_source_not_published', fn () => $service->publish(self::SPACE, 20, 'x'));
+		$service->publish(self::SPACE, self::RUN, 'x');
+		$p = $service->publish(self::SPACE, 20, 'synthetic-manager')['publication'];
+		self::assertSame(['production', 'production', 'inss', 'irpf'], array_column($p['bills'], 'kind'));
+		self::assertSame('2026-12-08', $p['bills'][0]['dueOn']);
+		$request = json_decode((string)end($this->tables['lfcp_publications'])['request'], true);
+		self::assertSame([
+			['description' => 'Bruto produção', 'amountMinor' => 71667, 'withholdings' => [
+				['code' => 'INSS', 'label' => 'INSS', 'amountMinor' => 9000],
+				['code' => 'IRRF', 'label' => 'IRRF', 'amountMinor' => 2000]]],
+			['description' => 'FRRA Referente ao ano/mês: 2026-07', 'amountMinor' => 8333],
+			['description' => 'FRRA Referente ao ano/mês: 2026-11', 'amountMinor' => 8333],
+			['description' => 'Ajuda de custo', 'amountMinor' => 20000],
+			['description' => 'Descontos (adiantamentos, desconto líquido)', 'amountMinor' => -2000],
+			['description' => 'Integralização de cota parte', 'amountMinor' => -3000],
+			['description' => 'FRRA pago na fatura FRRA_12345678909-2026-07-M', 'amountMinor' => -8333],
+		], $request['bills'][0]['lines']);
+		self::assertSame(92333 - 8333, $p['bills'][0]['totalCents']);
+		// June's publication cannot be withdrawn while the settlement counts its FRRA bill as paid.
+		$this->expectDomain('frra_year_settled', fn () => $service->unpublish(self::SPACE, self::RUN, 'Redo June', 'x'));
+		$service->unpublish(self::SPACE, 20, 'Redo the settlement', 'x');
+		self::assertSame('voided', $service->unpublish(self::SPACE, self::RUN, 'Redo June', 'x')['status']);
+		// Its FRRA bill is cancelled now: the settlement is refused until June is published again.
+		$this->expectDomain('frra_source_not_published', fn () => $service->publish(self::SPACE, 20, 'x'));
+	}
+
+	public function testTheSettlementRefusesAnFrraBillOfAnotherAmount(): void {
+		$this->settlementRun(8000);
+		$this->tables['lfcp_run_members'][array_key_last($this->tables['lfcp_run_members'])]['annual_frra_cents'] = 16333;
+		$this->tables['lfcp_run_members'][array_key_last($this->tables['lfcp_run_members'])]['net_cents'] -= 333;
+		$service = $this->service();
+		$service->publish(self::SPACE, self::RUN, 'x');
+		$this->expectDomain('publication_inconsistent_run', fn () => $service->publish(self::SPACE, 20, 'x'));
+	}
+
 	private function expectDomain(string $code, callable $call): void {
 		try {
 			$call();

@@ -153,6 +153,10 @@ final class HistoricalClosingService {
 				if (($m['capital'] ?? 0) === 0) {
 					unset($rows[$memberId]['capital']);
 				}
+				// No FRRA column keeps the hash of closings without it; zero is a reserve of zero.
+				if (($m['frra'] ?? null) === null) {
+					unset($rows[$memberId]['frra']);
+				}
 			}
 			ksort($rows);
 			$content = [$source, $closing['competence'], $closing['externalKey'], array_values($rows), $closing['totals']];
@@ -245,6 +249,7 @@ final class HistoricalClosingService {
 					'irpf_cents' => $m['irpf'],
 					'discounts_cents' => $m['discounts'],
 					'capital_cents' => $m['capital'] ?? 0,
+					'frra_cents' => $m['frra'] ?? null,
 					'net_cents' => $m['net'],
 					'transfer_cents' => $m['transfer'],
 				], $plan['rows']));

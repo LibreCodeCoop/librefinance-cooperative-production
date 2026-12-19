@@ -161,8 +161,8 @@ For a natural person (CPF), with the LibreCode policy:
 | FRRA | base / 12 (annual rest fund reserve) |
 | Allowance (auxílio) | base × 20% |
 | Gross | base − allowance − FRRA |
-| Taxable gross | gross + annual FRRA paid in the settlement |
-| INSS, IRPF | official tables (`librecodecoop/impostos`) of the work year, or of the payment year for an annual settlement |
+| Taxable gross | gross + annual FRRA released in the settlement month (see [Annual FRRA settlement](#annual-frra-settlement)) |
+| INSS, IRPF | official tables (`librecodecoop/impostos`) of the work year and month, or of the payment year and month in the annual FRRA settlement month |
 | Net | gross − liquid discounts − advances − INSS − IRPF + allowance + annual FRRA − capital deduction |
 
 Liquid discounts and advances (see "Member deductions" below) reduce the net
@@ -326,7 +326,24 @@ Deviations (intended):
 | Include pending remainder | total − the receipts of the same month only (`'invoice_forecast'`, `Movimentacao.php:235`, receipts subquery `WHERE t.transaction_of_month = :ano_mes` `:260-269`), so payments of earlier months are counted again | total − every native allocation − imported payments (`paidMinor` + `historicalPaymentsMinor`), whichever month they count in |
 | Draft bills and draft surplus invoices without payment, cancelled documents | counted when not archived (`'invoice'` rows have no status filter for bills, surplus) | only `issued`, `partially_paid`, `paid` documents count by competence, plus draft customer invoices with `include_pending` (above); the others are excluded lines |
 | Taxes withheld by the customer (`taxTotal`) | Akaunting `item_taxes` | LibreFinance `withheldMinor`, prorated |
-| Business days | legacy `Dates` calendar | weekdays (Monday to Friday) of the worked month, informative only (`possible_hours`) |
+
+## Business days
+
+As the legacy (`Helper/Dates.php`, `cmixin/business-day` 1.21.0 with the
+holiday list `br-national`, the default of `Dates::__construct`; the
+`HOLYDAYS_LIST` of its `.env` is only shown, never passed), a business day
+is Monday to Friday except these national holidays, computed in code
+(`Domain/Calendar/BusinessCalendar`, no network): New Year (01-01),
+Tiradentes (04-21), Good Friday (Easter − 2 days), Labour Day (05-01),
+Independence (09-07), Nossa Senhora Aparecida (10-12), All Souls (11-02),
+Republic (11-15) and Christmas (12-25). The list's other entries (Easter,
+Mother's and Father's Day, the election Sundays) are Sundays. Carnival and
+Corpus Christi are not in the list (optional points), nor Black
+Consciousness Day (11-20), which the legacy's list version does not hold:
+they stay business days, as in the legacy. Used for the member payment
+date and the FRRA date of the publication (`addBusinessDays`, counted from
+the first day of the month) and for the informative `business_days` and
+`possible_hours` of a run (`Carbon::getMonthBusinessDays`).
 
 ## Runs
 
@@ -436,7 +453,7 @@ rounded half away from zero), the only float boundary
 publication refuses such a run (`tax_year_boundary`, see
 [PUBLICATION.md](PUBLICATION.md#bills)).
 
-`discounts` = production − net, `transfer` = net. `other_discounts` =
+`discounts` = production + annual FRRA − net, `transfer` = net. `other_discounts` =
 liquid discounts + advances + capital deduction. `capital` (`capitalCents`)
 is the part of `other_discounts` retained as capital (cota parte): the
 capital deduction of the terms; imported runs carry the imported
@@ -445,10 +462,8 @@ The memory indicator `capital_total` sums it. It changes no other amount.
 `liquidDiscountCents` and `advancesCents` are the member's liquid discounts
 and advances (null in statements stored before 0.8.0 and in imported
 runs); the memory indicators `liquid_discount_total` and `advances_total`
-sum them. Not yet in runs (open; the publication publishes what the runs
-hold, see [PUBLICATION.md](PUBLICATION.md#deviations-from-the-legacy)): the
-annual FRRA payment (`applyAnnualFrra`), which the legacy reads from
-Akaunting documents.
+sum them. `annualFrraCents` is the release of the FRRA settlement month (see
+[Annual FRRA settlement](#annual-frra-settlement)).
 
 ### Member deductions
 
@@ -503,6 +518,80 @@ as any other duplicate cash (see "Inputs from LibreFinance"): the run
 blocks with `possible_duplicate_cash` until one side is overridden with
 `ignore` (deducted once) or `distinct` (both deducted); the same holds for
 a `historical_payment` without a journal and an unlinked journal.
+
+### Annual FRRA settlement
+
+The legacy (`Helper/Dates.php` `isAnnualFrraSettlement`/`getAnnualFrraDueAtForWork`,
+`Akaunting/Document/FRRA.php`, `ProducaoCooperativista::applyAnnualFrra`,
+`AnnualFrraSettlement::prepare`, `Values::applyAnnualFrra`/`calculaImpostos`,
+`ProducaoCooperativista.php` in `Service/` `:495-507`):
+
+- **Which month.** The payment month of a worked month is the worked month
+  + 2 (the scheduled payment, never the day of the calculation). The worked
+  month whose payment month is the FRRA payment month
+  (`AKAUNTING_FRRA_MES_PADRAO`, default 12; here the publication setting
+  `frraPaymentMonth`) settles the year: with December, the work of October.
+- **What is released.** Each monthly FRRA (base / 12) of a natural person
+  is an item `FRRA` "Referente ao ano/mês: <revenue month>" of one draft
+  accumulator per member and FRRA date (`FRRA_<CPF>-<YYYY-12>`); the year
+  holds the eleven worked months before the settlement month (paid from
+  January to November of that year). In the settlement month the PDC
+  releases every item of the accumulator plus the month's own reserve
+  (added as one more item when absent; duplicated competences, negative
+  reserve items or items without a competence are refused), minus the
+  manual compensation items `FRRA — Compensação de exercícios anteriores`.
+  The release is the cents sum of those items.
+- **Taxation.** The release is remuneration of the month, not a new
+  distribution: base, allowance (20%) and the month's own 1/12 reserve stay
+  those of the production; taxable gross = gross + release; INSS and IRPF
+  are the monthly tables (no 13th-salary table) of the **payment date's**
+  year and month (`settlementTaxYear/Month`), on that taxable gross, with
+  the member's dependents; net = gross − discounts − advances − INSS − IRPF
+  + allowance + release − capital.
+- **Who.** Natural persons (11-digit tax id) only; a legal entity has no
+  FRRA. Only the members in the settlement month's production get a PDC: the
+  accumulator of a member without production in that month is not released
+  by the closing.
+- **On the PDC.** The accumulator draft becomes the PDC (same document,
+  updated; no FRRA document is published in that month, `FRRA::save`
+  refuses), with the gross production, one FRRA line per competence, the
+  allowance, INSS and IRRF withheld and the discounts. Once the closing PDC
+  exists no further reserve of that year is created.
+
+Here, in a run whose worked month is the settlement month:
+
+- the sources are the **approved** runs (calculated or imported) of the
+  eleven worked months before it (`frraSettlement`); each natural person of
+  the month gets one line `frra_release` per source run with a reserve
+  (amount = that run's `frraCents` for the member; detail: source run,
+  worked and revenue months, `calculated`/`imported`). An imported closing
+  carries a reserve only with its optional `frra` field
+  ([HISTORICAL-CLOSINGS.md](HISTORICAL-CLOSINGS.md#fields)); without it
+  nothing is released for it (warning `frra_source_without_reserve`);
+- `annual_frra` (`annualFrraCents`) = Σ those lines + the month's own
+  `frra`; taxable = gross + `annual_frra`; INSS and IRPF with the tables of
+  the payment month (worked + 2: `taxYear`, `taxMonth`); net = gross +
+  `annual_frra` − INSS − IRPF + allowance − other discounts. Same
+  `MemberSettlement` as the legacy parity vectors (the legacy test vector is
+  `MemberSettlementTest::testLegacyAnnualFrraVector`);
+- the memory indicator `frra_release_total` sums `annual_frra`; the other
+  months keep `annualFrraCents` null and their input hash;
+- the sources (run ids, months, each natural person's FRRA) and the FRRA
+  payment month are part of the input hash, and the approval reads them
+  again under the workspace lock (`inputs_changed` when a month of the year
+  was approved, superseded or imported meanwhile);
+- warnings: `frra_source_missing` for a month of the year without an
+  approved run (its reserve, if published, stays an FRRA bill paid untaxed),
+  `frra_member_not_settled` for a natural person with a reserve in the year
+  who is not in the settlement month (the legacy does not release it
+  either; its published FRRA bills stay);
+- once the settlement month has an approved run, a run of a month of that
+  year with a natural person's reserve is not approved
+  (`409 frra_year_settled`, legacy "A fatura de fechamento anual já
+  existe"). Imports are not checked;
+- not reproduced: the manual compensation items of the accumulator (no
+  such input in the module) and the reuse of a consolidated PDC's manual
+  deductions (`annualSourceIsProduction`).
 
 ## Valued production entries model
 

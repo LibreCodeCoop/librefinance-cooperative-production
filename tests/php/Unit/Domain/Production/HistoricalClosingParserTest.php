@@ -59,7 +59,7 @@ final class HistoricalClosingParserTest extends TestCase {
 		self::assertSame(['2025-02', '2025-03'], array_column($closings, 'externalKey'));
 		self::assertSame(['row' => 2, 'memberId' => null, 'taxId' => self::CPF, 'seconds' => 48 * 3600, 'shifts' => 4,
 			'production' => 120000, 'discounts' => 20000, 'net' => 100000, 'transfer' => 95000, 'inss' => null, 'irpf' => null,
-			'capital' => null], $closings[1]['members'][0]);
+			'capital' => null, 'frra' => null], $closings[1]['members'][0]);
 		self::assertSame(7, $closings[1]['members'][1]['memberId']);
 		self::assertNull($closings[1]['members'][1]['shifts']);
 		self::assertNull($closings[0]['members'][0]['transfer']);
@@ -95,6 +95,26 @@ final class HistoricalClosingParserTest extends TestCase {
 			self::fail('expected duplicate_column');
 		} catch (ImportErrors $e) {
 			self::assertSame('duplicate_column', $e->errors[0]['code']);
+		}
+	}
+
+	public function testFrraIsTheReserveTheClosingRetained(): void {
+		$closings = HistoricalClosingParser::fromCsv("Cooperado;Horas;Produção;Descontos;Líquido;FRRA\n"
+			. "7;10;1.200,00;300,00;900,00;100,00\n8;10;300;0;300;\n", '2025-03', null);
+		self::assertSame([10000, null], array_column($closings[0]['members'], 'frra'));
+		self::assertSame([120000, 30000, 90000], [$closings[0]['members'][0]['production'],
+			$closings[0]['members'][0]['discounts'], $closings[0]['members'][0]['net']]);
+		$json = HistoricalClosingParser::fromJson([['competence' => '2025-03', 'totals' => ['frra' => '100'],
+			'members' => [['memberId' => 7, 'hours' => '1', 'production' => '1200', 'net' => '900', 'frra' => '100.00'],
+				['memberId' => 8, 'hours' => '1', 'production' => '10', 'net' => '10', 'frra' => 0]]]]);
+		self::assertSame([10000, 0], array_column($json[0]['members'], 'frra'));
+		try {
+			HistoricalClosingParser::fromCsv("Cooperado;Horas;Produção;Descontos;Líquido;FRRA\n"
+				. "7;1;100;10;90;10,01\n8;1;100;10;90;-1\n9;1;100;10;90;x\n", '2025-03', null);
+			self::fail('expected errors');
+		} catch (ImportErrors $e) {
+			self::assertSame(['2:frra:frra_above_discounts', '3:frra:negative_frra', '4:frra:invalid_amount'],
+				array_map(static fn (array $x): string => $x['row'] . ':' . $x['column'] . ':' . $x['code'], $e->errors));
 		}
 	}
 

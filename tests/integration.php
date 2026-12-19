@@ -1291,4 +1291,116 @@ $t->checkModule('retain the capital of the valued run', $a, $app, 'POST', $veRun
 	static fn (array $v): bool => ($v['status'] ?? null) === 'posted' && ($v['totalCents'] ?? null) === 5000
 		&& array_column($v['entries'] ?? [], 'capitalCents', 'memberId') === [$veMember => 5000]
 		&& ($v['entries'][0]['date'] ?? null) === '2026-08-31');
+
+// Slice 10: annual FRRA settlement (legacy applyAnnualFrra). In a workspace of its own (valued entries model, FRRA
+// paid in December), the monthly runs of July to September are approved and published (one FRRA bill each), June
+// is an imported closing with its FRRA; October, paid in December, releases the year's reserve inside the taxed
+// production bill and counts the published FRRA bills as paid (synthetic data only).
+$afSpace = $t->check('create synthetic FRRA settlement workspace', $a, 'POST', '/spaces',
+	['name' => 'Synthetic FRRA settlement', 'kind' => 'organization', 'currency' => 'BRL'], 201);
+$afBase = '/spaces/' . (int)$afSpace['id'];
+$afChart = [];
+foreach ($t->check('read the FRRA workspace chart', $a, 'GET', $afBase . '/accounts', null, 200)['accounts'] ?? [] as $acc) {
+	$afChart[(string)$acc['code']] = (int)$acc['id'];
+}
+$afContact = static fn (string $name, string $kind): int => (int)($t->check('FRRA workspace contact ' . $name, $a, 'POST',
+	$afBase . '/contacts', ['name' => 'Synthetic ' . $name . ' ' . $tag, 'kind' => $kind], 201)['id'] ?? 0);
+$afClient = $afContact('client', 'customer');
+$afSeed = (string)random_int(10000000, 99999999);
+$afCpf = $checkDigits('6' . $afSeed);
+$afCnpj = $checkDigits($afSeed . '0004');
+$afMember = (int)($t->checkModule('FRRA workspace member (CPF)', $a, $app, 'POST', $afBase . '/members',
+	['contactId' => $afContact('reserve member', 'vendor'), 'taxId' => $afCpf, 'weight' => '1', 'contractedHours' => 160,
+		'activeFrom' => '2026-01', 'dependents' => 0, 'capitalDeductionMinor' => 0], 201)['member']['id'] ?? 0);
+$afCompany = (int)($t->checkModule('FRRA workspace member (CNPJ)', $a, $app, 'POST', $afBase . '/members',
+	['contactId' => $afContact('reserve company', 'vendor'), 'taxId' => $afCnpj, 'weight' => '1', 'contractedHours' => 160,
+		'activeFrom' => '2026-01', 'dependents' => 0, 'capitalDeductionMinor' => 0], 201)['member']['id'] ?? 0);
+$t->checkModule('FRRA workspace valued entries model', $a, $app, 'PUT', $afBase . '/settings',
+	['productionModel' => 'valued_entries'], 200);
+$afBillRoot = (int)($t->check('FRRA workspace bill parent category', $a, 'POST', $afBase . '/categories',
+	['code' => 'LFAB' . strtoupper($tag), 'name' => 'Synthetic settlement payables ' . $tag, 'kind' => 'expense',
+		'accountId' => $afChart['5000']], 201)['id'] ?? 0);
+$afLeaf = static fn (string $code, string $name): int => (int)($t->check('FRRA workspace ' . $name . ' category', $a, 'POST',
+	$afBase . '/categories', ['code' => $code . strtoupper($tag), 'name' => 'Synthetic settlement ' . $name . ' ' . $tag,
+		'kind' => 'expense', 'parentId' => $afBillRoot], 201)['id'] ?? 0);
+$t->checkModule('FRRA workspace publication settings (FRRA paid in December)', $a, $app, 'PUT', $afBase . '/settings/publication',
+	['inssContactId' => $afContact('INSS authority', 'vendor'), 'irpfContactId' => $afContact('IRPF authority', 'vendor'),
+		'productionCategoryId' => $afLeaf('LFAP', 'production'), 'frraCategoryId' => $afLeaf('LFAF', 'reserve'),
+		'taxCategoryId' => $afLeaf('LFAT', 'tax'), 'frraPaymentMonth' => 12], 200,
+	static fn (array $v): bool => ($v['frraPaymentMonth'] ?? null) === 12);
+$t->checkModule('June closed elsewhere with its FRRA reserve', $a, $app, 'POST', $afBase . '/closings/import',
+	['source' => 'coop-na-mao', 'closings' => [['competence' => '2026-06', 'members' => [
+		['memberId' => $afMember, 'hours' => '40', 'production' => '3000', 'net' => '2500', 'frra' => '250']]]]], 201,
+	static fn (array $v): bool => ($v['closings'][0]['status'] ?? null) === 'approved');
+$afRuns = $afBase . '/runs';
+$afMonth = static function (string $worked, array $amounts, bool $publish) use ($t, $a, $app, $afBase, $afRuns, $afClient): int {
+	$entries = [];
+	foreach ($amounts as $member => $cents) {
+		$entries[] = ['externalKey' => 'af-' . $worked . '-' . $member, 'memberId' => $member, 'contactId' => $afClient,
+			'units' => '1', 'unitsKind' => 'shifts', 'amountCents' => $cents];
+	}
+	$t->checkModule('valued entries of ' . $worked, $a, $app, 'POST', $afBase . '/competences/' . $worked . '/production-entries',
+		['source' => 'source-app', 'entries' => $entries], 201);
+	$run = $t->checkModule('calculate ' . $worked, $a, $app, 'POST', $afBase . '/competences/' . $worked . '/runs', [], 201,
+		static fn (array $v): bool => ($v['run']['status'] ?? null) === 'calculated');
+	$id = (int)($run['run']['id'] ?? 0);
+	$t->checkModule('approve ' . $worked, $a, $app, 'POST', $afRuns . '/' . $id . '/approve', [], 200,
+		static fn (array $v): bool => ($v['run']['status'] ?? null) === 'approved');
+	if ($publish) {
+		$t->checkModule('publish ' . $worked . ' with its FRRA bill', $a, $app, 'POST', $afRuns . '/' . $id . '/publish', [], 201,
+			static fn (array $v): bool => ($v['status'] ?? null) === 'published'
+				&& in_array('frra', array_column($v['bills'] ?? [], 'kind'), true));
+	}
+	return $id;
+};
+$afJuly = $afMonth('2026-07', [$afMember => 1200000, $afCompany => 100000], true);
+$afMonth('2026-08', [$afMember => 600000], true);
+$afSeptember = $afMonth('2026-09', [$afMember => 360000], false);
+$t->checkModule('valued entries of October, the settlement month', $a, $app, 'POST',
+	$afBase . '/competences/2026-10/production-entries', ['source' => 'source-app', 'entries' => [
+		['externalKey' => 'af-2026-10-1', 'memberId' => $afMember, 'contactId' => $afClient, 'units' => '1',
+			'unitsKind' => 'shifts', 'amountCents' => 1200000],
+		['externalKey' => 'af-2026-10-2', 'memberId' => $afCompany, 'contactId' => $afClient, 'units' => '1',
+			'unitsKind' => 'shifts', 'amountCents' => 100000]]], 201);
+$afSettlement = $t->checkModule('October releases the year\'s FRRA reserve, taxed in December', $a, $app, 'POST',
+	$afBase . '/competences/2026-10/runs', [], 201, static function (array $v) use ($afMember, $afCompany): bool {
+		$m = array_column($v['members'] ?? [], null, 'memberId');
+		$cpf = $m[$afMember] ?? [];
+		$release = array_values(array_filter($v['lines'] ?? [], static fn (array $l): bool => $l['kind'] === 'frra_release'));
+		$warnings = array_map(static fn (array $w): string => $w['code'] . ':' . $w['reference'], $v['run']['warnings'] ?? []);
+		return ($v['run']['status'] ?? null) === 'calculated'
+			&& array_map(static fn (array $l): string => $l['detail']['competence'] . ':' . $l['detail']['source'] . ':'
+				. $l['amountCents'], $release) === ['2026-06:imported:25000', '2026-07:calculated:100000',
+				'2026-08:calculated:50000', '2026-09:calculated:30000']
+			&& ($cpf['frraCents'] ?? null) === 100000 && ($cpf['annualFrraCents'] ?? null) === 305000
+			&& ($cpf['grossCents'] ?? null) === 1200000 - 240000 - 100000
+			&& ($cpf['taxableCents'] ?? null) === $cpf['grossCents'] + 305000
+			&& [$cpf['taxYear'] ?? null, $cpf['taxMonth'] ?? null] === [2026, 12]
+			&& ($cpf['netCents'] ?? null) === $cpf['grossCents'] + 305000 - $cpf['inssCents'] - $cpf['irpfCents'] + 240000
+			&& array_key_exists('annualFrraCents', $m[$afCompany] ?? []) && $m[$afCompany]['annualFrraCents'] === null && ($m[$afCompany]['netCents'] ?? null) === 100000
+			&& (array_column($v['indicators'] ?? [], 'value', 'key')['frra_release_total'] ?? null) === '305000'
+			&& in_array('frra_source_missing:2025-11', $warnings, true) && in_array('frra_source_missing:2026-05', $warnings, true)
+			&& !in_array('frra_source_missing:2026-06', $warnings, true);
+	});
+$afSettlementId = (int)($afSettlement['run']['id'] ?? 0);
+$afCpfStatement = array_column($afSettlement['members'] ?? [], null, 'memberId')[$afMember] ?? [];
+$t->checkModule('approve the settlement month', $a, $app, 'POST', $afRuns . '/' . $afSettlementId . '/approve', [], 200,
+	static fn (array $v): bool => ($v['run']['status'] ?? null) === 'approved');
+$t->checkModule('the settlement waits for the FRRA bill of every earlier month', $a, $app, 'POST',
+	$afRuns . '/' . $afSettlementId . '/publish', [], 409,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'frra_source_not_published');
+$t->checkModule('publish September', $a, $app, 'POST', $afRuns . '/' . $afSeptember . '/publish', [], 201);
+$t->checkModule('publish the settlement: the release is in the production bill, the FRRA bills count as paid', $a, $app,
+	'POST', $afRuns . '/' . $afSettlementId . '/publish', [], 201,
+	static function (array $v) use ($afCpf, $afCpfStatement): bool {
+		$bills = array_column($v['bills'] ?? [], null, 'number');
+		$pdc = $bills['PDC_' . $afCpf . '-2026-11'] ?? [];
+		return ($v['status'] ?? null) === 'published'
+			&& array_column($v['bills'] ?? [], 'kind') === ['production', 'production', 'inss', 'irpf']
+			&& ($pdc['totalCents'] ?? null) === ($afCpfStatement['netCents'] ?? 0) - 100000 - 50000 - 30000
+			&& ($pdc['withheldCents'] ?? null) === ($afCpfStatement['inssCents'] ?? 0) + ($afCpfStatement['irpfCents'] ?? 0);
+	});
+$t->checkModule('a month whose FRRA bill the settlement counts as paid cannot be unpublished', $a, $app, 'POST',
+	$afRuns . '/' . $afJuly . '/unpublish', ['reason' => 'Synthetic redo'], 409,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'frra_year_settled');
 $t->finish();

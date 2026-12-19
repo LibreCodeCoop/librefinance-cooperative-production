@@ -72,6 +72,24 @@ final class MemberSettlementTest extends TestCase {
 		self::assertSame(349030, $result->netCents);
 	}
 
+	/**
+	 * Legacy AnnualFrraSettlementTest::testExistingTaxEngineUsesAnnualRemunerationWithoutChangingRateio
+	 * (Values::applyAnnualFrra): base 12000.00 worked in October 2026, liquid discount 250.00, advance
+	 * 1000.00, 4000.00 released, 62.50 capital, paid on 2026-12-10, real INSS/IRPF tables.
+	 */
+	public function testLegacyAnnualFrraVector(): void {
+		$result = (new MemberSettlement())->settle(new SettlementInput(
+			taxId: '00000000191', baseCents: 1200000, workYear: 2026, workMonth: 10, liquidDiscountCents: 25000,
+			advancesCents: [100000], annualFrraPaymentCents: 400000, capitalDeductionCents: 6250,
+			taxYear: 2026, taxMonth: 12,
+		));
+		self::assertSame([240000, 100000, 860000, 1260000, 169511, 209011, 990228], [
+			$result->allowanceCents, $result->frraCents, $result->grossCents, $result->taxableGrossCents,
+			$result->inssCents, $result->irpfCents, $result->netCents,
+		]);
+		self::assertSame([2026, 12], [$result->taxYear, $result->taxMonth]);
+	}
+
 	public function testLockedFrraIsNotRecalculated(): void {
 		$result = (new MemberSettlement(self::flatTaxes()))->settle(new SettlementInput(
 			taxId: '00000000191', baseCents: 1200000, workYear: 2026, workMonth: 9, lockedFrraCents: 99999,

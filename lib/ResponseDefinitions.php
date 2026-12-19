@@ -289,6 +289,7 @@ namespace OCA\LibreFinanceCooperativeProduction;
  *     liquidDiscountCents: ?int,
  *     advancesCents: ?int,
  *     capitalCents: int,
+ *     annualFrraCents: ?int,
  *     discountsCents: int,
  *     netCents: int,
  *     transferCents: ?int,
