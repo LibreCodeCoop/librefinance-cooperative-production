@@ -1377,7 +1377,7 @@ $afSettlement = $t->checkModule('October releases the year\'s FRRA reserve, taxe
 			&& ($cpf['taxableCents'] ?? null) === $cpf['grossCents'] + 305000
 			&& [$cpf['taxYear'] ?? null, $cpf['taxMonth'] ?? null] === [2026, 12]
 			&& ($cpf['netCents'] ?? null) === $cpf['grossCents'] + 305000 - $cpf['inssCents'] - $cpf['irpfCents'] + 240000
-			&& ($m[$afCompany]['annualFrraCents'] ?? 'x') === null && ($m[$afCompany]['netCents'] ?? null) === 100000
+			&& array_key_exists('annualFrraCents', $m[$afCompany] ?? []) && $m[$afCompany]['annualFrraCents'] === null && ($m[$afCompany]['netCents'] ?? null) === 100000
 			&& (array_column($v['indicators'] ?? [], 'value', 'key')['frra_release_total'] ?? null) === '305000'
 			&& in_array('frra_source_missing:2025-11', $warnings, true) && in_array('frra_source_missing:2026-05', $warnings, true)
 			&& !in_array('frra_source_missing:2026-06', $warnings, true);
