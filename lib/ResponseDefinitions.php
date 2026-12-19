@@ -10,7 +10,7 @@ namespace OCA\LibreFinanceCooperativeProduction;
 /**
  * Native OpenAPI response types of the cooperative production module.
  *
- * @psalm-type LibreFinanceCooperativeProductionError = array{error: string}
+ * @psalm-type LibreFinanceCooperativeProductionError = array{error: string, message?: string}
  *
  * @psalm-type LibreFinanceCooperativeProductionSettings = array{
  *     configured: bool,
@@ -361,6 +361,48 @@ namespace OCA\LibreFinanceCooperativeProduction;
  * @psalm-type LibreFinanceCooperativeProductionPublicationList = array{
  *     runId: int,
  *     publications: list<LibreFinanceCooperativeProductionPublication>,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionCapitalRetentionSettings = array{
+ *     configured: bool,
+ *     debitAccountId: ?int,
+ *     creditAccountId: ?int,
+ *     updatedBy: ?string,
+ *     updatedAt: ?int,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionCapitalRetentionEntry = array{
+ *     seq: int,
+ *     memberId: int,
+ *     contactId: int,
+ *     capitalCents: int,
+ *     date: string,
+ *     journalId: ?int,
+ *     reversalJournalId: ?int,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionCapitalRetention = array{
+ *     id: int,
+ *     runId: int,
+ *     competence: string,
+ *     revision: int,
+ *     idempotencyKey: string,
+ *     status: 'pending'|'posted'|'voided',
+ *     debitAccountId: int,
+ *     creditAccountId: int,
+ *     totalCents: int,
+ *     createdBy: string,
+ *     createdAt: int,
+ *     postedAt: ?int,
+ *     voidedBy: ?string,
+ *     voidedAt: ?int,
+ *     voidReason: ?string,
+ *     entries: list<LibreFinanceCooperativeProductionCapitalRetentionEntry>,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionCapitalRetentionList = array{
+ *     runId: int,
+ *     retentions: list<LibreFinanceCooperativeProductionCapitalRetention>,
  * }
  */
 final class ResponseDefinitions {

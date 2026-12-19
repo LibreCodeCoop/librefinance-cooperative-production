@@ -14,6 +14,9 @@ module marker (`createdByModule`).
 Legacy references are to the `producao-cooperativista` sources (`src/`), LibreCode profile:
 `Service/Cooperative/LibreCode/LibreCodeAkauntingPublisher.php::publish()` (`:57-160`).
 
+The capital retained from the members is not part of the bills; it is recorded separately as journals, see
+[CAPITAL-RETENTION.md](CAPITAL-RETENTION.md).
+
 ## Settings
 
 `GET`, `PUT /settings/publication` (stored with the production settings in `lfcp_settings`; save the
@@ -127,7 +130,7 @@ competence (the same run again, or a superseding run) takes the next revision an
 | One INSS+IRRF bill to one contact, numbered by due date (`INSS_IRRF_<YYYY-MM-DD>`, `ADocument.php:136`) | One bill per tax and government contact, numbered by revenue month (a due date shared by two late publications would collide) |
 | Business days skip Brazilian national holidays (`br-national`) | Monday to Friday only (no holiday calendar in the module) |
 | Discounts as separate items (`Desconto líquido` per discount bill, `Adiantamento` per advance, capital social) | Two negative lines: the capital part (`Integralização de cota parte`) and the rest of the other discounts (liquid discounts and advances are not read by runs yet) |
-| Capital social retained on the PDC | Recorded on the bill line only: **open item**, posting the capital integralization to the member's equity (`lf_member_equity`) is a follow-up |
+| Capital social retained on the PDC | Recorded on the bill line; posted separately as retained capital to regularise ([CAPITAL-RETENTION.md](CAPITAL-RETENTION.md)) |
 | Company taxes on customer invoices (`IrpfRetidoNaNota`, `Cofins`, `Pis`, `Iss`, `:121-159`) and contact creation in Akaunting (`CooperadoContactRegistry`) | Not part of a run: not published; members are linked to existing LibreFinance contacts |
 | Bills of a CNPJ member (`> 11` digits) skip FRRA and withholding | Same (the run statements carry none) |
 

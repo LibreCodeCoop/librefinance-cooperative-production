@@ -226,6 +226,19 @@ namespace OCA\LibreFinance\PublicAPI {
 			public function voidModuleBills(int $spaceId, string $moduleId, string $idempotencyKey, string $reason): array {
 				throw new \LogicException('stub: use a test double');
 			}
+
+			/**
+			 * @param list<array<string, mixed>> $journals
+			 * @return array{replayed: bool, currency: string, journals: list<array<string, mixed>>}
+			 */
+			public function postModuleJournals(int $spaceId, string $moduleId, string $idempotencyKey, array $journals): array {
+				throw new \LogicException('stub: use a test double');
+			}
+
+			/** @return array{journals: list<array<string, mixed>>} */
+			public function voidModuleJournals(int $spaceId, string $moduleId, string $idempotencyKey, string $reason): array {
+				throw new \LogicException('stub: use a test double');
+			}
 		}
 	}
 }

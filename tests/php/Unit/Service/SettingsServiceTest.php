@@ -58,6 +58,25 @@ final class SettingsServiceTest extends DatabaseTestCase {
 		self::assertSame([C::CAPITAL], $saved['capitalCategoryIds']);
 	}
 
+	public function testRolesNeedTheCoreReadApiOnlyWhenTwoRolesAreGiven(): void {
+		$finance = $this->createMock(FinanceApi::class);
+		$finance->expects(self::never())->method('categoryTree');
+		$time = $this->createStub(ITimeFactory::class);
+		$time->method('getTime')->willReturn(1775000000);
+		$service = new SettingsService($this->db(), $finance, $time, false);
+		try {
+			$service->save(self::SPACE, new ModuleSettings(productionCategoryIds: [C::INCOME_ROOT]), 'synthetic-manager',
+				new CategoryRoles(capitalCategoryIds: [C::CAPITAL]));
+			self::fail('expected core_read_api_unavailable');
+		} catch (DomainException $e) {
+			self::assertSame('core_read_api_unavailable', $e->getMessage());
+		}
+		self::assertArrayNotHasKey('lfcp_settings', $this->tables);
+		// A single role needs no tree read and is saved.
+		$saved = $service->save(self::SPACE, new ModuleSettings(productionCategoryIds: [C::INCOME_ROOT]), 'synthetic-manager');
+		self::assertSame([C::INCOME_ROOT], $saved['productionCategoryIds']);
+	}
+
 	public function testPublicationSettingsAreStoredWithTheProductionSettings(): void {
 		$finance = $this->createMock(FinanceApi::class);
 		$checked = [];

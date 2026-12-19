@@ -78,9 +78,22 @@ A run calculates one worked competence from the revenue month's LibreFinance dat
 
 See [docs/PUBLICATION.md](docs/PUBLICATION.md) for the bills, numbering, dates, recovery and deviations from the legacy publisher. Publication needs the core bill API (`FinanceApi::createModuleBills`, `voidModuleBills`); with an older core it answers `422 core_bill_api_unavailable`.
 
+## Capital retention
+
+| Route | Purpose |
+| --- | --- |
+| `GET`, `PUT /settings/capital-retention` | Accounts debited (`debitAccountId`) and credited (`creditAccountId`) with each member's retained capital |
+| `POST /runs/{runId}/capital-retention` | Post one journal per member with retained capital of an approved (calculated or imported) run, idempotently (`201`, then `200`) |
+| `POST /runs/{runId}/capital-retention/void` | Reverse those journals (`reason` required) |
+| `GET /runs/{runId}/capital-retention` | The run's retentions and their journals |
+
+See [docs/CAPITAL-RETENTION.md](docs/CAPITAL-RETENTION.md). The entry changes neither the run, cash, bank balances nor the members' capital positions. It needs the core journal API (`FinanceApi::postModuleJournals`, `voidModuleJournals`); with an older core it answers `422 core_journal_api_unavailable`.
+
 The runs need the LibreFinance core read API for modules (`FinanceApi::cashEvents`, `documents`, `categoryTree`); with an older core, calculation answers `422 core_read_api_unavailable`.
 
 ## Upgrade notes
+
+- 0.6.0: adds the capital retention settings and the table `lfcp_capital_retentions`; nothing is posted until the accounts are configured and a retention is requested.
 
 - 0.5.0: document overrides are refused (`competence_closed`) whenever the document's effective month (its competence, else its due month) is an approved revenue month, also when the competence does not change (for example `include_pending` on an unpaid document of an approved month).
 
@@ -89,6 +102,20 @@ The runs need the LibreFinance core read API for modules (`FinanceApi::cashEvent
 ## Requirements
 
 Nextcloud 35–36, PHP 8.3–8.5 with `bcmath`, and the LibreFinance core app.
+
+## Installation
+
+The app needs its PHP dependencies (`librecodecoop/impostos`, the INSS and IRPF tables) in its `vendor/` directory. A release package already contains them; build one with `make appstore` (`build/artifacts/librefinance_coop_production.tar.gz`: the app with `composer install --no-dev`, without tests and development tools) and extract it into a Nextcloud apps directory.
+
+From a git checkout, install the dependencies before enabling the app:
+
+```sh
+cd apps/librefinance_coop_production   # or custom_apps/
+composer install --no-dev
+occ app:enable librefinance_coop_production
+```
+
+Without `vendor/` the app still loads, but the Nextcloud setup check (administration overview, `occ setupchecks`) reports the missing packages and a calculation answers `500 {error: module_dependencies_missing, message}` instead of failing with a fatal error.
 
 ## Development
 

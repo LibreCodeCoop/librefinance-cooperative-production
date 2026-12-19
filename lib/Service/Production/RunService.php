@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace OCA\LibreFinanceCooperativeProduction\Service\Production;
 
 use DomainException;
+use OCA\LibreFinanceCooperativeProduction\AppInfo\Dependencies;
 use OCA\LibreFinanceCooperativeProduction\Domain\Calculation\CompetenceCalculator;
 use OCA\LibreFinanceCooperativeProduction\Domain\Calculation\CompetenceResult;
 use OCA\LibreFinanceCooperativeProduction\Domain\Member\Competence;
@@ -68,6 +69,8 @@ final class RunService {
 	 * @return array{created: bool, run: LibreFinanceCooperativeProductionRunDetail}
 	 */
 	public function calculate(int $spaceId, string $competence, string $uid): array {
+		// The payroll taxes need librecodecoop/impostos: a package without it never records a blocked run.
+		Dependencies::require();
 		$assembled = $this->assembler->assemble($spaceId, $competence);
 		$competence = $assembled['competence'];
 		$same = $this->sameInputs($spaceId, $competence, $assembled['hash']);

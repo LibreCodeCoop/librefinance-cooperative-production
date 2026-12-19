@@ -62,7 +62,7 @@ final class RunController extends ModuleApiController {
 	 *
 	 * @param int $spaceId Workspace identifier
 	 * @param string $competence Worked competence YYYY-MM
-	 * @return JSONResponse<Http::STATUS_OK|Http::STATUS_CREATED, LibreFinanceCooperativeProductionRunDetail, array{}>|JSONResponse<Http::STATUS_UNAUTHORIZED|Http::STATUS_FORBIDDEN|Http::STATUS_NOT_FOUND|Http::STATUS_UNPROCESSABLE_ENTITY, LibreFinanceCooperativeProductionError, array{}>
+	 * @return JSONResponse<Http::STATUS_OK|Http::STATUS_CREATED, LibreFinanceCooperativeProductionRunDetail, array{}>|JSONResponse<Http::STATUS_UNAUTHORIZED|Http::STATUS_FORBIDDEN|Http::STATUS_NOT_FOUND|Http::STATUS_UNPROCESSABLE_ENTITY|Http::STATUS_INTERNAL_SERVER_ERROR, LibreFinanceCooperativeProductionError, array{}>
 	 *
 	 * 200: Same inputs as an existing run; that run with its memory
 	 * 201: New run (calculated or blocked) with its memory
@@ -70,6 +70,7 @@ final class RunController extends ModuleApiController {
 	 * 403: Manager role required, module or a LibreFinance capability disabled
 	 * 404: Workspace or module not found
 	 * 422: Invalid competence or LibreFinance read API unavailable (core_read_api_unavailable)
+	 * 500: The app's PHP dependencies are not installed (module_dependencies_missing, with a fixed message)
 	 */
 	#[OpenAPI(scope: OpenAPI::SCOPE_DEFAULT)]
 	#[NoAdminRequired]

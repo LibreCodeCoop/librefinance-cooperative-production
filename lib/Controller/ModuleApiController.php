@@ -10,6 +10,7 @@ namespace OCA\LibreFinanceCooperativeProduction\Controller;
 use DomainException;
 use OCA\LibreFinance\PublicAPI\FinanceApi;
 use OCA\LibreFinanceCooperativeProduction\AppInfo\Application;
+use OCA\LibreFinanceCooperativeProduction\AppInfo\Dependencies;
 use OCA\LibreFinanceCooperativeProduction\Domain\Hours\ImportErrors;
 use OCP\AppFramework\Controller;
 use OCP\AppFramework\Http\JSONResponse;
@@ -47,7 +48,8 @@ abstract class ModuleApiController extends Controller {
 			return new JSONResponse(['error' => $e->getMessage(), 'errors' => $e->errors], 422);
 		} catch (DomainException $e) {
 			$code = $e->getMessage();
-			return new JSONResponse(['error' => $code], self::status($code));
+			return new JSONResponse($code === Dependencies::ERROR ? ['error' => $code, 'message' => Dependencies::MESSAGE]
+				: ['error' => $code], self::status($code));
 		}
 	}
 
@@ -57,13 +59,15 @@ abstract class ModuleApiController extends Controller {
 			'permission_denied', 'module_disabled' => 403,
 			'space_not_found', 'module_not_found', 'contact_not_found', 'category_not_found',
 			'member_not_found', 'member_version_not_found', 'mapping_not_found', 'run_not_found',
-			'override_not_found', 'publication_not_found', 'invoice_not_found' => 404,
+			'override_not_found', 'publication_not_found', 'invoice_not_found', 'capital_retention_not_found',
+			'account_not_found', 'module_journals_not_found' => 404,
 			'member_conflict', 'version_not_after_latest', 'concurrent_change', 'competence_closed',
 			'kimai_user_conflict', 'run_blocked', 'run_already_approved', 'run_superseded', 'inputs_changed',
 			'competence_already_approved', 'import_conflict', 'over_appropriated', 'run_not_approved', 'run_imported',
 			'competence_already_published', 'idempotency_conflict', 'invoice_number_conflict', 'fiscal_period_closed',
 			'invoice_not_cancellable', 'invoice_has_dependents', 'tax_year_boundary',
-			'frra_annual_settlement' => 409,
+			'frra_annual_settlement', 'competence_already_retained', 'account_reference_busy' => 409,
+			Dependencies::ERROR => 500,
 			'kimai_request_failed', 'kimai_unauthorized', 'kimai_invalid_response', 'kimai_too_many_pages' => 502,
 			default => 422,
 		};
