@@ -1,0 +1,69 @@
+<!--
+SPDX-FileCopyrightText: 2026 LibreCode Coop and contributors
+SPDX-License-Identifier: AGPL-3.0-or-later
+-->
+# Production providers
+
+The module is the core of cooperative production: members and their terms,
+runs (calculate, approve, supersede), the settlement of each member (INSS,
+IRPF, FRRA, allowance, capital, liquid discounts and advances), the annual
+FRRA and the publication. How a cooperative obtains each member's
+production of a month is a **production model**; other apps can add models,
+hours sources and settings screens through the PHP API in
+`lib/PublicAPI` (namespace `OCA\LibreFinanceCooperativeProduction\PublicAPI`).
+
+## Registering
+
+Listen to `RegisterProductionProvidersEvent` in the app's `register()`:
+
+```php
+$context->registerEventListener(RegisterProductionProvidersEvent::class, MyProvidersListener::class);
+```
+
+and in the listener call `registerModel()`, `registerHoursSource()` or
+`registerSettings()`. The module dispatches the event at most once per
+request; the first registration of an id wins.
+
+## Production model
+
+`ProductionModel` (contract version `ProductionModel::CONTRACT_VERSION`, 1):
+
+| Method | Called |
+| --- | --- |
+| `id()` | The value of the workspace setting `productionModel` that selects it |
+| `kernelVersion()` | Stored on every run it calculates |
+| `assemble(ProductionContext, competence)` | On every calculation and again at approval; returns a `ProductionInput` |
+| `calculate(ProductionContext, ProductionInput)` | Only when the input has no blockers; returns a `ProductionOutcome` |
+| `approvalDigest(ProductionContext, competence)` | At approval, under the competence lock, compared with `ProductionInput::$approvalDigest` (`inputs_changed` when it differs) |
+| `assertApprovable(ProductionContext, runId)` | At approval, under the lock; a `DomainException` refuses it with its message |
+
+The module adds to the input the annual FRRA release lines of the
+settlement month, hashes `hashHead`, the lines, blockers and warnings,
+`hashTail` and the FRRA sources (the run's `inputHash`: equal inputs return
+the same run), settles each member of the outcome with the member terms of
+the input and stores the outcome's memory followed by `distributed_total`,
+`capital_total` and, when a member has any, `liquid_discount_total` and
+`advances_total`. A `DomainException` of `calculate()` stores a blocked run.
+
+A model reads only through `ProductionContext` (workspace settings, member
+terms of the competence, imported hours, and the LibreFinance core readers
+with the module's id, after the module gate); it never writes. A workspace
+whose model has no provider (app missing or disabled, or written for
+another contract version) gets blocked runs: `production_model_unavailable`.
+
+The module registers its own `valued_entries` model this way
+(`ValuedEntriesModel`, see [PRODUCTION-ENTRIES.md](PRODUCTION-ENTRIES.md)).
+`revenue_distribution` is still built into the module.
+
+## Hours sources and settings screens
+
+`WorkHoursSource` (hours per member and client contact of a competence)
+and `SettingsContribution` (screens an app adds) can be registered already;
+the module does not use them yet.
+
+## Gate
+
+`ProductionGate::require($spaceId)` applies the module's access rule (the
+LibreFinance module gate of this module with the manager role, and a
+signed-in user) and returns the user ID. Routes of extending apps call it
+before any work.
