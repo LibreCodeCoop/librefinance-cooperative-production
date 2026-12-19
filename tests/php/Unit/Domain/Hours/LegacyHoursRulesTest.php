@@ -117,6 +117,17 @@ final class LegacyHoursRulesTest extends TestCase {
 		self::assertSame([50 => 12 * self::H, 51 => 6 * self::H], $contracts);
 	}
 
+	/** *_general_ci compares uppercase weights: "_" (0x5F) sorts after letters, so "aab" < "a_b". */
+	public function testAliasOrderFollowsUppercaseCollationWeights(): void {
+		$entries = self::entries([
+			KimaiTimesheetMapperTest::sheet(1, 10, 100, 1000, 1 * self::H),
+			KimaiTimesheetMapperTest::sheet(2, 11, 104, 1000, 1 * self::H),
+		], [10 => 'a_b', 11 => 'aab']);
+		$contracts = LegacyHoursRules::contracts($entries, self::INTERNAL,
+			[100 => 3 * self::H, 104 => 7 * self::H], [1000 => 0]);
+		self::assertSame([50 => 7 * self::H], $contracts);
+	}
+
 	public function testFirstUserWithSeveralProjectsAndSeveralKimaiCustomers(): void {
 		$entries = self::entries([
 			KimaiTimesheetMapperTest::sheet(1, 10, 107, 1001, 1 * self::H),

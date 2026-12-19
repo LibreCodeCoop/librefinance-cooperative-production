@@ -88,8 +88,10 @@ final class LegacyHoursRules {
 	 * customer ID (legacy rows ordered by c.id, keyed by customer reference).
 	 * Within that customer, the first row is the user with the smallest alias
 	 * (case-insensitive; ties by user ID). The MariaDB *_general_ci collation
-	 * of the legacy is approximated with mb_strtolower and byte order: equal
-	 * for ASCII aliases, but accented aliases may sort differently (the
+	 * of the legacy compares uppercase weights, so it is approximated with
+	 * mb_strtoupper and byte order: equal for ASCII aliases (including
+	 * "_" and other symbols between "Z" and "a"), but accented aliases may
+	 * sort differently (the
 	 * collation also folds accents; see docs/CALCULATION.md). When that
 	 * user worked projects of different contracts the legacy order is
 	 * undefined (rows grouped by contract, not ordered by it); the lowest
@@ -109,7 +111,7 @@ final class LegacyHoursRules {
 				continue;
 			}
 			$workedByProject[$e['projectId']] = ($workedByProject[$e['projectId']] ?? 0) + $e['seconds'];
-			$key = [$e['kimaiCustomerId'], mb_strtolower($e['userAlias']), $e['userId'], $e['projectId']];
+			$key = [$e['kimaiCustomerId'], mb_strtoupper($e['userAlias']), $e['userId'], $e['projectId']];
 			if (!isset($first[$e['contactId']]) || self::before($key, $first[$e['contactId']])) {
 				$first[$e['contactId']] = $key;
 			}

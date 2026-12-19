@@ -88,7 +88,7 @@ Deviations from the legacy (intended):
 | Rule | Legacy | Here |
 | --- | --- | --- |
 | Entry that begins in the month and ends after its last second (crosses the month end) | dropped: every hours query requires `t.begin >= first day` and `t.end <= last day 23:59:59` (lines 248-249, 270-271, 364-365, 391-392), so the hours are lost in both months | counted whole in the competence of its begin (`KimaiTimesheetMapper`) |
-| Ordering of user aliases for the customer's first row | MariaDB `ORDER BY` with the table's case-insensitive collation (`*_general_ci`: case- and accent-insensitive weights) | `mb_strtolower` then byte order (`strcmp`), ties by user ID (`LegacyHoursRules::contracts`): same order for ASCII aliases; aliases that differ only by accents or by letters the collation folds differently may sort differently |
+| Ordering of user aliases for the customer's first row | MariaDB `ORDER BY` with the table's case-insensitive collation (`*_general_ci`: case- and accent-insensitive weights) | `mb_strtoupper` (the collation compares uppercase weights) then byte order (`strcmp`), ties by user ID (`LegacyHoursRules::contracts`): same order for ASCII aliases, symbols such as `_` included; aliases that differ only by accents or by letters the collation folds differently may sort differently |
 
 Open for the calculation slice (slice 5):
 
