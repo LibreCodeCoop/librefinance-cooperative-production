@@ -55,14 +55,14 @@ final class OverrideController extends ModuleApiController {
 	/**
 	 * Create or replace the production override of a LibreFinance cash event or document
 	 *
-	 * Holds the legacy Akaunting fields the core has no column for. A cash event (payment or standalone journal) counts in the month of its booking date, a document without payment in its due month, unless the override sets the financial competence (at most 3 months away from that date). An entry an approved run read cannot be overridden any more.
+	 * Holds the legacy Akaunting fields the core has no column for. A cash event (payment or standalone journal) counts in the month of its booking date, a document without payment in its due month, unless the override sets the financial competence (at most 3 months away from that date). An entry an approved run read cannot be overridden any more, and a competence cannot be set, changed or cleared when the old, the new or the entry's own month is the revenue month of an approved run; an override that only says distinct is always allowed.
 	 *
 	 * @param int $spaceId Workspace identifier
 	 * @param string $entityKind event (a cash event key from FinanceApi::cashEvents) or document (a LibreFinance invoice or bill id)
 	 * @param string $entityKey alloc:<id>, hist:<id> or journal:<id> for an event; the document id for a document
 	 * @param ?string $competence Financial competence YYYY-MM (transaction_of_month)
 	 * @param ?string $discountPercent Fixed administrative discount percent, decimal above 0 up to 100 (discount_percentage)
-	 * @param ?string $treatment include_pending (customer invoice counted even if unpaid; documents only) or ignore (never counted)
+	 * @param ?string $treatment include_pending (customer invoice counted even if unpaid; documents only), ignore (never counted) or distinct (a possible duplicate cash pairing of the entry is distinct money: the pairing is acknowledged, counting unchanged)
 	 * @param ?int $customerContactId Contract customer of the entry (customer reference of a standalone journal or a bill), a contact of the workspace (inactive and historical contacts accepted)
 	 * @return JSONResponse<Http::STATUS_OK, LibreFinanceCooperativeProductionOverride, array{}>|JSONResponse<Http::STATUS_UNAUTHORIZED|Http::STATUS_FORBIDDEN|Http::STATUS_NOT_FOUND|Http::STATUS_CONFLICT|Http::STATUS_UNPROCESSABLE_ENTITY, LibreFinanceCooperativeProductionError, array{}>
 	 *
@@ -70,7 +70,7 @@ final class OverrideController extends ModuleApiController {
 	 * 401: Authentication required
 	 * 403: Manager role required or module disabled
 	 * 404: Workspace, module or customer contact not found
-	 * 409: Concurrent first save, or an approved run read the entry or has the competence as revenue month (competence_closed)
+	 * 409: Concurrent change, or an approved run read the entry or has the old, new or natural month as revenue month (competence_closed)
 	 * 422: Invalid kind, key, competence, discount, treatment or an empty override
 	 */
 	#[OpenAPI(scope: OpenAPI::SCOPE_DEFAULT)]
@@ -85,14 +85,18 @@ final class OverrideController extends ModuleApiController {
 	/**
 	 * Remove a production override
 	 *
+	 * Refused like a save (competence_closed) when an approved run read the entry or its competence leaves or returns to an approved revenue month; an override that only says distinct can always be removed.
+	 *
 	 * @param int $spaceId Workspace identifier
 	 * @param int $overrideId Override identifier
-	 * @return JSONResponse<Http::STATUS_OK, array{deleted: bool}, array{}>|JSONResponse<Http::STATUS_UNAUTHORIZED|Http::STATUS_FORBIDDEN|Http::STATUS_NOT_FOUND, LibreFinanceCooperativeProductionError, array{}>
+	 * @return JSONResponse<Http::STATUS_OK, array{deleted: bool}, array{}>|JSONResponse<Http::STATUS_UNAUTHORIZED|Http::STATUS_FORBIDDEN|Http::STATUS_NOT_FOUND|Http::STATUS_CONFLICT|Http::STATUS_UNPROCESSABLE_ENTITY, LibreFinanceCooperativeProductionError, array{}>
 	 *
 	 * 200: Override removed
 	 * 401: Authentication required
 	 * 403: Manager role required or module disabled
 	 * 404: Workspace, module or override not found
+	 * 409: An approved run read the entry or closes its month (competence_closed), or concurrent change
+	 * 422: The core read API for modules is unavailable (core_read_api_unavailable)
 	 */
 	#[OpenAPI(scope: OpenAPI::SCOPE_DEFAULT)]
 	#[NoAdminRequired]

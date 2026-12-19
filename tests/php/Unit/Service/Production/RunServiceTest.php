@@ -132,9 +132,9 @@ final class RunServiceTest extends DatabaseTestCase {
 		$this->hours = new HoursService($db, $finance, $time, $members, new CustomerMappingService($db, $finance, $time),
 			new KimaiSettingsService($db, $this->createStub(ICredentialsManager::class), $time),
 			new KimaiClient($this->createStub(IClientService::class)), $settings, $this->repository);
-		$assembler = new InputAssembler($finance, $settings, new OverrideService($db, $finance, $time, $this->repository), $members,
-			$this->hours, $this->repository);
-		return new RunService($db, $time, $assembler, $this->repository);
+		$overrides = new OverrideService($db, $finance, $time, $this->repository);
+		$assembler = new InputAssembler($finance, $settings, $overrides, $members, $this->hours, $this->repository);
+		return new RunService($db, $time, $assembler, $this->repository, $overrides);
 	}
 
 	/** @param array<string, mixed> $detail @return array<int, array<string, mixed>> */
@@ -383,6 +383,142 @@ final class RunServiceTest extends DatabaseTestCase {
 		self::assertSame('2026-06', $overrides->save(self::SPACE, 'event', 'journal:55', '2026-06', null, null, null, 'x')['competence']);
 	}
 
+	private function overrideService(): OverrideService {
+		$db = $this->db();
+		$time = $this->createStub(ITimeFactory::class);
+		$time->method('getTime')->willReturn(1775000000);
+		return new OverrideService($db, $this->finance(), $time, $this->repository);
+	}
+
+	/** @param array<string, mixed> $values */
+	private function overrideRow(int $id, string $kind, string $key, array $values): void {
+		$this->tables['lfcp_overrides'][] = $values + ['id' => $id, 'space_id' => self::SPACE, 'entity_kind' => $kind,
+			'entity_key' => $key, 'competence' => null, 'discount_percent' => null, 'treatment' => null,
+			'customer_contact_id' => null, 'updated_by' => 'synthetic-manager', 'updated_at' => 1767225600];
+	}
+
+	public function testDeletingAnOverrideOfAnApprovedRunIsRefused(): void {
+		$service = $this->service();
+		$id = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run']['run']['id'];
+		$service->approve(self::SPACE, $id, false, 'synthetic-approver');
+		$overrides = $this->overrideService();
+		// Override 1 (customer of journal:3) was read by the approved run: removing it would change it.
+		$this->expectDomain('competence_closed', fn () => $overrides->delete(self::SPACE, 1));
+		self::assertSame([1], array_column($this->tables['lfcp_overrides'], 'id'));
+		// An override no approved run read, outside the approved month, can be removed.
+		$open = $overrides->save(self::SPACE, 'event', 'journal:55', '2026-06', null, null, null, 'x');
+		$overrides->delete(self::SPACE, $open['id']);
+		self::assertSame([1], array_column($this->tables['lfcp_overrides'], 'id'));
+		$this->expectDomain('override_not_found', fn () => $overrides->delete(self::SPACE, $open['id']));
+		// Saves and deletes hold the workspace lock in a transaction.
+		self::assertSame($this->transactions['begin'], $this->transactions['commit'] + $this->transactions['rollBack']);
+		self::assertNotSame([], array_filter($this->writesTo('lfcp_closings'),
+			static fn (array $w): bool => ($w['where']['competence'] ?? null) === RunRepository::SPACE_LOCK));
+	}
+
+	public function testDistinctIsAllowedOnEntriesOfAnApprovedRun(): void {
+		$service = $this->service();
+		$id = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run']['run']['id'];
+		$service->approve(self::SPACE, $id, false, 'synthetic-approver');
+		$overrides = $this->overrideService();
+		// alloc:1 and document 1 were read by the approved run; 'distinct' changes no counting.
+		$event = $overrides->save(self::SPACE, 'event', 'alloc:1', null, null, 'distinct', null, 'x');
+		$document = $overrides->save(self::SPACE, 'document', '1', null, null, 'distinct', null, 'x');
+		self::assertSame(['distinct', 'distinct'], [$event['treatment'], $document['treatment']]);
+		// Replacing it with anything that counts is refused; removing it is fine.
+		$this->expectDomain('competence_closed', fn () => $overrides->save(self::SPACE, 'event', 'alloc:1', null, null,
+			'ignore', null, 'x'));
+		// Replacing a counting override (journal:3's customer) by 'distinct' would drop the customer: refused.
+		$this->expectDomain('competence_closed', fn () => $overrides->save(self::SPACE, 'event', 'journal:3', null, null,
+			'distinct', null, 'x'));
+		$overrides->delete(self::SPACE, $event['id']);
+		$overrides->delete(self::SPACE, $document['id']);
+		self::assertSame([1], array_column($this->tables['lfcp_overrides'], 'id'));
+	}
+
+	public function testCompetenceOfAnApprovedMonthCannotMove(): void {
+		// Document 2 is a draft due in April (an excluded line, not read); journal:56 is booked in April but
+		// was moved to June before the approval; journal:57 has an override into April that was not read.
+		$this->documents[] = C::document(2, 'invoice', C::SERVICES, '2026-04-20', 10000, 0, 'draft');
+		$this->events[] = C::event('journal:56', '2026-04-21', 'in', 10000, null, C::OTHER_INCOME);
+		$this->overrideRow(2, 'event', 'journal:56', ['competence' => '2026-06']);
+		$service = $this->service();
+		$run = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run'];
+		self::assertSame('calculated', $run['run']['status'], json_encode($run['run']['blockers']));
+		$service->approve(self::SPACE, $run['run']['id'], false, 'synthetic-approver');
+		$this->overrideRow(3, 'event', 'journal:57', ['competence' => '2026-04']);
+		$overrides = $this->overrideService();
+		// A draft is not read: fields that do not move it are fine.
+		self::assertSame('7', $overrides->save(self::SPACE, 'document', '2', null, '7', null, null, 'x')['discountPercent']);
+		// Its natural month is the approved revenue month: no competence may take it out.
+		$this->expectDomain('competence_closed', fn () => $overrides->save(self::SPACE, 'document', '2', '2026-06', null,
+			null, null, 'x'));
+		// journal:56 would return to April (its booking month) when cleared or moved again.
+		$this->expectDomain('competence_closed', fn () => $overrides->delete(self::SPACE, 2));
+		$this->expectDomain('competence_closed', fn () => $overrides->save(self::SPACE, 'event', 'journal:56', null, '5',
+			null, null, 'x'));
+		$this->expectDomain('competence_closed', fn () => $overrides->save(self::SPACE, 'event', 'journal:56', '2026-07',
+			null, null, null, 'x'));
+		// Unchanged competence: other fields may change.
+		self::assertSame('5', $overrides->save(self::SPACE, 'event', 'journal:56', '2026-06', '5', null, null, 'x')['discountPercent']);
+		// journal:57's old effective month is the approved one.
+		$this->expectDomain('competence_closed', fn () => $overrides->delete(self::SPACE, 3));
+		$this->expectDomain('competence_closed', fn () => $overrides->save(self::SPACE, 'event', 'journal:57', '2026-06',
+			null, null, null, 'x'));
+	}
+
+	public function testOverrideSavedBeforeTheApprovalLockIsInputsChanged(): void {
+		$service = $this->service();
+		$id = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run']['run']['id'];
+		// An override is committed between the assembly and the approval's workspace lock.
+		$this->whenLocked(RunRepository::SPACE_LOCK, function (): void {
+			$this->overrideRow(9, 'event', 'journal:2', ['discount_percent' => '5']);
+		});
+		$this->expectDomain('inputs_changed', fn () => $service->approve(self::SPACE, $id, false, 'x'));
+		self::assertSame('calculated', $service->get(self::SPACE, $id)['run']['status']);
+	}
+
+	public function testGuardRowCreatedConcurrentlyIsNotAConflict(): void {
+		$service = $this->service();
+		$id = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run']['run']['id'];
+		$this->tables['lfcp_closings'] = [];
+		// Another writer creates the guard rows right before our insert-if-missing.
+		$this->onWrite = function (array $write): ?int {
+			if ($write['op'] === 'insertIgnore') {
+				$this->tables['lfcp_closings'][] = ['space_id' => self::SPACE, 'competence' => $write['values']['competence'],
+					'approved_run_id' => null, 'version' => 3];
+			}
+			return null;
+		};
+		self::assertSame('approved', $service->approve(self::SPACE, $id, false, 'x')['run']['status']);
+		self::assertCount(2, $this->tables['lfcp_closings']);
+	}
+
+	public function testDeadlockAndLockWaitTimeoutAreConcurrentChange(): void {
+		foreach ([\OCP\DB\Exception::REASON_DEADLOCK, \OCP\DB\Exception::REASON_LOCK_WAIT_TIMEOUT] as $reason) {
+			$this->setUp();
+			$service = $this->service();
+			$id = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run']['run']['id'];
+			$this->onWrite = static function (array $write) use ($reason): ?int {
+				if ($write['table'] === 'lfcp_closings' && $write['op'] === 'update') {
+					throw new class('synthetic lock failure', $reason) extends \OCP\DB\Exception {
+						public function __construct(string $message, private int $reason) {
+							parent::__construct($message);
+						}
+
+						public function getReason(): ?int {
+							return $this->reason;
+						}
+					};
+				}
+				return null;
+			};
+			$this->expectDomain('concurrent_change', fn () => $service->approve(self::SPACE, $id, false, 'x'));
+			self::assertSame('calculated', $service->get(self::SPACE, $id)['run']['status']);
+			$this->onWrite = null;
+		}
+	}
+
 	public function testReplayOfASupersededImportReportsItsStatus(): void {
 		$service = $this->service();
 		$import = $this->importer();
@@ -408,6 +544,27 @@ final class RunServiceTest extends DatabaseTestCase {
 		self::assertSame(['document:1' => 1500000], $this->repository->appropriated(self::SPACE, self::WORKED));
 		$run = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run'];
 		self::assertSame('500000', self::indicators($run)['total_receipts']);
+	}
+
+	public function testAppropriationAboveTheFaceExcludesWithAWarning(): void {
+		$service = $this->service();
+		// February's imported closing distributed more than invoice 1's face (20000.00), and a standalone journal.
+		$this->importer()->import(self::SPACE, 'coop-na-mao', [['competence' => '2026-02',
+			'members' => [['memberId' => 1, 'hours' => '10', 'production' => '100', 'net' => '90']],
+			'appropriations' => [['documentId' => 1, 'cents' => 2000001], ['eventKey' => 'journal:77', 'cents' => 100]]]],
+			null, null, null, 'x');
+		// The month's other money: a customer receipt journal of 20000.00.
+		$this->events[] = C::event('journal:4', '2026-04-15', 'in', 2000000, null, C::SERVICES);
+		$this->overrideRow(2, 'event', 'journal:4', ['customer_contact_id' => C::CUSTOMER]);
+		$run = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run'];
+		self::assertSame('calculated', $run['run']['status'], json_encode($run['run']['blockers']));
+		self::assertSame([['code' => 'over_appropriated_prior', 'reference' => 'document:1']], $run['run']['warnings']);
+		self::assertSame('2000000', self::indicators($run)['total_receipts']);
+		$line = array_values(array_filter($run['lines'], static fn (array $l): bool => $l['key'] === 'document:1'))[0];
+		self::assertSame(['excluded', 'already_appropriated'], [$line['kind'], $line['detail']['reason']]);
+		// The imported appropriation line of journal:77 is read by an approved run.
+		$this->expectDomain('competence_closed', fn () => $this->overrideService()->save(self::SPACE, 'event', 'journal:77',
+			null, '5', null, null, 'x'));
 	}
 
 	private function expectDomain(string $code, callable $call): void {

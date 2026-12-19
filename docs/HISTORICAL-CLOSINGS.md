@@ -49,16 +49,24 @@ Manager role (module gate). Parameters:
   already distributed, `appropriations: [{"documentId": 41, "cents":
   120000}, {"eventKey": "journal:77", "cents": 5000}]` — a LibreFinance
   document id (identity `document:<id>`) or the cash event key of a
-  standalone income journal (identity `event:<key>`), each at most once,
-  `cents` a positive integer. They are stored as receipt lines of the
-  imported run (`appropriation:<identity>`, memory `imported_appropriated`)
-  and later calculated runs of other competences never distribute those
-  cents again (the appropriation ledger). The face value is not checked at
-  import (the import does not read LibreFinance): a calculation that
-  would go beyond it blocks with `over_appropriated`.
+  standalone income journal, `journal:<id>` only (identity
+  `event:journal:<id>`; payments of a document are appropriated by its
+  document id), each at most once, `cents` a positive integer. They are
+  stored as receipt lines of the imported run (`appropriation:<identity>`,
+  memory `imported_appropriated`) and later calculated runs of other
+  competences never distribute those cents again (the appropriation
+  ledger); an override of an appropriated document or journal is refused
+  (`competence_closed`) like one of an entry a calculated approved run
+  read. The face value is not checked at import (the import does not read
+  LibreFinance): when other approved runs already distributed the face
+  value or more, a calculation excludes the receipt
+  (`already_appropriated`; above the face also the warning
+  `over_appropriated_prior`), never blocking the month for good.
 - **Concurrency**: the import checks and records the approved run of each
   competence under the same workspace lock and guard rows as an approval
-  (`409 concurrent_change` when a concurrent writer won).
+  (`409 concurrent_change` when a concurrent writer won, a deadlock or a
+  lock wait timeout); the replay check runs again under the competence's
+  lock, so a concurrent import of the same key is reported as a replay.
 
 ## Fields
 

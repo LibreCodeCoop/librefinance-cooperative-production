@@ -93,6 +93,31 @@ final class HistoricalClosingServiceTest extends DatabaseTestCase {
 		self::assertCount(2, $this->tables['lfcp_runs']);
 	}
 
+	public function testConcurrentImportOfTheSameKeyIsAReplayAfterTheLock(): void {
+		$service = $this->service();
+		$closing = [['competence' => '2025-05', 'members' => [['memberId' => 1, 'hours' => '1', 'production' => '10',
+			'net' => '10']]]];
+		$service->import(self::SPACE, 'coop-na-mao', $closing, null, null, null, 'synthetic-manager');
+		$committed = $this->tables;
+		// The same import again, while a concurrent one commits it between the pre-check and the lock.
+		$this->tables = ['lfcp_members' => $committed['lfcp_members'], 'lfcp_member_versions' => []];
+		$done = false;
+		$this->onWrite = function (array $write) use ($committed, &$done): ?int {
+			if (!$done && $write['op'] === 'update' && $write['table'] === 'lfcp_closings'
+				&& ($write['where']['competence'] ?? null) === '2025-05') {
+				$done = true;
+				$this->tables = $committed;
+			}
+			return null;
+		};
+		$again = $service->import(self::SPACE, 'coop-na-mao', $closing, null, null, null, 'synthetic-manager');
+		self::assertTrue($done);
+		self::assertFalse($again['created']);
+		self::assertSame([[true, 'approved']], array_map(static fn (array $c): array => [$c['replayed'], $c['status']],
+			$again['result']['closings']));
+		self::assertCount(1, $this->tables['lfcp_runs']);
+	}
+
 	public function testUnknownMembersRefuseEverything(): void {
 		try {
 			$this->service()->import(self::SPACE, 'coop-na-mao', [[

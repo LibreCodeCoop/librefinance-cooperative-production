@@ -154,11 +154,13 @@ final class HistoricalClosingParserTest extends TestCase {
 				['documentId' => 4, 'cents' => 1], ['documentId' => 4, 'cents' => 2], ['documentId' => 5, 'cents' => '3'],
 				['documentId' => 5, 'cents' => true], ['eventKey' => 'bank:1', 'cents' => 1],
 				['documentId' => 6, 'eventKey' => 'journal:1', 'cents' => 1], ['documentId' => 7, 'cents' => 0],
+				// Only standalone journals have an event identity: payments are appropriated by their document.
+				['eventKey' => 'alloc:1', 'cents' => 1], ['eventKey' => 'hist:1', 'cents' => 1],
 			]]]);
 			self::fail('expected errors');
 		} catch (ImportErrors $e) {
 			self::assertSame(['2:duplicate_appropriation', '3:invalid_amount', '4:invalid_amount', '5:invalid_appropriation',
-				'6:invalid_appropriation', '7:invalid_amount'],
+				'6:invalid_appropriation', '7:invalid_amount', '8:invalid_appropriation', '9:invalid_appropriation'],
 				array_map(static fn (array $x): string => $x['row'] . ':' . $x['code'], $e->errors));
 		}
 		$this->expectException(ImportErrors::class);

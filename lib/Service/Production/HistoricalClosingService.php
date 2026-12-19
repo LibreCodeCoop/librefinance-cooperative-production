@@ -13,7 +13,6 @@ use OCA\LibreFinanceCooperativeProduction\Domain\Production\HistoricalClosingPar
 use OCA\LibreFinanceCooperativeProduction\ResponseDefinitions;
 use OCA\LibreFinanceCooperativeProduction\Service\MemberService;
 use OCP\AppFramework\Utility\ITimeFactory;
-use OCP\DB\Exception as DbException;
 use OCP\IDBConnection;
 use Throwable;
 
@@ -129,6 +128,7 @@ final class HistoricalClosingService {
 		usort($new, static fn (array $a, array $b): int => strcmp($a['competence'], $b['competence']));
 
 		$now = $this->time->getTime();
+		$created = false;
 		$this->db->beginTransaction();
 		try {
 			// Same guard as RunService::approve: the workspace lock, then each
@@ -138,6 +138,12 @@ final class HistoricalClosingService {
 			}
 			foreach ($new as $plan) {
 				$closing = $this->runs->lock($spaceId, $plan['competence']);
+				// A concurrent import of the same key may have committed before the lock.
+				$existing = $this->replay($spaceId, $source, $plan);
+				if ($existing !== null) {
+					$result[] = $existing;
+					continue;
+				}
 				if ($closing['approvedRunId'] !== null) {
 					throw new DomainException('competence_already_approved');
 				}
@@ -207,19 +213,14 @@ final class HistoricalClosingService {
 				$this->runs->insertRows('lfcp_run_memory', $spaceId, $runId, $memory);
 				$result[] = ['competence' => $plan['competence'], 'externalKey' => $plan['externalKey'],
 					'runId' => $runId, 'replayed' => false, 'status' => 'approved', 'memberCount' => count($plan['rows'])];
+				$created = true;
 			}
 			$this->db->commit();
-		} catch (DbException $e) {
-			$this->db->rollBack();
-			if ($e->getReason() === DbException::REASON_UNIQUE_CONSTRAINT_VIOLATION) {
-				throw new DomainException('concurrent_change', previous: $e);
-			}
-			throw $e;
 		} catch (Throwable $e) {
 			$this->db->rollBack();
-			throw $e;
+			throw RunRepository::concurrent($e);
 		}
 		usort($result, static fn (array $a, array $b): int => strcmp($a['competence'], $b['competence']));
-		return ['created' => $new !== [], 'result' => ['source' => $source, 'closings' => $result]];
+		return ['created' => $created, 'result' => ['source' => $source, 'closings' => $result]];
 	}
 }

@@ -152,8 +152,9 @@ Overrides (`lfcp_overrides`, `PUT /overrides`) hold what the legacy kept in
 Akaunting custom fields, keyed by core ids: a cash event key (`alloc:`,
 `hist:`, `journal:`) or a document id. Fields: competence
 (`transaction_of_month`), fixed discount percent (`discount_percentage`),
-treatment `include_pending` | `ignore` (`production_treatment`) and the
-contract customer (`customer_reference`).
+treatment `include_pending` | `ignore` (`production_treatment`) or
+`distinct` (module only, one treatment per entry: acknowledges a possible duplicate cash pairing,
+below) and the contract customer (`customer_reference`).
 
 | Line | Rule | Legacy |
 | --- | --- | --- |
@@ -163,13 +164,13 @@ contract customer (`customer_reference`).
 | Expense (journal or bill payment) | customer cost (needs a customer override, else blocks `customer_cost_without_customer`), internal expense, or excluded | `getCustosPorCliente` `:663-691`, `getTotalDispendiosInternos` `:625-644`, customer reference check `:331-350` |
 | Paid customer invoice without any payment row | counted at face value in its competence (due month unless overridden) | `'invoice'` rows `:187-221`, paid only `:106-107` |
 | Expense document without any payment | counted in its competence | same `'invoice'` rows (the paid filter applies to customer invoices only) |
-| Include pending | unpaid remainder of a customer invoice: total − native allocations − imported payments (`paidMinor` + `historicalPaymentsMinor`), so payments counted in other months, or moved there by an event override, are never counted twice; without the treatment the remainder is an excluded line `document-unpaid:<id>` (reason `unpaid`) | `'invoice_forecast'` rows `:229-277` |
+| Include pending | unpaid remainder of a customer invoice: total − native allocations − imported payments (`paidMinor` + `historicalPaymentsMinor`), so payments counted in other months, or moved there by an event override, are never counted twice; without the treatment the remainder is an excluded line `document-unpaid:<id>` (reason `unpaid`) | `'invoice_forecast'` rows `Movimentacao.php:229-277` (remainder `i.amount - COALESCE(receipts.paid_amount, 0)` `:235`, receipts of the same `transaction_of_month` only `:260-269`; see Deviations) |
 | Ignore, capital, archived (deleted at source), reversed journals | never counted, listed as excluded lines with the reason | `archive = 0`, capital `:530-544` |
 | Drafts and cancelled documents of a role category | never counted, excluded lines `document-due:<id>` with reason `draft` / `cancelled` | — |
-| Possible duplicate cash | an imported document payment without a posted journal (`historical_payment`, `journalId` null) or an imported `paid` document without payment rows, paired with one standalone journal of the same direction and amount booked within 3 days (closest date, then key: deterministic), blocks every month either side counts in (`possible_duplicate_cash`, reference `<key>\|<journal key>`) until one side gets an `ignore` override (the core cannot tell them apart, `FinanceApi::cashEvents` "Known overlap") | — |
-| Foreign currency | a payment the core skipped as foreign currency (`skippedForeignCurrencyKeys`, date unknown) blocks (`foreign_currency_event`) unless an override ignores it or moves it out of the revenue month (warning `foreign_currency_event_overridden`); more skipped rows than keys listed block (`unlisted`); a currency precision other than 2, or unknown, blocks (`unsupported_currency_precision`) | — |
+| Possible duplicate cash | an imported document payment without a posted journal (`historical_payment`, `journalId` null) or an imported `paid` document without payment rows, paired with one standalone journal of the same direction and amount booked within 3 days (closest date, then key: deterministic), blocks every month either side counts in (`possible_duplicate_cash`, reference `<key>\|<journal key>`) until one side gets an `ignore` override (that side is not counted) or a `distinct` override (both are distinct money: only the pairing is suppressed, warning `duplicate_cash_acknowledged`, counting unchanged). Candidates are only standalone journals that would count (inflows on an income category, movements on a customer cost or internal expense category; never capital, uncategorized, unknown or unclassified categories); an ignored journal still takes its pair. The pairing is best effort (the core cannot tell them apart, `FinanceApi::cashEvents` "Known overlap"): a `paid` document without payment rows is dated by its `dueOn`, which may be days away from the real receipt | — |
+| Foreign currency | a payment the core skipped as foreign currency (`skippedForeignCurrencyKeys`, date unknown) blocks (`foreign_currency_event`) every month whose run reads it; only an `ignore` override resolves it, a competence override only moves the block to the month it names (the revenue month it leaves gets the warning `foreign_currency_event_overridden`, as does every month once it is ignored); more skipped rows than keys listed block (`unlisted`); a currency precision other than 2, or unknown, blocks (`unsupported_currency_precision`) | — |
 | Surplus invoices | face value of the invoices of the surplus categories in their competence | `getTotalSobrasDistribuidasNoMes`, `ProducaoCooperativista.php:622-633` |
-| Appropriation | a receipt identity (document or income journal) is never distributed beyond its face value across approved runs of other competences (calculated, or imported with `appropriations`) and this run | `IncomeAppropriationLedger::remaining`, `:127-160`, applied at `Movimentacao.php:290-305` |
+| Appropriation | a receipt identity (document or income journal) is never distributed beyond its face value across approved runs of other competences (calculated, or imported with `appropriations`) and this run; when the others already distributed the face value or more, the line is excluded (`already_appropriated`; more than the face, e.g. imported appropriations or a reduced document total, adds the warning `over_appropriated_prior` with the identity) instead of blocking the month for good; only this run's own share beyond what remains blocks (`over_appropriated`, also re-checked at approval) | `IncomeAppropriationLedger::remaining`, `:127-160`, applied at `Movimentacao.php:290-305` |
 
 Deviations (intended):
 
@@ -178,6 +179,7 @@ Deviations (intended):
 | Appropriation ledger | separate table with reserved/confirmed states written by the publication | the lines of approved runs are the ledger (`lfcp_run_lines.identity`); publication (slice 6) does not exist yet |
 | Inflow on an income category that is an outflow (refund) | added to income (`getEntradas` filters by category type only) | excluded with reason `income_outflow`/`refund` |
 | Inflow on an expense category | added to the expenses | subtracted from the expenses (refund) |
+| Include pending remainder | total − the receipts of the same month only (`'invoice_forecast'`, `Movimentacao.php:235`, receipts subquery `WHERE t.transaction_of_month = :ano_mes` `:260-269`), so payments of earlier months are counted again | total − every native allocation − imported payments (`paidMinor` + `historicalPaymentsMinor`), whichever month they count in |
 | Drafts and cancelled documents without payment | counted when not archived (`'invoice'` rows have no status filter for bills, surplus) | only `issued`, `partially_paid`, `paid` documents count by competence; drafts and cancelled ones are excluded lines |
 | Taxes withheld by the customer (`taxTotal`) | Akaunting `item_taxes` | LibreFinance `withheldMinor`, prorated |
 | Business days | legacy `Dates` calendar | weekdays (Monday to Friday) of the worked month, informative only (`possible_hours`) |
@@ -204,17 +206,33 @@ and:
   partial results). Earlier `calculated`/`blocked` runs of the competence
   become `superseded`.
 
+Warnings never block; they are stored with the run (`warnings`) and part
+of its input hash: `tax_year_boundary`, `foreign_currency_event_overridden`,
+`over_appropriated_prior`, `duplicate_cash_acknowledged`.
+
 `POST /runs/{id}/approve` assembles the inputs again and refuses with
 `inputs_changed` when the hash differs. When the competence already has an
 approved run (calculated or imported), `supersede: true` is required and
 that run becomes `superseded`. An approved run is never changed again and
-closes the competence's hours (`competence_closed`), and the overrides of
-every entry it read or of its revenue month (`competence_closed`).
+closes the competence's hours (`competence_closed`), and the overrides
+(saved or deleted) of every entry it read (also its imported
+appropriation lines), and any competence override that sets, changes or
+clears a competence when the old effective month, the new one or the
+entry's natural month (booking date of an event, due date of a document)
+is its revenue month (`competence_closed`). Excluded lines that only show
+why a document is absent (`draft`, `cancelled`, `unpaid`) do not count as
+read. An override that only says `distinct` is always allowed (it changes
+no counting).
 
-Concurrency: calculation, approval and import are serialized by guard rows
-(`lfcp_closings`): one per worked competence holding its approved run and
-one lock row per workspace, bumped with `version = version + 1` inside the
-transaction (row lock on PostgreSQL/MySQL/MariaDB, write lock on SQLite).
+Concurrency: calculation, approval, import and override changes are
+serialized by guard rows (`lfcp_closings`): one per worked competence
+holding its approved run and one lock row per workspace, created on first
+use by an insert-if-missing in its own statement and then bumped with
+`version = version + 1` inside the transaction (row lock on
+PostgreSQL/MySQL/MariaDB, write lock on SQLite); a deadlock or lock wait
+timeout is `concurrent_change`. Override saves and deletes hold the
+workspace lock, and approval reads the overrides again under it
+(`inputs_changed` when they differ from the assembled ones).
 A calculation re-reads the runs under the competence's lock, so concurrent
 calculations of the same inputs return one run. Approval and import read
 and change the approved run only under the workspace lock and through a

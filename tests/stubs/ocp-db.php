@@ -85,7 +85,9 @@ namespace OCP\DB {
 
 	if (!class_exists(Exception::class)) {
 		class Exception extends \Exception {
+			public const REASON_DEADLOCK = 5;
 			public const REASON_UNIQUE_CONSTRAINT_VIOLATION = 14;
+			public const REASON_LOCK_WAIT_TIMEOUT = 15;
 
 			public function getReason(): ?int {
 				return null;
@@ -98,6 +100,8 @@ namespace OCP {
 	if (!interface_exists(IDBConnection::class)) {
 		interface IDBConnection {
 			public function getQueryBuilder(): DB\QueryBuilder\IQueryBuilder;
+
+			public function insertIgnoreConflict(string $table, array $values): int;
 
 			public function beginTransaction();
 

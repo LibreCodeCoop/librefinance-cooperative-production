@@ -53,7 +53,8 @@ final class InputAssembler {
 	 *     lines: list<array<string, mixed>>, blockers: list<array{code: string, reference: string}>,
 	 *     warnings: list<array{code: string, reference: string}>,
 	 *     members: array<int, array{taxId: string, dependents: int, weight: string, capitalDeductionMinor: int}>,
-	 *     policy: array{frraDivisor: int, allowancePercent: string}, hash: string}
+	 *     policy: array{frraDivisor: int, allowancePercent: string}, hash: string,
+	 *     overrides: array<string, array{competence: ?string, discountPercent: ?string, treatment: ?string, customerContactId: ?int}>}
 	 */
 	public function assemble(int $spaceId, string $competence): array {
 		$competence = Competence::parse($competence);
@@ -143,6 +144,7 @@ final class InputAssembler {
 			'capital' => $roles->capitalCategoryIds,
 		], $overrides, $this->runs->appropriated($spaceId, $competence));
 		array_push($blockers, ...$classified['blockers']);
+		array_push($warnings, ...$classified['warnings']);
 		$lines = $classified['lines'];
 
 		// Legacy revenue filter (clientesContabilizaveis): external customers
@@ -252,19 +254,44 @@ final class InputAssembler {
 			'members' => $members,
 			'policy' => $policy,
 			'hash' => $hash,
+			'overrides' => $overrides,
 		];
 	}
 
 	/**
 	 * Installed librecodecoop/impostos (commit reference, else version): the
 	 * INSS/IRPF tables live there, so another release changes the result.
+	 * Without Composer's runtime API the app's vendor/composer/installed.json,
+	 * then the package's own composer.json version, are read; 'unknown' when
+	 * none tells (never null, so the hash always carries the field).
 	 */
-	public static function impostosReference(): ?string {
-		if (!class_exists(InstalledVersions::class) || !InstalledVersions::isInstalled('librecodecoop/impostos')) {
-			return null;
+	public static function impostosReference(): string {
+		$package = 'librecodecoop/impostos';
+		if (class_exists(InstalledVersions::class) && InstalledVersions::isInstalled($package)) {
+			$reference = InstalledVersions::getReference($package) ?? InstalledVersions::getPrettyVersion($package);
+			if ($reference !== null && $reference !== '') {
+				return $reference;
+			}
 		}
-		return InstalledVersions::getReference('librecodecoop/impostos')
-			?? InstalledVersions::getPrettyVersion('librecodecoop/impostos');
+		$vendor = dirname(__DIR__, 3) . '/vendor';
+		$installed = self::readJson($vendor . '/composer/installed.json');
+		foreach ($installed['packages'] ?? (array_is_list($installed) ? $installed : []) as $p) {
+			if (is_array($p) && ($p['name'] ?? null) === $package) {
+				$reference = $p['dist']['reference'] ?? $p['source']['reference'] ?? $p['version'] ?? null;
+				if (is_string($reference) && $reference !== '') {
+					return $reference;
+				}
+			}
+		}
+		$version = self::readJson($vendor . '/' . $package . '/composer.json')['version'] ?? null;
+		return is_string($version) && $version !== '' ? $version : 'unknown';
+	}
+
+	/** @return array<mixed> */
+	private static function readJson(string $path): array {
+		$raw = is_file($path) ? file_get_contents($path) : false;
+		$data = $raw === false ? null : json_decode($raw, true);
+		return is_array($data) ? $data : [];
 	}
 
 	/** YYYY-MM shifted by a number of months. */

@@ -226,9 +226,15 @@ final class InputClassifierTest extends TestCase {
 			['document:1' => 100000]);
 		self::assertSame([], $done['receipts']);
 		self::assertSame(['document:1' => 'excluded:already_appropriated'], self::kinds($done));
+		// Other runs distributed more than the face (imported appropriations, a reduced total): nothing
+		// more is distributed and the month is not blocked forever; a warning names the identity.
 		$over = self::classify([self::event('alloc:1', '2026-04-05', 'in', 100000, 1)], [1 => $doc], [], [],
 			['document:1' => 100001]);
-		self::assertSame([['code' => 'over_appropriated', 'reference' => 'document:1']], $over['blockers']);
+		self::assertSame([], $over['blockers']);
+		self::assertSame([], $over['receipts']);
+		self::assertSame(['document:1' => 'excluded:already_appropriated'], self::kinds($over));
+		self::assertSame([['code' => 'over_appropriated_prior', 'reference' => 'document:1']], $over['warnings']);
+		self::assertSame([], $done['warnings']);
 	}
 
 	public function testOverrideOfAnEntryOutsideTheWindowBlocks(): void {
@@ -272,6 +278,56 @@ final class InputClassifierTest extends TestCase {
 		$resolved = self::classify($events, [1 => $doc], [], ['event:hist:5' => ['treatment' => 'ignore']]);
 		self::assertSame([], $resolved['blockers']);
 		self::assertSame('excluded:ignored', self::kinds($resolved)['hist:5']);
+	}
+
+	public function testDistinctAcknowledgesThePairingWithoutChangingTheCounting(): void {
+		$doc = self::document(1, 'invoice', self::SERVICES, '2026-04-30', 10000, 0, 'paid', 0, 10000);
+		$events = [
+			self::historical('hist:5', '2026-04-10', 'in', 10000, 1),
+			self::event('journal:7', '2026-04-12', 'in', 10000, null, self::OTHER_INCOME),
+			self::event('journal:8', '2026-04-11', 'in', 10000, null, self::OTHER_INCOME),
+		];
+		$blocked = self::classify($events, [1 => $doc]);
+		self::assertSame([['code' => 'possible_duplicate_cash', 'reference' => 'hist:5|journal:8']], $blocked['blockers']);
+		self::assertSame([], $blocked['warnings']);
+		foreach (['event:journal:8', 'event:hist:5', 'document:1'] as $side) {
+			$distinct = self::classify($events, [1 => $doc], [], [$side => ['treatment' => 'distinct']]);
+			// Only the pairing is suppressed (journal:7 is not paired instead); every line counts as before.
+			self::assertSame([], $distinct['blockers'], $side);
+			self::assertSame([['code' => 'duplicate_cash_acknowledged', 'reference' => 'hist:5|journal:8']],
+				$distinct['warnings'], $side);
+			self::assertSame($blocked['lines'], $distinct['lines'], $side);
+			self::assertSame($blocked['receipts'], $distinct['receipts'], $side);
+		}
+		// Imported paid document without payment rows, acknowledged on the document side.
+		$paid = self::document(2, 'invoice', self::SERVICES, '2026-04-10', 50000, 0, 'paid');
+		$journal = self::event('journal:9', '2026-04-13', 'in', 50000, null, self::OTHER_INCOME);
+		$distinct = self::classify([$journal], [], [$paid], ['document:2' => ['treatment' => 'distinct']]);
+		self::assertSame([], $distinct['blockers']);
+		self::assertSame([['code' => 'duplicate_cash_acknowledged', 'reference' => 'document:2|journal:9']], $distinct['warnings']);
+		self::assertSame(['document-paid:2' => 'receipt', 'journal:9' => 'general_income'], self::kinds($distinct));
+	}
+
+	public function testOnlyJournalsThatWouldCountArePaired(): void {
+		$doc = self::document(1, 'invoice', self::SERVICES, '2026-04-30', 10000, 0, 'paid', 0, 10000);
+		$bill = self::document(2, 'bill', self::INTERNAL, '2026-04-30', 7000, 0, 'paid', 0, 7000, 900);
+		$events = [
+			self::historical('hist:5', '2026-04-10', 'in', 10000, 1),
+			self::historical('hist:6', '2026-04-10', 'out', 7000, 2),
+			// Same amount and direction, but none of them would count: never paired.
+			self::event('journal:7', '2026-04-10', 'in', 10000, null, self::CAPITAL),
+			self::event('journal:8', '2026-04-10', 'in', 10000, null, null),
+			self::event('journal:9', '2026-04-10', 'out', 7000, null, self::UNCLASSIFIED_EXPENSE),
+			self::event('journal:10', '2026-04-10', 'out', 7000, null, self::OTHER_INCOME),
+			['categoryId' => 99] + self::event('journal:11', '2026-04-10', 'in', 10000),
+		];
+		$result = self::classify($events, [1 => $doc, 2 => $bill]);
+		self::assertSame([['code' => 'category_not_found', 'reference' => '99']], $result['blockers']);
+		self::assertSame([], $result['warnings']);
+		// An expense-role journal is still paired with the bill payment.
+		$events[] = self::event('journal:12', '2026-04-11', 'out', 7000, null, self::INTERNAL);
+		self::assertSame([['code' => 'possible_duplicate_cash', 'reference' => 'hist:6|journal:12'],
+			['code' => 'category_not_found', 'reference' => '99']], self::classify($events, [1 => $doc, 2 => $bill])['blockers']);
 	}
 
 	public function testPairAcrossTheMonthBoundaryBlocksTheMonthItTouches(): void {

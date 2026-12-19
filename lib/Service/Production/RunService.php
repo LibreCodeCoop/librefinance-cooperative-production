@@ -18,7 +18,6 @@ use OCA\LibreFinanceCooperativeProduction\Domain\Settlement\SettlementInput;
 use OCA\LibreFinanceCooperativeProduction\Domain\Settlement\SettlementPolicy;
 use OCA\LibreFinanceCooperativeProduction\ResponseDefinitions;
 use OCP\AppFramework\Utility\ITimeFactory;
-use OCP\DB\Exception as DbException;
 use OCP\IDBConnection;
 use Throwable;
 
@@ -44,6 +43,7 @@ final class RunService {
 		private ITimeFactory $time,
 		private InputAssembler $assembler,
 		private RunRepository $runs,
+		private OverrideService $overrides,
 		private CompetenceCalculator $calculator = new CompetenceCalculator(),
 		private MemberSettlement $settlement = new MemberSettlement(),
 	) {
@@ -150,6 +150,8 @@ final class RunService {
 	 * The approved state is read and changed inside one transaction that holds
 	 * the workspace lock and the competence's guard row (lfcp_closings), so two
 	 * approvals or imports never close the same competence twice; the
+	 * overrides are read again under that lock (inputs_changed when they
+	 * differ from the assembled ones); the
 	 * appropriation of other competences is read again under that lock and no
 	 * receipt identity may end above its face value (over_appropriated).
 	 *
@@ -169,6 +171,11 @@ final class RunService {
 			$this->runs->lock($spaceId, RunRepository::SPACE_LOCK);
 			$closing = $this->runs->lock($spaceId, $competence);
 			self::requireCalculated($this->runs->run($spaceId, $runId));
+			// Override changes take the workspace lock too: one saved between
+			// the assembly and this lock changes the inputs.
+			if ($this->overrides->forClassifier($spaceId) !== $assembled['overrides']) {
+				throw new DomainException('inputs_changed');
+			}
 			if ($closing['approvedRunId'] !== null && !$supersede) {
 				throw new DomainException('competence_already_approved');
 			}
@@ -239,12 +246,9 @@ final class RunService {
 		}
 	}
 
-	/** A unique-key violation of a concurrent writer is concurrent_change. */
+	/** A unique-key violation, deadlock or lock wait timeout of a concurrent writer is concurrent_change. */
 	private static function concurrent(Throwable $e): Throwable {
-		if ($e instanceof DbException && $e->getReason() === DbException::REASON_UNIQUE_CONSTRAINT_VIOLATION) {
-			return new DomainException('concurrent_change', previous: $e);
-		}
-		return $e;
+		return RunRepository::concurrent($e);
 	}
 
 	/**

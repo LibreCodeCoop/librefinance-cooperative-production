@@ -16,7 +16,8 @@ use PHPUnit\Framework\TestCase;
 /**
  * In-memory stand-in for IDBConnection built from PHPUnit doubles. Tables
  * are lists of rows; selects return the rows matching the equality and IN
- * conditions (ordering is not applied); a set() to '<column> + 1' bumps it; inserts, updates and deletes change
+ * conditions (ordering is not applied); insertIgnoreConflict skips a row
+ * whose unique key exists; a set() to '<column> + 1' bumps it; inserts, updates and deletes change
  * the tables and are recorded in $writes ($onWrite can make one fail); a
  * rollback restores the tables as they were at beginTransaction. Synthetic
  * data only.
@@ -36,12 +37,29 @@ abstract class DatabaseTestCase extends TestCase {
 
 	private int $lastId = 0;
 
+	/** Unique keys honoured by insertIgnoreConflict (other tables: all given columns). */
+	private const UNIQUE = ['lfcp_closings' => ['space_id', 'competence']];
+
 	/** @var array<string, list<array<string, mixed>>>|null */
 	private ?array $snapshot = null;
 
 	protected function db(): IDBConnection {
 		$db = $this->createStub(IDBConnection::class);
 		$db->method('getQueryBuilder')->willReturnCallback(fn (): IQueryBuilder => $this->queryBuilder());
+		$db->method('insertIgnoreConflict')->willReturnCallback(function (string $table, array $values): int {
+			$write = ['op' => 'insertIgnore', 'table' => $table, 'values' => $values, 'where' => []];
+			$this->writes[] = $write;
+			$affected = $this->onWrite === null ? null : ($this->onWrite)($write);
+			$key = array_intersect_key($values, array_flip(self::UNIQUE[$table] ?? array_keys($values)));
+			foreach ($this->tables[$table] ?? [] as $row) {
+				if (self::rowMatches($row, $key)) {
+					return $affected ?? 0;
+				}
+			}
+			$write['op'] = 'insert';
+			$applied = $this->apply($write);
+			return $affected ?? $applied;
+		});
 		$db->method('beginTransaction')->willReturnCallback(function (): void {
 			$this->transactions['begin']++;
 			$this->snapshot = $this->tables;

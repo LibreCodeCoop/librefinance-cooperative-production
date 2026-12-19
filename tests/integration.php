@@ -461,7 +461,16 @@ $t->checkModule('a month without money is blocked', $a, $app, 'POST', $base . '/
 $t->checkModule('list runs of June', $a, $app, 'GET', $runs . '?competence=2026-06', null, 200,
 	static fn (array $v): bool => array_column($v['runs'] ?? [], 'status') === ['approved', 'superseded', 'superseded']);
 $t->checkModule('invalid run competence refused', $a, $app, 'POST', $base . '/competences/2026-13/runs', [], 422);
-$t->checkModule('remove an override', $a, $app, 'DELETE', $base . '/overrides/' . (int)($costOverride['id'] ?? 0), null, 200);
+$t->checkModule('removing an override the approved run read is refused', $a, $app, 'DELETE',
+	$base . '/overrides/' . (int)($costOverride['id'] ?? 0), null, 409,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'competence_closed');
+$openOverride = $t->checkModule('override of an entry no approved run read', $a, $app, 'PUT', $base . '/overrides',
+	['entityKind' => 'event', 'entityKey' => 'journal:99999998', 'competence' => '2026-10'], 200);
+$t->checkModule('remove an override', $a, $app, 'DELETE', $base . '/overrides/' . (int)($openOverride['id'] ?? 0), null, 200);
+$distinct = $t->checkModule('distinct is allowed on an entry the approved run read', $a, $app, 'PUT', $base . '/overrides',
+	['entityKind' => 'event', 'entityKey' => 'journal:' . $capitalJ, 'treatment' => 'distinct'], 200,
+	static fn (array $v): bool => ($v['treatment'] ?? null) === 'distinct');
+$t->checkModule('a distinct override can be removed', $a, $app, 'DELETE', $base . '/overrides/' . (int)($distinct['id'] ?? 0), null, 200);
 
 $formatted = substr($cpf, 0, 3) . '.' . substr($cpf, 3, 3) . '.' . substr($cpf, 6, 3) . '-' . substr($cpf, 9);
 $closingCsv = "Competência;Cooperado;Plantões;Horas;Produção;Descontos;Líquido;Repasse\n"

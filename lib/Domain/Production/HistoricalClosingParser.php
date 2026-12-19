@@ -110,7 +110,8 @@ final class HistoricalClosingParser {
 	/**
 	 * Optional receipts the closing already distributed, so later calculated
 	 * runs never distribute them again: [{documentId: int, cents: int}] or
-	 * [{eventKey: 'journal:<id>', cents: int}] (a standalone income journal),
+	 * [{eventKey: 'journal:<id>', cents: int}] (a standalone income journal:
+	 * only those have an event identity in calculated runs),
 	 * each identity at most once, cents a positive integer.
 	 *
 	 * @param list<array<string, mixed>> $errors
@@ -129,7 +130,7 @@ final class HistoricalClosingParser {
 			$identity = null;
 			if (is_int($documentId) && $documentId > 0 && $eventKey === null) {
 				$identity = 'document:' . $documentId;
-			} elseif ($documentId === null && is_string($eventKey) && preg_match('/^(alloc|hist|journal):[1-9][0-9]{0,18}$/D', $eventKey)) {
+			} elseif ($documentId === null && is_string($eventKey) && preg_match('/^journal:[1-9][0-9]{0,18}$/D', $eventKey)) {
 				$identity = 'event:' . $eventKey;
 			}
 			if ($identity === null) {

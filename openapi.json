@@ -744,7 +744,8 @@
                         "nullable": true,
                         "enum": [
                             "include_pending",
-                            "ignore"
+                            "ignore",
+                            "distinct"
                         ]
                     },
                     "customerContactId": {
@@ -3726,7 +3727,7 @@
             "put": {
                 "operationId": "override-save",
                 "summary": "Create or replace the production override of a LibreFinance cash event or document",
-                "description": "Holds the legacy Akaunting fields the core has no column for. A cash event (payment or standalone journal) counts in the month of its booking date, a document without payment in its due month, unless the override sets the financial competence (at most 3 months away from that date). An entry an approved run read cannot be overridden any more.",
+                "description": "Holds the legacy Akaunting fields the core has no column for. A cash event (payment or standalone journal) counts in the month of its booking date, a document without payment in its due month, unless the override sets the financial competence (at most 3 months away from that date). An entry an approved run read cannot be overridden any more, and a competence cannot be set, changed or cleared when the old, the new or the entry's own month is the revenue month of an approved run; an override that only says distinct is always allowed.",
                 "tags": [
                     "override"
                 ],
@@ -3773,7 +3774,7 @@
                                         "type": "string",
                                         "nullable": true,
                                         "default": null,
-                                        "description": "include_pending (customer invoice counted even if unpaid; documents only) or ignore (never counted)"
+                                        "description": "include_pending (customer invoice counted even if unpaid; documents only), ignore (never counted) or distinct (a possible duplicate cash pairing of the entry is distinct money: the pairing is acknowledged, counting unchanged)"
                                     },
                                     "customerContactId": {
                                         "type": "integer",
@@ -3866,7 +3867,7 @@
                         }
                     },
                     "409": {
-                        "description": "Concurrent first save, or an approved run read the entry or has the competence as revenue month (competence_closed)",
+                        "description": "Concurrent change, or an approved run read the entry or has the old, new or natural month as revenue month (competence_closed)",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -3892,6 +3893,7 @@
             "delete": {
                 "operationId": "override-delete",
                 "summary": "Remove a production override",
+                "description": "Refused like a save (competence_closed) when an approved run read the entry or its competence leaves or returns to an approved revenue month; an override that only says distinct can always be removed.",
                 "tags": [
                     "override"
                 ],
@@ -3991,6 +3993,26 @@
                     },
                     "404": {
                         "description": "Workspace, module or override not found",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "An approved run read the entry or closes its month (competence_closed), or concurrent change",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "The core read API for modules is unavailable (core_read_api_unavailable)",
                         "content": {
                             "application/json": {
                                 "schema": {

@@ -64,10 +64,14 @@ A run calculates one worked competence from the revenue month's LibreFinance dat
 | `GET /runs/{runId}` | Full calculation memory: indicators with formulas, input lines with their core ids, member statements |
 | `GET /runs/{runId}/members/{memberId}` | One member's statement (hours, production, FRRA, allowance, gross, INSS, IRPF, discounts, net) |
 | `POST /runs/{runId}/approve` | Approve (inputs re-checked; `supersede: true` to replace an approved run) |
-| `GET`, `PUT /overrides`, `DELETE /overrides/{id}` | Competence, fixed discount, treatment (`include_pending`, `ignore`) and contract customer of a core cash event or document |
+| `GET`, `PUT /overrides`, `DELETE /overrides/{id}` | Competence, fixed discount, treatment (`include_pending`, `ignore`, `distinct`) and contract customer of a core cash event or document; refused (`competence_closed`) when it would change what an approved run read, except `distinct` |
 | `POST /closings/import` | Import closings of another system as approved runs ([docs/HISTORICAL-CLOSINGS.md](docs/HISTORICAL-CLOSINGS.md)) |
 
 The runs need the LibreFinance core read API for modules (`FinanceApi::cashEvents`, `documents`, `categoryTree`); with an older core, calculation answers `422 core_read_api_unavailable`.
+
+## Upgrade notes
+
+- Category roles may no longer overlap: saving the settings refuses a category that is given two roles, or that sits inside the subtree of another role's root (`422 overlapping_category_roles`). Settings saved before this check keep working until the next save, which has to remove the overlap first.
 
 ## Requirements
 

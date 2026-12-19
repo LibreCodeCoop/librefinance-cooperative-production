@@ -187,7 +187,7 @@ namespace OCA\LibreFinanceCooperativeProduction;
  *     entityKey: string,
  *     competence: ?string,
  *     discountPercent: ?string,
- *     treatment: 'include_pending'|'ignore'|null,
+ *     treatment: 'include_pending'|'ignore'|'distinct'|null,
  *     customerContactId: ?int,
  *     updatedBy: string,
  *     updatedAt: int,

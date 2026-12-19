@@ -22,6 +22,7 @@ use OCA\LibreFinanceCooperativeProduction\Domain\Calculation\Decimal;
  * document's competence, "include pending" adds the unpaid remainder of a
  * customer invoice, "ignore" and capital contributions never count, and the
  * appropriation of earlier approved runs is never distributed twice.
+ * Conditions worth a look that do not change the money are warnings.
  *
  * Every line read is kept in the output (counted or excluded with a reason),
  * so the calculation memory traces each number to its core ids. Problems that
@@ -52,6 +53,8 @@ final class InputClassifier {
 	private array $lines = [];
 	/** @var list<array{code: string, reference: string}> */
 	private array $blockers = [];
+	/** @var array<string, array{code: string, reference: string}> by code|reference */
+	private array $warnings = [];
 	/** @var list<array<string, mixed>> receipts and general income waiting for the appropriation */
 	private array $pending = [];
 
@@ -65,7 +68,8 @@ final class InputClassifier {
 	 * @param array<string, array{competence: ?string, discountPercent: ?string, treatment: ?string, customerContactId: ?int}> $overrides keyed 'event:<eventKey>' or 'document:<id>'
 	 * @param array<string, int> $appropriated cents already appropriated by approved runs of other competences, per identity
 	 * @return array{receipts: list<array<string, mixed>>, customerCosts: array<string, string>, internalExpenses: string,
-	 *     surplus: string, lines: list<array<string, mixed>>, blockers: list<array{code: string, reference: string}>}
+	 *     surplus: string, lines: list<array<string, mixed>>, blockers: list<array{code: string, reference: string}>,
+	 *     warnings: list<array{code: string, reference: string}>}
 	 */
 	public function classify(string $competence, array $events, array $documents, array $dueDocuments,
 		array $categories, array $roots, array $overrides, array $appropriated): array {
@@ -76,6 +80,7 @@ final class InputClassifier {
 		$this->seen = [];
 		$this->lines = [];
 		$this->blockers = [];
+		$this->warnings = [];
 		$this->pending = [];
 		$this->duplicates($competence, $events, $documents, $dueDocuments);
 
@@ -116,7 +121,7 @@ final class InputClassifier {
 			$documentOverride = $this->override('document:' . $documentId);
 			$this->seen['document:' . $documentId] = true;
 			$base['categoryId'] = $document['categoryId'] === null ? null : (int)$document['categoryId'];
-			if (($override['treatment'] ?? $documentOverride['treatment'] ?? null) === 'ignore') {
+			if (in_array('ignore', [$override['treatment'] ?? null, $documentOverride['treatment'] ?? null], true)) {
 				$this->exclude($base, 'ignored');
 				continue;
 			}
@@ -213,6 +218,7 @@ final class InputClassifier {
 			'surplus' => $surplus,
 			'lines' => $lines,
 			'blockers' => $this->blockers,
+			'warnings' => array_values($this->warnings),
 		];
 	}
 
@@ -390,9 +396,15 @@ final class InputClassifier {
 	 * its competence) may have its bank movement as a standalone journal too.
 	 * Each such entry is paired with at most one standalone journal of the
 	 * same direction and amount booked within DUPLICATE_DAYS (closest date
-	 * first, then event key: deterministic), and the pair blocks the month
-	 * (possible_duplicate_cash, reference '<key>|<journal key>') when either
-	 * side counts in it, until the manager overrides one side with 'ignore'.
+	 * first, then event key: deterministic; best effort, the core has no
+	 * link to compare). Only journals whose category would count are
+	 * candidates (income inflows and expense-role movements; never capital,
+	 * uncategorized, unknown or unclassified categories). The pair blocks the
+	 * month (possible_duplicate_cash, reference '<key>|<journal key>') when
+	 * either side counts in it, until the manager overrides one side with
+	 * 'ignore' (that side is not counted) or 'distinct' (both are distinct
+	 * money: only the pairing is acknowledged, warning
+	 * duplicate_cash_acknowledged, counting unchanged).
 	 *
 	 * @param list<array<string, mixed>> $events
 	 * @param array<int, array<string, mixed>> $documents
@@ -410,15 +422,17 @@ final class InputClassifier {
 			$entry = ['key' => $key, 'direction' => (string)$event['direction'], 'amount' => (int)$event['amountMinor'],
 				'date' => (string)$event['bookedOn'],
 				'month' => $override['competence'] ?? substr((string)$event['bookedOn'], 0, 7),
-				'ignored' => ($override['treatment'] ?? null) === 'ignore'];
+				'ignored' => ($override['treatment'] ?? null) === 'ignore',
+				'distinct' => ($override['treatment'] ?? null) === 'distinct'];
 			if (($event['source'] ?? null) === 'historical_payment' && $event['journalId'] === null) {
 				if (($documents[(int)$event['documentId']]['archived'] ?? false) === true) {
 					continue;
 				}
 				$documentOverride = $event['documentId'] === null ? null : $this->override('document:' . (int)$event['documentId']);
 				$entry['ignored'] = $entry['ignored'] || ($documentOverride['treatment'] ?? null) === 'ignore';
+				$entry['distinct'] = $entry['distinct'] || ($documentOverride['treatment'] ?? null) === 'distinct';
 				$sources[] = $entry;
-			} elseif ($event['documentId'] === null && $event['journalId'] !== null) {
+			} elseif ($event['documentId'] === null && $event['journalId'] !== null && $this->journalCounts($event)) {
 				$journals[] = $entry;
 			}
 		}
@@ -435,7 +449,8 @@ final class InputClassifier {
 			$sources[] = ['key' => 'document:' . $id, 'direction' => $document['kind'] === 'bill' ? 'out' : 'in',
 				'amount' => (int)$document['totalMinor'], 'date' => (string)$document['dueOn'],
 				'month' => $override['competence'] ?? substr((string)$document['dueOn'], 0, 7),
-				'ignored' => ($override['treatment'] ?? null) === 'ignore'];
+				'ignored' => ($override['treatment'] ?? null) === 'ignore',
+				'distinct' => ($override['treatment'] ?? null) === 'distinct'];
 		}
 		if ($sources === [] || $journals === []) {
 			return;
@@ -462,11 +477,32 @@ final class InputClassifier {
 			}
 			$used[$best] = true;
 			$journal = $journals[$best];
-			if (!$source['ignored'] && !$journal['ignored']
-				&& ($source['month'] === $competence || $journal['month'] === $competence)) {
-				$this->blocker('possible_duplicate_cash', $source['key'] . '|' . $journal['key']);
+			if ($source['ignored'] || $journal['ignored']
+				|| ($source['month'] !== $competence && $journal['month'] !== $competence)) {
+				continue;
 			}
+			$reference = $source['key'] . '|' . $journal['key'];
+			if ($source['distinct'] || $journal['distinct']) {
+				$this->warning('duplicate_cash_acknowledged', $reference);
+				continue;
+			}
+			$this->blocker('possible_duplicate_cash', $reference);
 		}
+	}
+
+	/**
+	 * Whether a standalone journal would count (journal()): an inflow on an
+	 * income category, or a movement on an expense-role category; never
+	 * capital, uncategorized, unknown or unclassified categories.
+	 *
+	 * @param array<string, mixed> $event
+	 */
+	private function journalCounts(array $event): bool {
+		$category = $event['categoryId'] === null ? null : (int)$event['categoryId'];
+		if ($category === null || !isset($this->categories[$category]) || $this->hasRole($category, 'capital')) {
+			return false;
+		}
+		return $this->categories[$category]['kind'] === 'income' ? $event['direction'] === 'in' : $this->isExpense($category);
 	}
 
 	private static function days(string $a, string $b): int {
@@ -497,7 +533,11 @@ final class InputClassifier {
 	/**
 	 * Appropriation (legacy IncomeAppropriationLedger::remaining): a receipt
 	 * identity is never distributed beyond its face value across approved
-	 * runs of other competences and this run.
+	 * runs of other competences and this run. When other runs already
+	 * distributed the face value or more, the line is excluded
+	 * (already_appropriated; above the face also warning
+	 * over_appropriated_prior); only this run's own share beyond what
+	 * remains blocks (over_appropriated).
 	 *
 	 * @param list<array<string, mixed>> $receipts
 	 * @param array<string, int> $appropriated
@@ -511,8 +551,19 @@ final class InputClassifier {
 			$total = $line['documentTotalCents'] ?? null;
 			$face = $total ?? $line['amountCents'];
 			$prior = $appropriated[$identity] ?? 0;
+			if ($prior >= $face) {
+				// Already distributed in full by other approved runs; more than
+				// the face (imported appropriations, a reduced document total)
+				// is shown, never blocks this month forever.
+				if ($prior > $face) {
+					$this->warning('over_appropriated_prior', $identity);
+				}
+				$this->exclude($line, 'already_appropriated');
+				continue;
+			}
 			$remaining = $face - $prior - ($thisRun[$identity] ?? 0);
 			if ($remaining < 0) {
+				// This run's own share would exceed what remains.
 				$this->blocker('over_appropriated', $identity);
 				continue;
 			}
@@ -631,5 +682,9 @@ final class InputClassifier {
 
 	private function blocker(string $code, string $reference): void {
 		$this->blockers[] = ['code' => $code, 'reference' => $reference];
+	}
+
+	private function warning(string $code, string $reference): void {
+		$this->warnings[$code . '|' . $reference] = ['code' => $code, 'reference' => $reference];
 	}
 }

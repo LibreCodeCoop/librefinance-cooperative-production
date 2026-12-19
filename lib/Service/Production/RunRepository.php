@@ -33,6 +33,8 @@ final class RunRepository {
 	private const CLOSINGS = 'lfcp_closings';
 	/** lfcp_closings competence of the per-workspace lock row. */
 	public const SPACE_LOCK = '*';
+	/** Reasons of excluded lines that only show why a document is absent. */
+	private const NOT_READ = ['draft', 'cancelled', 'unpaid'];
 
 	public function __construct(private IDBConnection $db) {
 	}
@@ -44,47 +46,60 @@ final class RunRepository {
 
 	/**
 	 * Lock the guard row of a worked competence (or of the workspace with
-	 * SPACE_LOCK) for the rest of the current transaction: the row's version is
-	 * bumped (UPDATE … SET version = version + 1), which holds the row lock on
+	 * SPACE_LOCK) for the rest of the current transaction. A missing row is
+	 * created first by an insert-if-missing in its own statement
+	 * (IDBConnection::insertIgnoreConflict; a unique-key violation there means
+	 * another writer created it and is ignored), then its version is bumped
+	 * (UPDATE … SET version = version + 1), which holds the row lock on
 	 * PostgreSQL/MySQL/MariaDB and the write lock on SQLite, so concurrent
-	 * approvals, imports and calculations of it run one after the other. A
-	 * missing row is inserted; losing that insert race is concurrent_change.
-	 * Call inside a transaction.
+	 * approvals, imports, calculations and override changes run one after
+	 * the other. A deadlock or lock wait timeout is concurrent_change. Call
+	 * inside a transaction.
 	 *
 	 * @return array{approvedRunId: ?int, version: int}
 	 */
 	public function lock(int $spaceId, string $competence): array {
-		$q = $this->db->getQueryBuilder();
-		$q->update(self::CLOSINGS)
-			->set('version', $q->createFunction($q->getColumnName('version') . ' + 1'))
-			->where($q->expr()->eq('space_id', $q->createNamedParameter($spaceId, IQueryBuilder::PARAM_INT)))
-			->andWhere($q->expr()->eq('competence', $q->createNamedParameter($competence)));
-		if ($q->executeStatement() === 0) {
-			$insert = $this->db->getQueryBuilder();
-			$insert->insert(self::CLOSINGS)
-				->setValue('space_id', $insert->createNamedParameter($spaceId, IQueryBuilder::PARAM_INT))
-				->setValue('competence', $insert->createNamedParameter($competence))
-				->setValue('approved_run_id', $insert->createNamedParameter(null, IQueryBuilder::PARAM_NULL))
-				->setValue('version', $insert->createNamedParameter(1, IQueryBuilder::PARAM_INT));
+		try {
 			try {
-				$insert->executeStatement();
+				$this->db->insertIgnoreConflict(self::CLOSINGS, ['space_id' => $spaceId, 'competence' => $competence,
+					'approved_run_id' => null, 'version' => 0]);
 			} catch (DbException $e) {
-				if ($e->getReason() === DbException::REASON_UNIQUE_CONSTRAINT_VIOLATION) {
-					throw new DomainException('concurrent_change', previous: $e);
+				if ($e->getReason() !== DbException::REASON_UNIQUE_CONSTRAINT_VIOLATION) {
+					throw $e;
 				}
-				throw $e;
 			}
+			$q = $this->db->getQueryBuilder();
+			$q->update(self::CLOSINGS)
+				->set('version', $q->createFunction($q->getColumnName('version') . ' + 1'))
+				->where($q->expr()->eq('space_id', $q->createNamedParameter($spaceId, IQueryBuilder::PARAM_INT)))
+				->andWhere($q->expr()->eq('competence', $q->createNamedParameter($competence)));
+			$q->executeStatement();
+			$q = $this->db->getQueryBuilder();
+			$q->select('approved_run_id', 'version')->from(self::CLOSINGS)
+				->where($q->expr()->eq('space_id', $q->createNamedParameter($spaceId, IQueryBuilder::PARAM_INT)))
+				->andWhere($q->expr()->eq('competence', $q->createNamedParameter($competence)));
+			$row = $q->executeQuery()->fetchAssociative();
+		} catch (DbException $e) {
+			throw self::concurrent($e);
 		}
-		$q = $this->db->getQueryBuilder();
-		$q->select('approved_run_id', 'version')->from(self::CLOSINGS)
-			->where($q->expr()->eq('space_id', $q->createNamedParameter($spaceId, IQueryBuilder::PARAM_INT)))
-			->andWhere($q->expr()->eq('competence', $q->createNamedParameter($competence)));
-		$row = $q->executeQuery()->fetchAssociative();
 		if ($row === false) {
 			throw new DomainException('concurrent_change');
 		}
 		return ['approvedRunId' => $row['approved_run_id'] === null ? null : (int)$row['approved_run_id'],
 			'version' => (int)$row['version']];
+	}
+
+	/**
+	 * A database error of a concurrent writer (unique-key violation,
+	 * deadlock, lock wait timeout) is concurrent_change; anything else is
+	 * returned unchanged.
+	 */
+	public static function concurrent(\Throwable $e): \Throwable {
+		if ($e instanceof DbException && in_array($e->getReason(), [DbException::REASON_UNIQUE_CONSTRAINT_VIOLATION,
+			DbException::REASON_DEADLOCK, DbException::REASON_LOCK_WAIT_TIMEOUT], true)) {
+			return new DomainException('concurrent_change', previous: $e);
+		}
+		return $e;
 	}
 
 	/**
@@ -135,29 +150,35 @@ final class RunRepository {
 
 	/**
 	 * Whether a line of an approved run reads the core entry: a document (by
-	 * document id) or a cash event (by line key or one of its event keys).
+	 * document id) or a cash event (by line key, one of its event keys, or
+	 * the imported appropriation line `appropriation:event:<key>`). Excluded
+	 * lines that only show why a document is absent (draft, cancelled,
+	 * unpaid) do not count as read.
 	 */
 	public function inApprovedRun(int $spaceId, string $entityKind, string $entityKey): bool {
 		$ids = array_map(static fn (array $r): int => (int)$r['id'], $this->runs($spaceId, null, self::APPROVED));
 		foreach (array_chunk($ids, 500) as $chunk) {
 			$q = $this->db->getQueryBuilder();
-			$q->select('line_key', 'document_id', 'detail')->from(self::LINES)
+			$q->select('kind', 'line_key', 'document_id', 'detail')->from(self::LINES)
 				->where($q->expr()->eq('space_id', $q->createNamedParameter($spaceId, IQueryBuilder::PARAM_INT)))
 				->andWhere($q->expr()->in('run_id', $q->createNamedParameter($chunk, IQueryBuilder::PARAM_INT_ARRAY)));
 			if ($entityKind === 'document') {
 				$q->andWhere($q->expr()->eq('document_id', $q->createNamedParameter((int)$entityKey, IQueryBuilder::PARAM_INT)));
-				if ($q->executeQuery()->fetchAssociative() !== false) {
-					return true;
-				}
-				continue;
 			}
 			foreach ($q->executeQuery()->fetchAllAssociative() as $row) {
-				if ((string)$row['line_key'] === $entityKey) {
-					return true;
-				}
 				$detail = ($row['detail'] ?? null) === null || $row['detail'] === ''
 					? [] : json_decode((string)$row['detail'], true, 8, JSON_THROW_ON_ERROR);
-				if (in_array($entityKey, $detail['eventKeys'] ?? [], true)) {
+				if ((string)$row['kind'] === 'excluded' && in_array($detail['reason'] ?? null, self::NOT_READ, true)) {
+					continue;
+				}
+				if ($entityKind === 'document') {
+					if ((int)$row['document_id'] === (int)$entityKey) {
+						return true;
+					}
+					continue;
+				}
+				if ((string)$row['line_key'] === $entityKey || (string)$row['line_key'] === 'appropriation:event:' . $entityKey
+					|| in_array($entityKey, $detail['eventKeys'] ?? [], true)) {
 					return true;
 				}
 			}
