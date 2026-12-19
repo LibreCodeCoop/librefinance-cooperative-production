@@ -113,7 +113,7 @@ final class HoursController extends ModuleApiController {
 	 *
 	 * @param int $spaceId Workspace identifier
 	 * @param string $competence Worked competence YYYY-MM
-	 * @param list<array{contactId: int, seconds: int}> $contracts Contracted seconds per active customer contact, at most 500; an empty list removes the manual contracts. A Kimai-derived contract of the same customer is kept, shadowed by the manual one, and applies again once the manual one is removed
+	 * @param list<array{contactId: int, seconds: int}> $contracts Contracted seconds per active customer contact (1..360000000, that is up to 100000 hours: a contract covers every member working for the customer), at most 500; an empty list removes the manual contracts. A Kimai-derived contract of the same customer is kept, shadowed by the manual one, and applies again once the manual one is removed
 	 * @return JSONResponse<Http::STATUS_OK, LibreFinanceCooperativeProductionHoursSummary, array{}>|JSONResponse<Http::STATUS_UNAUTHORIZED|Http::STATUS_FORBIDDEN|Http::STATUS_NOT_FOUND|Http::STATUS_CONFLICT|Http::STATUS_UNPROCESSABLE_ENTITY, LibreFinanceCooperativeProductionError, array{}>
 	 *
 	 * 200: Contracts saved; the competence summary

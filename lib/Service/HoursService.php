@@ -11,7 +11,6 @@ use DomainException;
 use OCA\LibreFinance\PublicAPI\FinanceApi;
 use OCA\LibreFinanceCooperativeProduction\AppInfo\Application;
 use OCA\LibreFinanceCooperativeProduction\Domain\Hours\ContractedHours;
-use OCA\LibreFinanceCooperativeProduction\Domain\Hours\Duration;
 use OCA\LibreFinanceCooperativeProduction\Domain\Hours\HoursCsvParser;
 use OCA\LibreFinanceCooperativeProduction\Domain\Hours\ImportErrors;
 use OCA\LibreFinanceCooperativeProduction\Domain\Hours\KimaiTimesheetMapper;
@@ -186,7 +185,7 @@ final class HoursService {
 			if (!is_int($contactId) || $contactId <= 0 || isset($seconds[$contactId])) {
 				throw new DomainException('invalid_contract');
 			}
-			if (!is_int($value) || $value <= 0 || $value > Duration::MAX_SECONDS) {
+			if (!is_int($value) || $value <= 0 || $value > ContractedHours::MAX_SECONDS) {
 				throw new DomainException('invalid_contracted_seconds');
 			}
 			$this->finance->requireActiveContact($spaceId, Application::APP_ID, $contactId);

@@ -9,6 +9,7 @@ namespace OCA\LibreFinanceCooperativeProduction\Tests\Unit\Service;
 
 use DomainException;
 use OCA\LibreFinance\PublicAPI\FinanceApi;
+use OCA\LibreFinanceCooperativeProduction\Domain\Hours\ContractedHours;
 use OCA\LibreFinanceCooperativeProduction\Service\CustomerMappingService;
 use OCA\LibreFinanceCooperativeProduction\Service\HoursService;
 use OCA\LibreFinanceCooperativeProduction\Service\Kimai\KimaiClient;
@@ -27,7 +28,7 @@ use RuntimeException;
 
 /**
  * HoursService against an in-memory database and a fake Kimai: contract
- * precedence, the internal fallback of the kernel rows and rollback on a
+ * precedence, the internal fallback of the kernel rows, the contract bound and rollback on a
  * failed write. Synthetic members, customers and timesheets only.
  */
 final class HoursServiceTest extends DatabaseTestCase {
@@ -173,6 +174,27 @@ final class HoursServiceTest extends DatabaseTestCase {
 			'synthetic-manager');
 		self::assertSame([(string)self::EXTERNAL => 0, (string)self::INTERNAL_A => 4 * self::H,
 			(string)self::INTERNAL_B => 2 * self::H], self::kernelContracts($service->kernelWork(self::SPACE, self::MONTH)));
+	}
+
+	/** A contract covers every member of the customer: it may exceed one member's month (744 h). */
+	public function testContractAboveOneMonthOfOneMemberIsAccepted(): void {
+		$service = $this->service();
+		$summary = $service->saveContracted(self::SPACE, self::MONTH,
+			[['contactId' => self::EXTERNAL, 'seconds' => 805 * self::H]], 'synthetic-manager');
+		self::assertSame([805 * self::H, 'manual'], self::contracts($summary)[self::EXTERNAL]);
+		$summary = $service->saveContracted(self::SPACE, self::MONTH,
+			[['contactId' => self::EXTERNAL, 'seconds' => ContractedHours::MAX_SECONDS]], 'synthetic-manager');
+		self::assertSame([100_000 * self::H, 'manual'], self::contracts($summary)[self::EXTERNAL]);
+		foreach ([ContractedHours::MAX_SECONDS + 1, 0] as $seconds) {
+			try {
+				$service->saveContracted(self::SPACE, self::MONTH,
+					[['contactId' => self::EXTERNAL, 'seconds' => $seconds]], 'synthetic-manager');
+				self::fail('contract of ' . $seconds . ' s accepted');
+			} catch (DomainException $e) {
+				self::assertSame('invalid_contracted_seconds', $e->getMessage());
+			}
+		}
+		self::assertSame([100_000 * self::H, 'manual'], self::contracts($service->summary(self::SPACE, self::MONTH))[self::EXTERNAL]);
 	}
 
 	public function testFailedWriteDuringImportRollsBackTheWholeCompetence(): void {
