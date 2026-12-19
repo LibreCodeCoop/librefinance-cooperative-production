@@ -648,4 +648,85 @@ $t->checkModule('viewer cannot read publications', $b, $app, 'GET', $runPath . '
 $t->checkModule('viewer cannot change publication settings', $b, $app, 'PUT', $pubSettings, $pub, 403);
 $t->checkModule('publication of an unknown run', $a, $app, 'GET', $runs . '/99999999/publication', null, 404,
 	static fn (array $v): bool => ($v['error'] ?? null) === 'run_not_found');
+// Slice 7: capital retained in a closing, posted as non-cash journals attributed to the members (synthetic).
+$capSettings = $base . '/settings/capital-retention';
+$importedRun = $runs . '/' . (int)($imported['closings'][0]['runId'] ?? 0);
+$capAccount = static fn (string $code, string $name, string $class): int => (int)($t->check('create synthetic account ' . $code,
+	$a, 'POST', $base . '/accounts', ['code' => $code . substr($tag, 0, 4), 'name' => $name . ' ' . $tag, 'class' => $class,
+		'isBank' => false], 201)['id'] ?? 0);
+$capDebit = $capAccount('2810', 'Synthetic imported payroll to regularise', 'liability');
+$capCredit = $capAccount('3810', 'Synthetic retained capital to regularise', 'equity');
+$t->checkModule('capital retention starts unconfigured', $a, $app, 'GET', $capSettings, null, 200,
+	static fn (array $v): bool => ($v['configured'] ?? null) === false && array_key_exists('debitAccountId', $v)
+		&& $v['debitAccountId'] === null);
+$t->checkModule('retaining before the accounts are configured is refused', $a, $app, 'POST', $importedRun . '/capital-retention',
+	[], 422, static fn (array $v): bool => ($v['error'] ?? null) === 'capital_retention_not_configured');
+$t->checkModule('equal retention accounts are refused', $a, $app, 'PUT', $capSettings,
+	['debitAccountId' => $capDebit, 'creditAccountId' => $capDebit], 422,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'invalid_retention_accounts');
+$t->checkModule('a bank account is refused when posting', $a, $app, 'PUT', $capSettings,
+	['debitAccountId' => $chart['1000'], 'creditAccountId' => $capCredit], 200);
+$t->checkModule('the core refuses a retention on a bank account', $a, $app, 'POST', $importedRun . '/capital-retention', [], 422,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'bank_account_not_allowed');
+$t->checkModule('the refused retention left nothing behind', $a, $app, 'GET', $importedRun . '/capital-retention', null, 200,
+	static fn (array $v): bool => ($v['retentions'] ?? null) === []);
+$t->checkModule('save the retention accounts', $a, $app, 'PUT', $capSettings,
+	['debitAccountId' => $capDebit, 'creditAccountId' => $capCredit], 200,
+	static fn (array $v): bool => ($v['configured'] ?? null) === true && ($v['debitAccountId'] ?? null) === $capDebit
+		&& ($v['creditAccountId'] ?? null) === $capCredit);
+$importedBefore = $t->checkModule('read the imported closing before the retention', $a, $app, 'GET', $importedRun, null, 200);
+$db = \OCP\Server::get(\OCP\IDBConnection::class);
+$positions = static fn (): int => (int)$db->executeQuery('SELECT COUNT(*) FROM `*PREFIX*lf_member_capital_positions` WHERE `space_id` = ?',
+	[(int)$space['id']])->fetchOne();
+$positionsBefore = $positions();
+$retained = $t->checkModule('retain the capital of the imported closing', $a, $app, 'POST', $importedRun . '/capital-retention', [], 201,
+	static fn (array $v): bool => ($v['status'] ?? null) === 'posted' && ($v['revision'] ?? null) === 1
+		&& ($v['idempotencyKey'] ?? null) === 'lfcp:cap:' . (int)($imported['closings'][0]['runId'] ?? 0) . ':r1'
+		&& ($v['totalCents'] ?? null) === 5000 && count($v['entries'] ?? []) === 1
+		&& ($v['entries'][0]['memberId'] ?? null) === $memberId && ($v['entries'][0]['capitalCents'] ?? null) === 5000
+		&& ($v['entries'][0]['date'] ?? null) === '2026-01-31' && ($v['entries'][0]['journalId'] ?? 0) > 0);
+$capJournal = (int)($retained['entries'][0]['journalId'] ?? 0);
+$postings = static fn (int $journal): array => $db->executeQuery('SELECT p.`account_id`, p.`amount_minor`, a.`is_bank`, m.`contact_id`, m.`classification`'
+	. ' FROM `*PREFIX*lf_postings` p JOIN `*PREFIX*lf_accounts` a ON a.`id` = p.`account_id`'
+	. ' LEFT JOIN `*PREFIX*lf_member_equity` m ON m.`posting_id` = p.`id` WHERE p.`journal_id` = ? ORDER BY p.`id`',
+	[$journal])->fetchAllAssociative();
+$lines = $postings($capJournal);
+$t->record('the retention debits and credits the configured accounts, attributed to the member, without cash',
+	count($lines) === 2 && (int)$lines[0]['account_id'] === $capDebit && (int)$lines[0]['amount_minor'] === 5000
+	&& (int)$lines[1]['account_id'] === $capCredit && (int)$lines[1]['amount_minor'] === -5000
+	&& !array_filter(array_column($lines, 'is_bank'))
+	&& array_unique(array_map('intval', array_column($lines, 'contact_id'))) === [(int)($retained['entries'][0]['contactId'] ?? -1)]
+	&& array_unique(array_column($lines, 'classification')) === ['retained_pending'], 'postings', ['postings' => $lines]);
+$t->checkModule('retaining again returns the same journals', $a, $app, 'POST', $importedRun . '/capital-retention', [], 200,
+	static fn (array $v): bool => array_column($v['entries'] ?? [], 'journalId') === [$capJournal]);
+$t->checkModule('the retention changes nothing in the closing', $a, $app, 'GET', $importedRun, null, 200,
+	static fn (array $v): bool => ($v['members'] ?? null) === ($importedBefore['members'] ?? false));
+$t->record('the retention changes no capital position', $positions() === $positionsBefore, 'positions', []);
+$t->checkModule('viewer cannot retain capital', $b, $app, 'POST', $importedRun . '/capital-retention', [], 403);
+$t->checkModule('viewer cannot read retentions', $b, $app, 'GET', $importedRun . '/capital-retention', null, 403);
+$t->checkModule('void needs a reason', $a, $app, 'POST', $importedRun . '/capital-retention/void', ['reason' => ''], 422,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'invalid_reason');
+$voided = $t->checkModule('void the retention', $a, $app, 'POST', $importedRun . '/capital-retention/void',
+	['reason' => 'Synthetic correction'], 200,
+	static fn (array $v): bool => ($v['status'] ?? null) === 'voided' && ($v['voidReason'] ?? null) === 'Synthetic correction'
+		&& ($v['entries'][0]['reversalJournalId'] ?? 0) > 0);
+$reversal = $postings((int)($voided['entries'][0]['reversalJournalId'] ?? 0));
+$t->record('the reversal cancels the retention and keeps the attribution', count($reversal) === 2
+	&& (int)$reversal[0]['amount_minor'] + (int)$lines[0]['amount_minor'] === 0
+	&& array_unique(array_column($reversal, 'classification')) === ['retained_pending'], 'reversal', ['postings' => $reversal]);
+$t->checkModule('nothing left to void', $a, $app, 'POST', $importedRun . '/capital-retention/void', ['reason' => 'again'], 404,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'capital_retention_not_found');
+$t->checkModule('retaining again uses the next revision and new journals', $a, $app, 'POST', $importedRun . '/capital-retention', [], 201,
+	static fn (array $v): bool => ($v['revision'] ?? null) === 2 && ($v['status'] ?? null) === 'posted'
+		&& ($v['entries'][0]['journalId'] ?? 0) > 0 && ($v['entries'][0]['journalId'] ?? 0) !== $capJournal);
+$t->checkModule('the retentions are listed newest first', $a, $app, 'GET', $importedRun . '/capital-retention', null, 200,
+	static fn (array $v): bool => array_column($v['retentions'] ?? [], 'status') === ['posted', 'voided']);
+$capitalOf = array_filter(array_column($runMembers, 'capitalCents', 'memberId'));
+ksort($capitalOf);
+$t->checkModule('the calculated run retains its own competence', $a, $app, 'POST', $runPath . '/capital-retention', [], 201,
+	static fn (array $v): bool => $capitalOf !== [] && ($v['totalCents'] ?? null) === array_sum($capitalOf)
+		&& array_column($v['entries'] ?? [], 'capitalCents', 'memberId') === $capitalOf
+		&& array_unique(array_column($v['entries'] ?? [], 'date')) === ['2026-06-30']);
+$t->checkModule('a superseded run cannot retain capital', $a, $app, 'POST', $runs . '/' . $firstId . '/capital-retention', [], 409,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'run_not_approved');
 $t->finish();

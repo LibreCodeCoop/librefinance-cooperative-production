@@ -69,6 +69,9 @@ Manager role (module gate). Parameters:
   lock wait timeout); the replay check runs again under the competence's
   lock, so a concurrent import of the same key is reported as a replay.
 
+An imported closing's `capital` can be recorded in LibreFinance as retained capital to regularise, like a
+calculated run's: see [CAPITAL-RETENTION.md](CAPITAL-RETENTION.md).
+
 ## Fields
 
 | Field (JSON) | CSV column (case and accents ignored) | Required | Format |
@@ -149,5 +152,5 @@ reports `superseded`). The run memory has the indicators
 `imported_production`, `imported_discounts`, `capital_total`, `imported_net`,
 `imported_transfer`, `imported_shifts`, `member_count`, `worked_seconds`
 and `imported_appropriated`. Imported runs are never published as bills;
-the capital part is recorded only (posting the integralization to the
-member's equity is a follow-up, see docs/PUBLICATION.md).
+the capital part can be posted as retained capital to regularise (see
+docs/CAPITAL-RETENTION.md).

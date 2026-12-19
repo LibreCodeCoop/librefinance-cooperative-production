@@ -25,6 +25,7 @@ use OCP\IDBConnection;
  *
  * @psalm-import-type LibreFinanceCooperativeProductionSettings from ResponseDefinitions
  * @psalm-import-type LibreFinanceCooperativeProductionPublicationSettings from ResponseDefinitions
+ * @psalm-import-type LibreFinanceCooperativeProductionCapitalRetentionSettings from ResponseDefinitions
  */
 final class SettingsService {
 	private const TABLE = 'lfcp_settings';
@@ -242,6 +243,55 @@ final class SettingsService {
 			throw new DomainException('settings_not_configured');
 		}
 		return $this->getPublication($spaceId);
+	}
+
+	/**
+	 * The two accounts of the capital retention entry, null until configured.
+	 *
+	 * @return array{debitAccountId: int, creditAccountId: int}|null
+	 */
+	public function retention(int $spaceId): ?array {
+		$row = $this->row($spaceId);
+		if ($row === null || ($row['cap_updated_at'] ?? null) === null) {
+			return null;
+		}
+		return ['debitAccountId' => (int)$row['cap_debit_account_id'], 'creditAccountId' => (int)$row['cap_credit_account_id']];
+	}
+
+	/** @return LibreFinanceCooperativeProductionCapitalRetentionSettings */
+	public function getRetention(int $spaceId): array {
+		$row = $this->row($spaceId);
+		$accounts = $this->retention($spaceId);
+		return ['configured' => $accounts !== null,
+			'debitAccountId' => $accounts['debitAccountId'] ?? null,
+			'creditAccountId' => $accounts['creditAccountId'] ?? null,
+			'updatedBy' => $accounts === null ? null : (string)$row['cap_updated_by'],
+			'updatedAt' => $accounts === null ? null : (int)$row['cap_updated_at']];
+	}
+
+	/**
+	 * Replace the accounts of the capital retention entry (stored with the
+	 * production settings, which must be saved first: settings_not_configured).
+	 * Two distinct positive account ids; LibreFinance checks them when posting
+	 * (active leaf accounts of the book currency, never a bank account).
+	 *
+	 * @return LibreFinanceCooperativeProductionCapitalRetentionSettings
+	 */
+	public function saveRetention(int $spaceId, int $debitAccountId, int $creditAccountId, string $uid): array {
+		if ($debitAccountId < 1 || $creditAccountId < 1 || $debitAccountId === $creditAccountId) {
+			throw new DomainException('invalid_retention_accounts');
+		}
+		$q = $this->db->getQueryBuilder();
+		$q->update(self::TABLE)
+			->set('cap_debit_account_id', $q->createNamedParameter($debitAccountId, IQueryBuilder::PARAM_INT))
+			->set('cap_credit_account_id', $q->createNamedParameter($creditAccountId, IQueryBuilder::PARAM_INT))
+			->set('cap_updated_by', $q->createNamedParameter($uid))
+			->set('cap_updated_at', $q->createNamedParameter($this->time->getTime(), IQueryBuilder::PARAM_INT))
+			->where($q->expr()->eq('space_id', $q->createNamedParameter($spaceId, IQueryBuilder::PARAM_INT)));
+		if ($q->executeStatement() === 0) {
+			throw new DomainException('settings_not_configured');
+		}
+		return $this->getRetention($spaceId);
 	}
 
 	/** @param array<string, mixed> $row */
