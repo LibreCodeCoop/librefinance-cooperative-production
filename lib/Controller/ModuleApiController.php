@@ -9,41 +9,39 @@ namespace OCA\LibreFinanceCooperativeProduction\Controller;
 
 use DomainException;
 use OCA\LibreFinance\PublicAPI\FinanceApi;
-use OCA\LibreFinanceCooperativeProduction\AppInfo\Application;
 use OCA\LibreFinanceCooperativeProduction\AppInfo\Dependencies;
 use OCA\LibreFinanceCooperativeProduction\Domain\Hours\ImportErrors;
+use OCA\LibreFinanceCooperativeProduction\PublicAPI\ProductionGate;
 use OCP\AppFramework\Controller;
 use OCP\AppFramework\Http\JSONResponse;
 use OCP\IRequest;
 use OCP\IUserSession;
 
 /**
- * Every action passes the LibreFinance module gate before any work: the
+ * Every action passes the module gate (ProductionGate) before any work: the
  * module requires the manager role, because members' terms and the
  * production memory reveal each member's pay. Gate and domain errors become
  * stable `{error: code}` bodies with the core's status codes.
  */
 abstract class ModuleApiController extends Controller {
-	public const REQUIRED_ROLE = 'manager';
+	public const REQUIRED_ROLE = ProductionGate::REQUIRED_ROLE;
+
+	private ProductionGate $gate;
 
 	public function __construct(
 		string $appName,
 		IRequest $request,
-		private FinanceApi $finance,
-		private IUserSession $session,
+		FinanceApi $finance,
+		IUserSession $session,
 	) {
 		parent::__construct($appName, $request);
+		$this->gate = new ProductionGate($finance, $session);
 	}
 
 	/** @param callable(string): array<string, mixed> $work receives the current user ID */
 	protected function gated(int $spaceId, callable $work, int $status = 200): JSONResponse {
 		try {
-			$this->finance->requireModule($spaceId, Application::APP_ID, self::REQUIRED_ROLE);
-			$uid = $this->session->getUser()?->getUID();
-			if ($uid === null) {
-				throw new DomainException('authentication_required');
-			}
-			return new JSONResponse($work($uid), $status);
+			return new JSONResponse($work($this->gate->require($spaceId)), $status);
 		} catch (ImportErrors $e) {
 			return new JSONResponse(['error' => $e->getMessage(), 'errors' => $e->errors], self::status($e->getMessage()));
 		} catch (DomainException $e) {
