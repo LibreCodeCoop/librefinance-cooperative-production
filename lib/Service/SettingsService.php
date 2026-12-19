@@ -29,6 +29,7 @@ use OCP\IDBConnection;
  */
 final class SettingsService {
 	private const TABLE = 'lfcp_settings';
+	private const RETENTION = 'lfcp_retention_settings';
 	/** CategoryRoles key → column. */
 	private const ROLE_COLUMNS = [
 		'customerCostCategoryIds' => 'customer_cost_category_ids',
@@ -247,33 +248,34 @@ final class SettingsService {
 
 	/**
 	 * The two accounts of the capital retention entry, null until configured.
+	 * Stored apart from the production settings (lfcp_retention_settings):
+	 * a workspace that only imports historical closings configures them too.
 	 *
 	 * @return array{debitAccountId: int, creditAccountId: int}|null
 	 */
 	public function retention(int $spaceId): ?array {
-		$row = $this->row($spaceId);
-		if ($row === null || ($row['cap_updated_at'] ?? null) === null) {
+		$row = $this->retentionRow($spaceId);
+		if ($row === null) {
 			return null;
 		}
-		return ['debitAccountId' => (int)$row['cap_debit_account_id'], 'creditAccountId' => (int)$row['cap_credit_account_id']];
+		return ['debitAccountId' => (int)$row['debit_account_id'], 'creditAccountId' => (int)$row['credit_account_id']];
 	}
 
 	/** @return LibreFinanceCooperativeProductionCapitalRetentionSettings */
 	public function getRetention(int $spaceId): array {
-		$row = $this->row($spaceId);
-		$accounts = $this->retention($spaceId);
-		return ['configured' => $accounts !== null,
-			'debitAccountId' => $accounts['debitAccountId'] ?? null,
-			'creditAccountId' => $accounts['creditAccountId'] ?? null,
-			'updatedBy' => $accounts === null ? null : (string)$row['cap_updated_by'],
-			'updatedAt' => $accounts === null ? null : (int)$row['cap_updated_at']];
+		$row = $this->retentionRow($spaceId);
+		return ['configured' => $row !== null,
+			'debitAccountId' => $row === null ? null : (int)$row['debit_account_id'],
+			'creditAccountId' => $row === null ? null : (int)$row['credit_account_id'],
+			'updatedBy' => $row === null ? null : (string)$row['updated_by'],
+			'updatedAt' => $row === null ? null : (int)$row['updated_at']];
 	}
 
 	/**
-	 * Replace the accounts of the capital retention entry (stored with the
-	 * production settings, which must be saved first: settings_not_configured).
-	 * Two distinct positive account ids; LibreFinance checks them when posting
-	 * (active leaf accounts of the book currency, never a bank account).
+	 * Replace the accounts of the capital retention entry. Independent of the
+	 * production settings. Two distinct positive account ids; LibreFinance
+	 * checks them when posting (active leaf accounts of the book currency,
+	 * never a bank account).
 	 *
 	 * @return LibreFinanceCooperativeProductionCapitalRetentionSettings
 	 */
@@ -281,17 +283,46 @@ final class SettingsService {
 		if ($debitAccountId < 1 || $creditAccountId < 1 || $debitAccountId === $creditAccountId) {
 			throw new DomainException('invalid_retention_accounts');
 		}
-		$q = $this->db->getQueryBuilder();
-		$q->update(self::TABLE)
-			->set('cap_debit_account_id', $q->createNamedParameter($debitAccountId, IQueryBuilder::PARAM_INT))
-			->set('cap_credit_account_id', $q->createNamedParameter($creditAccountId, IQueryBuilder::PARAM_INT))
-			->set('cap_updated_by', $q->createNamedParameter($uid))
-			->set('cap_updated_at', $q->createNamedParameter($this->time->getTime(), IQueryBuilder::PARAM_INT))
-			->where($q->expr()->eq('space_id', $q->createNamedParameter($spaceId, IQueryBuilder::PARAM_INT)));
-		if ($q->executeStatement() === 0) {
-			throw new DomainException('settings_not_configured');
+		$values = [
+			'debit_account_id' => $debitAccountId,
+			'credit_account_id' => $creditAccountId,
+			'updated_by' => $uid,
+			'updated_at' => $this->time->getTime(),
+		];
+		$update = $this->db->getQueryBuilder();
+		$update->update(self::RETENTION);
+		foreach ($values as $column => $value) {
+			$update->set($column, $update->createNamedParameter($value, is_int($value) ? IQueryBuilder::PARAM_INT : IQueryBuilder::PARAM_STR));
+		}
+		$update->where($update->expr()->eq('space_id', $update->createNamedParameter($spaceId, IQueryBuilder::PARAM_INT)));
+		// Matched rows (Nextcloud enables MYSQL_ATTR_FOUND_ROWS): 0 means no row yet.
+		if ($update->executeStatement() === 0) {
+			$insert = $this->db->getQueryBuilder();
+			$insert->insert(self::RETENTION)
+				->setValue('space_id', $insert->createNamedParameter($spaceId, IQueryBuilder::PARAM_INT));
+			foreach ($values as $column => $value) {
+				$insert->setValue($column, $insert->createNamedParameter($value,
+					is_int($value) ? IQueryBuilder::PARAM_INT : IQueryBuilder::PARAM_STR));
+			}
+			try {
+				$insert->executeStatement();
+			} catch (DbException $e) {
+				if ($e->getReason() === DbException::REASON_UNIQUE_CONSTRAINT_VIOLATION) {
+					throw new DomainException('concurrent_change', previous: $e);
+				}
+				throw $e;
+			}
 		}
 		return $this->getRetention($spaceId);
+	}
+
+	/** @return array<string, mixed>|null */
+	private function retentionRow(int $spaceId): ?array {
+		$q = $this->db->getQueryBuilder();
+		$q->select('*')->from(self::RETENTION)
+			->where($q->expr()->eq('space_id', $q->createNamedParameter($spaceId, IQueryBuilder::PARAM_INT)));
+		$row = $q->executeQuery()->fetchAssociative();
+		return $row === false ? null : $row;
 	}
 
 	/** @param array<string, mixed> $row */

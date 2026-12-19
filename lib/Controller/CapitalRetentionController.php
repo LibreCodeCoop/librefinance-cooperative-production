@@ -58,7 +58,7 @@ final class CapitalRetentionController extends ModuleApiController {
 	/**
 	 * Replace the accounts of the capital retention entry
 	 *
-	 * Each member's retained capital is debited to the clearing account and credited to the account of the capital retained to be regularized. LibreFinance checks the accounts when posting: active leaf accounts of the book currency, never a bank account. The production settings must be saved first.
+	 * Each member's retained capital is debited to the clearing account and credited to the account of the capital retained to be regularized. LibreFinance checks the accounts when posting: active leaf accounts of the book currency, never a bank account. Independent of the production settings: a workspace that only imports historical closings configures them too.
 	 *
 	 * @param int $spaceId Workspace identifier
 	 * @param int $debitAccountId LibreFinance account debited, a clearing account (suggested: "Folha importada a regularizar")
@@ -69,7 +69,7 @@ final class CapitalRetentionController extends ModuleApiController {
 	 * 401: Authentication required
 	 * 403: Manager role required or module disabled
 	 * 404: Workspace or module not found
-	 * 422: Missing, equal or invalid accounts (invalid_retention_accounts), or production settings not saved yet (settings_not_configured)
+	 * 422: Missing, equal or invalid accounts (invalid_retention_accounts)
 	 */
 	#[OpenAPI(scope: OpenAPI::SCOPE_DEFAULT)]
 	#[NoAdminRequired]

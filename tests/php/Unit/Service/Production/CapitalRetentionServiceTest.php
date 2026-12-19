@@ -40,8 +40,9 @@ final class CapitalRetentionServiceTest extends DatabaseTestCase {
 			'lfcp_settings' => [['space_id' => self::SPACE, 'reference_percent' => '25', 'cap_multiplier' => '2',
 				'hours_per_day' => 8, 'frra_divisor' => 12, 'allowance_percent' => '20', 'internal_contact_ids' => '[]',
 				'production_category_ids' => '[]', 'payment_day' => null, 'updated_by' => 'synthetic-manager',
-				'updated_at' => 1767225600, 'cap_debit_account_id' => 71, 'cap_credit_account_id' => 72,
-				'cap_updated_by' => 'synthetic-manager', 'cap_updated_at' => 1767225600]],
+				'updated_at' => 1767225600]],
+			'lfcp_retention_settings' => [['space_id' => self::SPACE, 'debit_account_id' => 71, 'credit_account_id' => 72,
+				'updated_by' => 'synthetic-manager', 'updated_at' => 1767225600]],
 			'lfcp_members' => [
 				['id' => 1, 'space_id' => self::SPACE, 'contact_id' => 500, 'tax_id' => '12345678909'],
 				['id' => 2, 'space_id' => self::SPACE, 'contact_id' => 501, 'tax_id' => '11222333000181'],
@@ -186,9 +187,10 @@ final class CapitalRetentionServiceTest extends DatabaseTestCase {
 		$this->expectDomain('run_not_found', fn () => $service->retain(self::SPACE, 99, 'x'));
 		$this->expectDomain('core_journal_api_unavailable', fn () => $this->service(false)->retain(self::SPACE, self::RUN, 'x'));
 		$this->expectDomain('core_journal_api_unavailable', fn () => $this->service(false)->void(self::SPACE, self::RUN, 'r', 'x'));
-		$this->tables['lfcp_settings'][0]['cap_updated_at'] = null;
+		$accounts = $this->tables['lfcp_retention_settings'];
+		$this->tables['lfcp_retention_settings'] = [];
 		$this->expectDomain('capital_retention_not_configured', fn () => $service->retain(self::SPACE, self::RUN, 'x'));
-		$this->tables['lfcp_settings'][0]['cap_updated_at'] = 1767225600;
+		$this->tables['lfcp_retention_settings'] = $accounts;
 		$this->tables['lfcp_run_members'][1]['capital_cents'] = 0;
 		$this->expectDomain('nothing_to_retain', fn () => $service->retain(self::SPACE, self::RUN, 'x'));
 		self::assertSame([], $this->calls);
@@ -235,7 +237,29 @@ final class CapitalRetentionServiceTest extends DatabaseTestCase {
 		self::assertSame([['post', 'lfcp:cap:10:r1'], ['void', 'lfcp:cap:10:r1'], ['void', 'lfcp:cap:10:r1']], $this->calls);
 	}
 
-	public function testRetentionSettingsNeedTheProductionSettingsAndTwoAccounts(): void {
+	public function testAWorkspaceWithoutProductionSettingsRetainsAnImportedClosing(): void {
+		// Only historical closings: no production settings row at all.
+		unset($this->tables['lfcp_settings']);
+		$this->tables['lfcp_retention_settings'] = [];
+		$service = $this->service();
+		$this->expectDomain('capital_retention_not_configured', fn () => $service->retain(self::SPACE, self::IMPORTED, 'x'));
+		$db = $this->db();
+		$time = $this->createStub(ITimeFactory::class);
+		$time->method('getTime')->willReturn(1775000000);
+		$settings = new SettingsService($db, $this->createStub(FinanceApi::class), $time);
+		self::assertSame(['configured' => true, 'debitAccountId' => 91, 'creditAccountId' => 92, 'updatedBy' => 'synthetic-manager',
+			'updatedAt' => 1775000000], $settings->saveRetention(self::SPACE, 91, 92, 'synthetic-manager'));
+		self::assertFalse($settings->get(self::SPACE)['configured']);
+		self::assertArrayNotHasKey('lfcp_settings', $this->tables);
+		$r = $service->retain(self::SPACE, self::IMPORTED, 'x');
+		self::assertTrue($r['created']);
+		self::assertSame(['posted', 91, 92, 3500], [$r['retention']['status'], $r['retention']['debitAccountId'],
+			$r['retention']['creditAccountId'], $r['retention']['totalCents']]);
+		self::assertSame('voided', $service->void(self::SPACE, self::IMPORTED, 'Synthetic correction', 'x')['status']);
+		self::assertSame(['voided'], array_column($service->list(self::SPACE, self::IMPORTED)['retentions'], 'status'));
+	}
+
+	public function testRetentionSettingsAreIndependentAndNeedTwoAccounts(): void {
 		$db = $this->db();
 		$time = $this->createStub(ITimeFactory::class);
 		$time->method('getTime')->willReturn(1775000000);
@@ -247,9 +271,16 @@ final class CapitalRetentionServiceTest extends DatabaseTestCase {
 		foreach ([[0, 72], [71, 71], [71, -1]] as [$debit, $credit]) {
 			$this->expectDomain('invalid_retention_accounts', fn () => $settings->saveRetention(self::SPACE, $debit, $credit, 'x'));
 		}
-		$this->expectDomain('settings_not_configured', fn () => $settings->saveRetention(8, 1, 2, 'x'));
+		self::assertCount(1, $this->tables['lfcp_retention_settings']);
+		// A workspace without production settings saves them too, and stays without production settings.
+		self::assertSame(['configured' => true, 'debitAccountId' => 1, 'creditAccountId' => 2, 'updatedBy' => 'x',
+			'updatedAt' => 1775000000], $settings->saveRetention(8, 1, 2, 'x'));
+		self::assertFalse($settings->get(8)['configured']);
+		self::assertSame([self::SPACE], array_column($this->tables['lfcp_settings'], 'space_id'));
 		self::assertSame(['configured' => true, 'debitAccountId' => 81, 'creditAccountId' => 82, 'updatedBy' => 'y',
 			'updatedAt' => 1775000000], $settings->saveRetention(self::SPACE, 81, 82, 'y'));
+		self::assertSame([[self::SPACE, 81, 82], [8, 1, 2]], array_map(static fn (array $r): array => [$r['space_id'],
+			$r['debit_account_id'], $r['credit_account_id']], $this->tables['lfcp_retention_settings']));
 	}
 
 	private function expectDomain(string $code, callable $call): void {

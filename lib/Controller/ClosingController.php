@@ -39,7 +39,7 @@ final class ClosingController extends ModuleApiController {
 	/**
 	 * Import competences already closed in another system as read-only approved runs
 	 *
-	 * Format in docs/HISTORICAL-CLOSINGS.md: JSON closings, or a CSV (text or multipart file) with the columns Competência (or the competence parameter), Cooperado (member id or CPF/CNPJ), Horas, Produção, Líquido and optionally Plantões, Descontos, Repasse, INSS, IRPF. Idempotent by competence, source and external key: the same content again is a replay (200, with the run's current status), different content a conflict. Any error refuses the whole request.
+	 * Format in docs/HISTORICAL-CLOSINGS.md: JSON closings, or a CSV (text or multipart file) with the columns Competência (or the competence parameter), Cooperado (member id or CPF/CNPJ), Horas, Produção, Líquido and optionally Plantões, Descontos, Repasse, INSS, IRPF. Idempotent by competence, source and external key: the same content again is a replay (200, with the run's current status), different content a conflict. With replace true, a closing whose competence is closed by an imported closing (any key) replaces it: the new run is approved, the old one superseded (replacedRunId); only while the old closing has no active capital retention and no active publication. Any error refuses the whole request.
 	 *
 	 * @param int $spaceId Workspace identifier
 	 * @param string $source Identifier of the other system, 1-32 of a-z 0-9 . _ - (e.g. coop-na-mao)
@@ -47,6 +47,7 @@ final class ClosingController extends ModuleApiController {
 	 * @param ?string $csv CSV text instead of closings; omit both to send a multipart file
 	 * @param ?string $competence Competence YYYY-MM of every CSV row when the CSV has no competence column
 	 * @param ?string $externalKey External key of every CSV competence (default the competence)
+	 * @param bool $replace Replace the imported closing of each competence whose content differs (the old run becomes superseded)
 	 * @return JSONResponse<Http::STATUS_OK|Http::STATUS_CREATED, LibreFinanceCooperativeProductionClosingImport, array{}>|JSONResponse<Http::STATUS_UNAUTHORIZED|Http::STATUS_FORBIDDEN|Http::STATUS_NOT_FOUND|Http::STATUS_CONFLICT, LibreFinanceCooperativeProductionError, array{}>|JSONResponse<Http::STATUS_UNPROCESSABLE_ENTITY, LibreFinanceCooperativeProductionImportError, array{}>
 	 *
 	 * 200: Every closing was already imported with the same content
@@ -54,19 +55,19 @@ final class ClosingController extends ModuleApiController {
 	 * 401: Authentication required
 	 * 403: Manager role required or module disabled
 	 * 404: Workspace or module not found
-	 * 409: Same key with different content (import_conflict), competence already approved, or concurrent import
+	 * 409: Same key with different content without replace (import_conflict), competence already approved without replace (competence_already_approved), replace of a calculated run (closing_not_imported), of a closing with an active capital retention (closing_has_retention) or publication (closing_published), with other appropriations than the replaced closing (closing_appropriations_changed), or concurrent import
 	 * 422: Invalid source or file; errors lists each rejected row with its column, code and competence
 	 */
 	#[OpenAPI(scope: OpenAPI::SCOPE_DEFAULT)]
 	#[NoAdminRequired]
 	#[FrontpageRoute(verb: 'POST', url: '/api/spaces/{spaceId}/closings/import')]
 	public function import(int $spaceId, string $source, ?array $closings = null, ?string $csv = null,
-		?string $competence = null, ?string $externalKey = null): JSONResponse {
+		?string $competence = null, ?string $externalKey = null, bool $replace = false): JSONResponse {
 		$created = false;
 		$response = $this->gated($spaceId, function (string $uid) use ($spaceId, $source, $closings, $csv, $competence,
-			$externalKey, &$created): array {
+			$externalKey, $replace, &$created): array {
 			$result = $this->closings->import($spaceId, $source, $closings, $closings === null ? ($csv ?? $this->uploadedCsv()) : null,
-				$competence, $externalKey, $uid);
+				$competence, $externalKey, $uid, $replace);
 			$created = $result['created'];
 			return $result['result'];
 		});

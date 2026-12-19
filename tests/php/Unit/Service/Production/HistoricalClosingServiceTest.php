@@ -151,6 +151,171 @@ final class HistoricalClosingServiceTest extends DatabaseTestCase {
 		self::assertCount(1, $this->tables['lfcp_runs']);
 	}
 
+	/** @return list<array<string, mixed>> a closing of 2025-05 whose member 1 retains $capital */
+	private static function closing(string $capital, string $key = 'cnm-2025-05'): array {
+		return [['competence' => '2025-05', 'externalKey' => $key, 'members' => [
+			['memberId' => 1, 'hours' => '10', 'production' => '1200', 'discounts' => '200', 'net' => '1000', 'capital' => $capital],
+			['memberId' => 2, 'hours' => '1', 'production' => '300', 'net' => '300']]]];
+	}
+
+	public function testReplaceSupersedesTheImportedClosingAndStaysIdempotent(): void {
+		$service = $this->service();
+		$first = $service->import(self::SPACE, 'coop-na-mao', self::closing('0'), null, null, null, 'synthetic-manager');
+		$oldId = $first['result']['closings'][0]['runId'];
+		self::assertNull($first['result']['closings'][0]['replacedRunId']);
+		// Without replace a corrected closing still conflicts.
+		try {
+			$service->import(self::SPACE, 'coop-na-mao', self::closing('50'), null, null, null, 'synthetic-manager');
+			self::fail('expected import_conflict');
+		} catch (DomainException $e) {
+			self::assertSame('import_conflict', $e->getMessage());
+		}
+		$replaced = $service->import(self::SPACE, 'coop-na-mao', self::closing('50'), null, null, null, 'synthetic-manager', true);
+		self::assertTrue($replaced['created']);
+		$c = $replaced['result']['closings'][0];
+		self::assertSame([false, 'approved', $oldId], [$c['replayed'], $c['status'], $c['replacedRunId']]);
+		self::assertNotSame($oldId, $c['runId']);
+		$runs = array_column($this->tables['lfcp_runs'], null, 'id');
+		self::assertSame(['superseded', $c['runId'], 1775000000], [$runs[$oldId]['status'], $runs[$oldId]['superseded_by'],
+			$runs[$oldId]['superseded_at']]);
+		// The old run keeps its key, content and members: the audit trail.
+		self::assertSame(['coop-na-mao', 'cnm-2025-05'], [$runs[$oldId]['import_source'], $runs[$oldId]['external_key']]);
+		self::assertSame(['approved', 'imported', 'cnm-2025-05'], [$runs[$c['runId']]['status'], $runs[$c['runId']]['source'],
+			$runs[$c['runId']]['external_key']]);
+		self::assertSame([[$oldId, 0], [$c['runId'], 5000]], array_map(static fn (array $m): array => [$m['run_id'],
+			$m['capital_cents']], array_values(array_filter($this->tables['lfcp_run_members'],
+				static fn (array $m): bool => $m['member_id'] === 1))));
+		$closings = array_column($this->tables['lfcp_closings'], 'approved_run_id', 'competence');
+		self::assertSame($c['runId'], $closings['2025-05']);
+
+		// The identical replacement again, and the plain import of it, are replays of the new run.
+		foreach ([true, false] as $replace) {
+			$again = $service->import(self::SPACE, 'coop-na-mao', self::closing('50'), null, null, null, 'x', $replace);
+			self::assertFalse($again['created']);
+			self::assertSame([[$c['runId'], true, 'approved', null]], array_map(static fn (array $r): array => [$r['runId'],
+				$r['replayed'], $r['status'], $r['replacedRunId']], $again['result']['closings']));
+		}
+		self::assertCount(2, $this->tables['lfcp_runs']);
+		// The old content under the same key, without replace, is now a conflict.
+		try {
+			$service->import(self::SPACE, 'coop-na-mao', self::closing('0'), null, null, null, 'x');
+			self::fail('expected import_conflict');
+		} catch (DomainException $e) {
+			self::assertSame('import_conflict', $e->getMessage());
+		}
+		// Another key replaces too.
+		$other = $service->import(self::SPACE, 'coop-na-mao', self::closing('60', 'cnm-2025-05-b'), null, null, null, 'x', true);
+		self::assertSame($c['runId'], $other['result']['closings'][0]['replacedRunId']);
+		self::assertSame(['superseded', 'superseded', 'approved'], array_column($this->tables['lfcp_runs'], 'status'));
+	}
+
+	public function testReplaceIsRefusedWhileTheClosingHasARetentionOrAPublication(): void {
+		$service = $this->service();
+		$runId = $service->import(self::SPACE, 'coop-na-mao', self::closing('0'), null, null, null, 'x')['result']['closings'][0]['runId'];
+		$before = $this->tables;
+		foreach ([['lfcp_capital_retentions', 'posted', 'closing_has_retention'],
+			['lfcp_capital_retentions', 'pending', 'closing_has_retention'],
+			['lfcp_publications', 'published', 'closing_published'],
+			['lfcp_publications', 'pending', 'closing_published']] as [$table, $status, $code]) {
+			$this->tables = $before;
+			$this->tables[$table] = [['id' => 900, 'space_id' => self::SPACE, 'run_id' => $runId, 'competence' => '2025-05',
+				'status' => 'voided'], ['id' => 901, 'space_id' => self::SPACE, 'run_id' => $runId, 'competence' => '2025-05',
+				'status' => $status]];
+			$state = $this->tables;
+			try {
+				$service->import(self::SPACE, 'coop-na-mao', self::closing('50'), null, null, null, 'x', true);
+				self::fail('expected ' . $code);
+			} catch (DomainException $e) {
+				self::assertSame($code, $e->getMessage());
+			}
+			self::assertSame($state, $this->tables);
+		}
+		// Once every retention is voided the closing can be replaced.
+		$this->tables = $before;
+		$this->tables['lfcp_capital_retentions'] = [['id' => 900, 'space_id' => self::SPACE, 'run_id' => $runId,
+			'competence' => '2025-05', 'status' => 'voided']];
+		$replaced = $service->import(self::SPACE, 'coop-na-mao', self::closing('50'), null, null, null, 'x', true);
+		self::assertSame($runId, $replaced['result']['closings'][0]['replacedRunId']);
+	}
+
+	public function testARetentionPostedBetweenTheCheckAndTheLockRefusesTheReplacement(): void {
+		$service = $this->service();
+		$runId = $service->import(self::SPACE, 'coop-na-mao', self::closing('0'), null, null, null, 'x')['result']['closings'][0]['runId'];
+		$done = false;
+		$this->onWrite = function (array $write) use ($runId, &$done): ?int {
+			if (!$done && $write['op'] === 'update' && $write['table'] === 'lfcp_closings'
+				&& ($write['where']['competence'] ?? null) === '2025-05') {
+				$done = true;
+				$this->tables['lfcp_capital_retentions'] = [['id' => 900, 'space_id' => self::SPACE, 'run_id' => $runId,
+					'competence' => '2025-05', 'status' => 'posted']];
+			}
+			return null;
+		};
+		try {
+			$service->import(self::SPACE, 'coop-na-mao', self::closing('50'), null, null, null, 'x', true);
+			self::fail('expected closing_has_retention');
+		} catch (DomainException $e) {
+			self::assertSame('closing_has_retention', $e->getMessage());
+		}
+		self::assertTrue($done);
+		self::assertSame(1, $this->transactions['rollBack']);
+		self::assertSame(['approved'], array_column($this->tables['lfcp_runs'], 'status'));
+	}
+
+	public function testReplaceMustRepeatTheAppropriations(): void {
+		$service = $this->service();
+		$ledger = [['documentId' => 77, 'cents' => 150000], ['eventKey' => 'journal:12', 'cents' => 30000]];
+		$closing = static fn (string $capital, ?array $appropriations): array => [self::closing($capital)[0]
+			+ ($appropriations === null ? [] : ['appropriations' => $appropriations])];
+		$runId = $service->import(self::SPACE, 'coop-na-mao', $closing('0', $ledger), null, null, null,
+			'x')['result']['closings'][0]['runId'];
+		$before = $this->tables;
+		// Missing, partial, other cents or another receipt: refused, nothing written.
+		foreach ([null, [], [$ledger[0]], [$ledger[0], ['eventKey' => 'journal:12', 'cents' => 30001]],
+			[$ledger[0], ['eventKey' => 'journal:13', 'cents' => 30000]],
+			[...$ledger, ['documentId' => 78, 'cents' => 1]]] as $appropriations) {
+			try {
+				$service->import(self::SPACE, 'coop-na-mao', $closing('50', $appropriations), null, null, null, 'x', true);
+				self::fail('expected closing_appropriations_changed');
+			} catch (DomainException $e) {
+				self::assertSame('closing_appropriations_changed', $e->getMessage());
+			}
+			self::assertSame($before, $this->tables);
+		}
+		// The CSV form carries no appropriations.
+		$csv = "Competência;Cooperado;Plantões;Horas;Produção;Descontos;Líquido;Repasse\n"
+			. "2025-05;1;;10;1.200,00;200,00;1.000,00;1.000,00\n";
+		try {
+			$service->import(self::SPACE, 'coop-na-mao', null, $csv, null, 'cnm-2025-05', 'x', true);
+			self::fail('expected closing_appropriations_changed');
+		} catch (DomainException $e) {
+			self::assertSame('closing_appropriations_changed', $e->getMessage());
+		}
+		// The same appropriations, in any order: replaced, the new run carries the ledger.
+		$replaced = $service->import(self::SPACE, 'coop-na-mao', $closing('50', array_reverse($ledger)), null, null, null,
+			'x', true)['result']['closings'][0];
+		self::assertSame($runId, $replaced['replacedRunId']);
+		self::assertSame(['document:77' => 150000, 'event:journal:12' => 30000],
+			(new RunRepository($this->db()))->appropriated(self::SPACE, '2025-06'));
+	}
+
+	public function testOnlyAnImportedClosingIsReplaced(): void {
+		$this->tables['lfcp_runs'] = [['id' => 40, 'space_id' => self::SPACE, 'competence' => '2025-05', 'source' => 'calculated',
+			'status' => 'approved', 'input_hash' => str_repeat('0', 64), 'import_source' => null, 'external_key' => null]];
+		$this->tables['lfcp_closings'] = [['space_id' => self::SPACE, 'competence' => '2025-05', 'approved_run_id' => 40,
+			'version' => 1]];
+		$service = $this->service();
+		foreach ([[false, 'competence_already_approved'], [true, 'closing_not_imported']] as [$replace, $code]) {
+			try {
+				$service->import(self::SPACE, 'coop-na-mao', self::closing('50'), null, null, null, 'x', $replace);
+				self::fail('expected ' . $code);
+			} catch (DomainException $e) {
+				self::assertSame($code, $e->getMessage());
+			}
+		}
+		self::assertCount(1, $this->tables['lfcp_runs']);
+	}
+
 	public function testUnknownMembersRefuseEverything(): void {
 		try {
 			$this->service()->import(self::SPACE, 'coop-na-mao', [[
