@@ -413,7 +413,8 @@ $first = $t->checkModule('calculate June from July money', $a, $app, 'POST', $ca
 			&& $members[$memberId]['netCents'] === $members[$memberId]['grossCents'] - $members[$memberId]['inssCents']
 				- $members[$memberId]['irpfCents'] + $members[$memberId]['allowanceCents']
 			&& $members[$memberId]['taxYear'] === 2026 && $members[$memberId]['taxMonth'] === 6
-			&& $members[$memberId]['capitalCents'] === 0 && ($ind['capital_total'] ?? null) === '0'
+			&& $members[$memberId]['capitalCents'] === 0 && $members[$cnpjMemberId]['capitalCents'] === 5000
+			&& $members[$cnpjMemberId]['otherDiscountsCents'] === 5000 && ($ind['capital_total'] ?? null) === '5000'
 			&& ($blockedCost['run']['id'] ?? 0) < ($v['run']['id'] ?? 0);
 	});
 $firstId = (int)($first['run']['id'] ?? 0);
