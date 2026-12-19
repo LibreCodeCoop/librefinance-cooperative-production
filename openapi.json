@@ -3659,7 +3659,7 @@
                                     "contracts": {
                                         "type": "array",
                                         "default": [],
-                                        "description": "Contracted seconds per active customer contact, at most 500; an empty list removes the manual contracts. A Kimai-derived contract of the same customer is kept, shadowed by the manual one, and applies again once the manual one is removed",
+                                        "description": "Contracted seconds per active customer contact (1..360000000, that is up to 100000 hours: a contract covers every member working for the customer), at most 500; an empty list removes the manual contracts. A Kimai-derived contract of the same customer is kept, shadowed by the manual one, and applies again once the manual one is removed",
                                         "items": {
                                             "type": "object",
                                             "required": [

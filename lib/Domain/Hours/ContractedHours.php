@@ -19,6 +19,13 @@ namespace OCA\LibreFinanceCooperativeProduction\Domain\Hours;
 final class ContractedHours {
 	public const MANUAL = 'manual';
 	public const KIMAI = 'kimai';
+	/**
+	 * Upper bound of a customer's contracted seconds in a competence:
+	 * 100,000 hours. A contract covers every member working for the customer,
+	 * so it is not bounded by one entry or one member's month
+	 * ({@see Duration::MAX_SECONDS}); the bound only rejects typing errors.
+	 */
+	public const MAX_SECONDS = 100_000 * 3600;
 
 	/**
 	 * Effective contract per contact.
@@ -43,7 +50,7 @@ final class ContractedHours {
 	/**
 	 * Contracted seconds per contact for the calculation kernel: the effective
 	 * contracts, and for an internal contact with hours but no stored contract
-	 * the competence's total on all internal contacts
+	 * its own worked seconds, so the internal work is contracted once
 	 * ({@see LegacyHoursRules::internalContracts}).
 	 *
 	 * @param array<int, array{seconds: int, source: string}> $effective from {@see self::effective}

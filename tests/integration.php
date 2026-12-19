@@ -242,6 +242,12 @@ $t->checkModule('failed imports kept the stored rows', $a, $app, 'GET', $hours .
 $t->checkModule('contract with invalid seconds refused', $a, $app, 'PUT', $hours . '/2026-05/contracted',
 	['contracts' => [['contactId' => $cB, 'seconds' => 0]]], 422,
 	static fn (array $v): bool => ($v['error'] ?? null) === 'invalid_contracted_seconds');
+$t->checkModule('contract above the per-customer bound refused', $a, $app, 'PUT', $hours . '/2026-05/contracted',
+	['contracts' => [['contactId' => $cB, 'seconds' => 100000 * 3600 + 1]]], 422,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'invalid_contracted_seconds');
+$t->checkModule('contract above one member month accepted', $a, $app, 'PUT', $hours . '/2026-05/contracted',
+	['contracts' => [['contactId' => $cB, 'seconds' => 805 * 3600]]], 200,
+	static fn (array $v): bool => in_array(805 * 3600, array_column($v['customers'] ?? [], 'contractedSeconds'), true));
 $t->checkModule('contract of unknown contact refused', $a, $app, 'PUT', $hours . '/2026-05/contracted',
 	['contracts' => [['contactId' => 99999999, 'seconds' => 3600]]], 404);
 $t->checkModule('save contracted hours', $a, $app, 'PUT', $hours . '/2026-05/contracted',

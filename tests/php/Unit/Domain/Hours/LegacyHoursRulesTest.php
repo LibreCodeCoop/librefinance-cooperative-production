@@ -153,10 +153,15 @@ final class LegacyHoursRulesTest extends TestCase {
 		self::assertSame(0, LegacyHoursRules::budget('3600'));
 	}
 
-	/** Internal total subquery (lines 242-250) is every internal row's total_cliente (line 264). */
-	public function testInternalContractsAreTheInternalTotal(): void {
-		self::assertSame([90 => 4 * self::H, 91 => 4 * self::H],
-			LegacyHoursRules::internalContracts([50 => 9 * self::H, 90 => 3 * self::H, 91 => 1 * self::H], self::INTERNAL));
+	/**
+	 * Internal total subquery (lines 242-250): the internal work is one contract equal to its
+	 * total, counted once (as when it sits under one customer reference), split per contact.
+	 */
+	public function testInternalContractsAddUpToTheInternalTotalOnce(): void {
+		$contracts = LegacyHoursRules::internalContracts([50 => 9 * self::H, 90 => 3 * self::H, 91 => 1 * self::H], self::INTERNAL);
+		self::assertSame([90 => 3 * self::H, 91 => 1 * self::H], $contracts);
+		self::assertSame(4 * self::H, array_sum($contracts));
 		self::assertSame([], LegacyHoursRules::internalContracts([50 => self::H], self::INTERNAL));
+		self::assertSame([90 => self::H], LegacyHoursRules::internalContracts([90 => self::H, 91 => 0], self::INTERNAL));
 	}
 }

@@ -37,14 +37,15 @@ final class ContractedHoursTest extends TestCase {
 		self::assertSame([], ContractedHours::effective([]));
 	}
 
-	public function testKernelFallsBackToTheInternalTotalOnlyWithoutStoredContract(): void {
+	public function testKernelFallsBackToTheInternalHoursOnlyWithoutStoredContract(): void {
 		$internal = [90 => true, 91 => true];
 		$worked = [50 => 3600, 90 => 7200, 91 => 1800, 60 => 600];
 		$effective = ContractedHours::effective([self::row(50, 'kimai', 36000), self::row(91, 'manual', 5000)]);
-		// 90: no stored contract → total of internal hours (7200 + 1800); 91 keeps its manual contract;
+		// 90: no stored contract → its own hours; 91 keeps its manual contract;
 		// 60: external without contract → none (the kernel uses 0).
-		self::assertSame([50 => 36000, 91 => 5000, 90 => 9000], ContractedHours::forKernel($effective, $worked, $internal));
-		self::assertSame([90 => 9000, 91 => 9000], ContractedHours::forKernel([], $worked, $internal));
+		self::assertSame([50 => 36000, 91 => 5000, 90 => 7200], ContractedHours::forKernel($effective, $worked, $internal));
+		// Together the internal contacts are contracted the internal total (9000) once, not once each.
+		self::assertSame([90 => 7200, 91 => 1800], ContractedHours::forKernel([], $worked, $internal));
 		self::assertSame([50 => 36000], ContractedHours::forKernel(
 			ContractedHours::effective([self::row(50, 'kimai', 36000)]), [50 => 3600], $internal));
 	}

@@ -24,8 +24,9 @@ use DomainException;
  *   distribution planner takes, per customer, the contract of the customer's
  *   first row (akaunting-module/Domain/Calculation/ProductionDistributionPlanner.php:77),
  *   rows being ordered by Kimai customer ID, then user alias (lines 402-403).
- * - Every internal customer's contract is the month's total on all internal
- *   customers (subquery at lines 242-250, used at line 264).
+ * - The internal customers together are contracted the month's total on all
+ *   internal customers, once (subquery at lines 242-250, used at line 264;
+ *   see {@see self::internalContracts}).
  * - Kimai's budgetType (monthly or total budget) is never read: timeBudget is
  *   taken as the month's budget (src/Service/Kimai/Source/Projects.php:66-69,
  *   Customers.php:69-72).
@@ -138,18 +139,28 @@ final class LegacyHoursRules {
 	}
 
 	/**
-	 * Contract of every internal contact that has hours: the competence's
-	 * total on all internal contacts (lines 242-250, 264). With several
-	 * internal contacts each one carries the whole total.
+	 * Contract of every internal contact that has hours: its own worked
+	 * seconds, so the internal customers together are contracted exactly the
+	 * competence's internal total, once.
+	 *
+	 * The legacy computes one contract for the whole internal work: the
+	 * month's total on all internal customers (subquery at lines 242-250).
+	 * Its rows carry that total (line 264) and the planner keys contracts by
+	 * customer reference (Kimai vat_id), so the total is counted once when
+	 * the internal work sits under a single reference, and once per distinct
+	 * reference otherwise. The legacy statements show the first case (no
+	 * production withheld on internal work); the second is a keying accident
+	 * of the SQL, not a rule: with several internal customers it would
+	 * withhold most of the variable pool as underwork although nobody worked
+	 * less than contracted. Internal work therefore never lowers the
+	 * worked ÷ contracted ratio.
 	 *
 	 * @param array<int, int> $secondsByContact contact ID → worked seconds of the competence
 	 * @param array<int, true> $internal internal contact IDs
 	 * @return array<int, int> internal contact ID → contracted seconds
 	 */
 	public static function internalContracts(array $secondsByContact, array $internal): array {
-		$hours = array_intersect_key($secondsByContact, $internal);
-		$total = array_sum($hours);
-		return array_map(static fn (): int => $total, $hours);
+		return array_filter(array_intersect_key($secondsByContact, $internal), static fn (int $s): bool => $s > 0);
 	}
 
 	/**
