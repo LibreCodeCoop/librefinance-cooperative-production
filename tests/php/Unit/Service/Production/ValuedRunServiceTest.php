@@ -95,7 +95,7 @@ final class ValuedRunServiceTest extends DatabaseTestCase {
 		$overrides = new OverrideService($db, $finance, $time, $this->repository);
 		$this->entries = new ProductionEntryService($db, $finance, $time, $settings, $this->repository);
 		$assembler = new InputAssembler($finance, $settings, $overrides, $members, $hours, $this->repository, $this->entries,
-			new SectorContactService($db, $finance, $time));
+			new SectorContactService($db, $finance, $time, new RunRepository($db)));
 		return new RunService($db, $time, $assembler, $this->repository, $overrides);
 	}
 

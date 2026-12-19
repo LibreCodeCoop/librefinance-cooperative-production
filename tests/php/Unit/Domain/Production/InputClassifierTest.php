@@ -537,6 +537,53 @@ final class InputClassifierTest extends TestCase {
 		self::assertSame([], $result['receipts']);
 	}
 
+	public function testDraftWithIncludePendingCountsLikeAnIssuedUnpaidInvoice(): void {
+		$pending = ['treatment' => 'include_pending'];
+		// Same face value rules: a draft and an issued invoice with the same values give the same receipt.
+		$draft = self::classify([], [], [self::document(3, 'invoice', self::SERVICES, '2026-04-11', 30000, 3000, 'draft')],
+			['document:3' => $pending]);
+		$issued = self::classify([], [], [self::document(3, 'invoice', self::SERVICES, '2026-04-11', 30000, 3000)],
+			['document:3' => $pending]);
+		self::assertSame([], $draft['blockers']);
+		self::assertSame(['document-pending:3' => 'receipt'], self::kinds($draft));
+		self::assertSame($issued['receipts'], $draft['receipts']);
+		self::assertSame($issued['lines'], $draft['lines']);
+		self::assertSame(['document-pending:3' => '270.00'], array_column($draft['receipts'], 'amount', 'key'));
+
+		$due = [
+			// Same competence rules: due in May, counted only when its competence is moved to April.
+			self::document(4, 'invoice', self::SERVICES, '2026-05-11', 10000, 0, 'draft'),
+			self::document(5, 'invoice', self::SERVICES, '2026-05-12', 20000, 0, 'draft'),
+			// Without the treatment, cancelled, a bill or a surplus invoice: never counted.
+			self::document(6, 'invoice', self::SERVICES, '2026-04-13', 7000, 0, 'draft'),
+			self::document(7, 'invoice', self::SERVICES, '2026-04-14', 8000, 0, 'cancelled'),
+			self::document(8, 'bill', self::INTERNAL, '2026-04-15', 9000, 0, 'draft'),
+			self::document(9, 'invoice', self::SURPLUS, '2026-04-16', 6000, 0, 'draft'),
+			// Capital or not classified by any role: not part of the memory.
+			self::document(10, 'invoice', self::CAPITAL, '2026-04-17', 5000, 0, 'draft'),
+			self::document(11, 'invoice', self::OTHER_INCOME, '2026-04-18', 4000, 0, 'draft'),
+		];
+		$result = self::classify([], [], $due, [
+			'document:4' => $pending,
+			'document:5' => $pending + ['competence' => self::MONTH],
+			'document:7' => $pending, 'document:8' => $pending, 'document:9' => $pending,
+			'document:10' => $pending, 'document:11' => $pending,
+		]);
+		self::assertSame([], $result['blockers']);
+		self::assertSame(self::sorted([
+			'document-pending:5' => 'receipt',
+			'document-due:6' => 'excluded:draft',
+			'document-due:7' => 'excluded:cancelled',
+			'document-due:8' => 'excluded:draft',
+			'document-due:9' => 'excluded:draft',
+		]), self::kinds($result));
+		self::assertSame(['document-pending:5' => '200.00'], array_column($result['receipts'], 'amount', 'key'));
+		// An ignored draft stays a draft (never counted).
+		$ignored = self::classify([], [], [self::document(12, 'invoice', self::SERVICES, '2026-04-11', 1000, 0, 'draft')],
+			['document:12' => ['treatment' => 'ignore']]);
+		self::assertSame(['document-due:12' => 'excluded:draft'], self::kinds($ignored));
+	}
+
 	public function testIncludePendingRemainderExcludesPaymentsOfOtherMonths(): void {
 		// Total 1000.00: 300.00 paid in March, 200.00 in April, 500.00 still open.
 		$doc = self::document(1, 'invoice', self::SERVICES, '2026-04-20', 100000, 0, 'partially_paid', 50000);

@@ -104,6 +104,7 @@ The runs need the LibreFinance core read API for modules (`FinanceApi::cashEvent
 
 ## Upgrade notes
 
+- 0.7.3: a draft customer invoice of a production category whose treatment is `include_pending` (override or `production_treatment` custom field "Incluir mesmo sem pagamento") now counts like an issued unpaid invoice with that treatment (legacy parity); other drafts and cancelled documents stay excluded. Runs that read such a draft get a new input hash (a calculated run not yet approved answers `inputs_changed` at approval: calculate again); approved runs never change. Replacing the sector contacts now takes the workspace lock.
 - 0.7.2: adds the table `lfcp_sector_contacts` and `/settings/sector-contacts`: an entry naming a legacy sector customer (`customer_cnpj` + `sector`) takes the mapped contact (memory source `sector_mapping`) instead of blocking; unmapped sectors still block. Runs whose entries name no sector contact keep their input hash. Kimai customers `<cnpj>|<sector>` are still mapped by Kimai customer ID (`/customer-mappings`); see [docs/CALCULATION.md](docs/CALCULATION.md#adjustments-kept-in-core-custom-fields).
 
 - 0.7.0: adds the setting `productionModel` (stored settings keep `revenue_distribution`) and the table `lfcp_production_entries`. Revenue-model runs keep their input hash. As every field of `PUT /settings`, an omitted `productionModel` takes its default: a workspace using `valued_entries` must send it on every save.

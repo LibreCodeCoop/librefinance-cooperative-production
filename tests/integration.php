@@ -957,6 +957,62 @@ $t->checkModule('removed sector contact is gone', $a, $app, 'DELETE', $scUrl . '
 $t->checkModule('the approved run never changes after the mapping is removed', $a, $app, 'GET', $runs . '/' . $scRunId, null, 200,
 	static fn (array $v): bool => ($v['run']['status'] ?? null) === 'approved' && ($v['lines'] ?? null) === ($scRun['lines'] ?? false)
 		&& ($v['run']['inputHash'] ?? null) === ($scRun['run']['inputHash'] ?? null));
+// Slice 8c: draft customer invoices (core documents read with status 'draft'). A draft of a production category
+// whose treatment is include_pending (override or production_treatment custom field) counts like an issued
+// unpaid invoice; other drafts and cancelled invoices never count (synthetic numbers, contacts and money).
+$invoiceTreatment = (int)($t->check('core invoice custom field production_treatment', $a, 'POST', $base . '/custom-fields/invoice',
+	['key' => 'production_treatment', 'label' => 'Synthetic invoice production_treatment', 'type' => 'select',
+		'options' => ['Automático (quando recebido)', 'Incluir mesmo sem pagamento', 'Ignorar na produção']], 201)['id'] ?? 0);
+$draftInvoice = static function (string $label, string $due, int $minor, array $fields = []) use ($t, $a, $inv, $base, $tag,
+	$cfCustomer, $income): int {
+	$id = (int)($t->checkModule('create synthetic draft invoice: ' . $label, $a, $inv, 'POST', $base . '/invoices', [
+		'number' => 'LFCP-DRAFT-' . strtoupper(str_replace(' ', '-', $label)) . '-' . strtoupper($tag), 'kind' => 'invoice',
+		'contactId' => $cfCustomer, 'issueOn' => $due, 'dueOn' => $due, 'country' => 'BR',
+		'lines' => [['description' => 'Synthetic ' . $label, 'quantity' => 1, 'unitPriceMinor' => $minor]],
+		'customFields' => $fields], 201)['id'] ?? 0);
+	$version = (int)($t->checkModule('read synthetic draft invoice: ' . $label, $a, $inv, 'GET', $base . '/invoices/' . $id, null, 200,
+		static fn (array $v): bool => ($v['invoice']['status'] ?? null) === 'draft')['invoice']['version'] ?? 0);
+	$t->checkModule('classify synthetic draft invoice: ' . $label, $a, $inv, 'PUT', $base . '/invoices/' . $id . '/category',
+		['categoryId' => (int)$income['id'], 'expectedVersion' => $version], 200);
+	return $id;
+};
+$t->checkModule('hours of the worked month March 2028', $a, $app, 'POST', $hours . '/2028-03/csv',
+	['csv' => "member_id,customer_contact_id,competence,seconds\n$cnpjMemberId,$cfCustomer,2028-03,360000\n"], 201);
+$journal('april 2028 internal expense', '2028-04-10', $chart['5000'], $chart['1000'], 100000, (int)$intExp['id']);
+$draftOverride = $draftInvoice('include pending by override', '2028-04-11', 500000);
+$draftField = $draftInvoice('include pending by custom field', '2028-04-12', 300000,
+	[(string)$invoiceTreatment => 'Incluir mesmo sem pagamento']);
+$draftPlain = $draftInvoice('without treatment', '2028-04-13', 200000);
+$draftCancelled = $draftInvoice('cancelled', '2028-04-14', 100000);
+$t->checkModule('issue the invoice to cancel', $a, $inv, 'POST', $base . '/invoices/' . $draftCancelled . '/issue', [], 200);
+$cancelVersion = (int)($t->checkModule('read the issued invoice', $a, $inv, 'GET', $base . '/invoices/' . $draftCancelled, null, 200)
+	['invoice']['version'] ?? 0);
+$t->checkModule('cancel the issued invoice', $a, $inv, 'POST', $base . '/invoices/' . $draftCancelled . '/cancel',
+	['expectedVersion' => $cancelVersion, 'reason' => 'Synthetic cancellation'], 200);
+foreach ([$draftOverride, $draftCancelled] as $docId) {
+	$t->checkModule('include pending on document ' . $docId, $a, $app, 'PUT', $base . '/overrides',
+		['entityKind' => 'document', 'entityKey' => (string)$docId, 'treatment' => 'include_pending'], 200);
+}
+$dpCalc = $base . '/competences/2028-03/runs';
+$dpRun = $t->checkModule('drafts with include pending count, other drafts and cancelled invoices do not', $a, $app, 'POST', $dpCalc,
+	[], 201, static function (array $v) use ($hasLine, $draftOverride, $draftField, $draftPlain, $draftCancelled, $cfCustomer): bool {
+		$ind = array_column($v['indicators'] ?? [], 'value', 'key');
+		$lines = array_column($v['lines'] ?? [], null, 'key');
+		return ($v['run']['status'] ?? null) === 'calculated' && ($ind['total_receipts'] ?? null) === '800000'
+			&& $hasLine($v, 'document-pending:' . $draftOverride, 'receipt')
+			&& ($lines['document-pending:' . $draftOverride]['amountCents'] ?? null) === 500000
+			&& ($lines['document-pending:' . $draftOverride]['contactId'] ?? null) === $cfCustomer
+			&& $hasLine($v, 'document-pending:' . $draftField, 'receipt')
+			&& ($lines['document-pending:' . $draftField]['amountCents'] ?? null) === 300000
+			&& $hasLine($v, 'document-due:' . $draftPlain, 'excluded', 'draft')
+			&& $hasLine($v, 'document-due:' . $draftCancelled, 'excluded', 'cancelled');
+	});
+$dpRunId = (int)($dpRun['run']['id'] ?? 0);
+$t->checkModule('approve the month with the counted drafts', $a, $app, 'POST', $runs . '/' . $dpRunId . '/approve', [], 200,
+	static fn (array $v): bool => ($v['run']['status'] ?? null) === 'approved');
+$t->checkModule('a counted draft is read by the approved run: its treatment is closed', $a, $app, 'PUT', $base . '/overrides',
+	['entityKind' => 'document', 'entityKey' => (string)$draftOverride, 'treatment' => 'ignore'], 409,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'competence_closed');
 // Slice 9: valued production entries posted by a source app (production model valued_entries), in a workspace of
 // its own; the settlement, publication and capital retention of the run are the usual ones (synthetic data only).
 $veSpace = $t->check('create synthetic valued-production workspace', $a, 'POST', '/spaces',

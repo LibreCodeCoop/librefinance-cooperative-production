@@ -349,14 +349,21 @@ final class InputClassifier {
 			return;
 		}
 		$classified = $document['kind'] === 'bill' ? $this->isExpense($category) : $this->isIncomeRole($category);
-		if (in_array($status, ['draft', 'cancelled'], true)) {
+		// Legacy parity: a draft customer invoice of a production category whose
+		// treatment is include_pending counts like an issued unpaid one (its
+		// unpaid remainder by its competence). Every other draft, and every
+		// cancelled document, never counts.
+		$draftPending = $status === 'draft' && $document['kind'] !== 'bill'
+			&& ($override['treatment'] ?? null) === 'include_pending' && $this->hasRole($category, 'production')
+			&& !$this->hasRole($category, 'capital') && !$this->hasRole($category, 'surplus');
+		if (!$draftPending && in_array($status, ['draft', 'cancelled'], true)) {
 			// Never money: kept in the memory so the manager sees why it is absent.
 			if ($classified) {
 				$this->exclude($line, $status);
 			}
 			return;
 		}
-		if (!in_array($status, ['issued', 'partially_paid', 'paid'], true)) {
+		if (!$draftPending && !in_array($status, ['issued', 'partially_paid', 'paid'], true)) {
 			return;
 		}
 		if (($override['treatment'] ?? null) === 'ignore') {

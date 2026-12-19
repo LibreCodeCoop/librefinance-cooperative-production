@@ -12,6 +12,7 @@ use OCA\LibreFinance\PublicAPI\FinanceApi;
 use OCA\LibreFinanceCooperativeProduction\AppInfo\Application;
 use OCA\LibreFinanceCooperativeProduction\Domain\Production\LegacyFields;
 use OCA\LibreFinanceCooperativeProduction\ResponseDefinitions;
+use OCA\LibreFinanceCooperativeProduction\Service\Production\RunRepository;
 use OCP\AppFramework\Utility\ITimeFactory;
 use OCP\DB\QueryBuilder\IQueryBuilder;
 use OCP\IDBConnection;
@@ -42,6 +43,7 @@ final class SectorContactService {
 		private IDBConnection $db,
 		private FinanceApi $finance,
 		private ITimeFactory $time,
+		private RunRepository $runs,
 	) {
 	}
 
@@ -73,7 +75,9 @@ final class SectorContactService {
 	 * Replace the workspace's whole list. Every row is validated before any
 	 * write: tax id, sector, a contact of the workspace (archived contacts
 	 * included: old entries name old customers), no repeated (tax id, sector)
-	 * pair. Rows that do not change keep who saved them and when.
+	 * pair. Rows that do not change keep who saved them and when. The
+	 * current rows are read inside the transaction, after the workspace lock
+	 * (RunRepository::SPACE_LOCK).
 	 *
 	 * @param mixed $rows list of {taxId, sector, contactId}
 	 * @return list<LibreFinanceCooperativeProductionSectorContact>
@@ -107,13 +111,17 @@ final class SectorContactService {
 		}
 		$this->requireContacts($spaceId, array_values(array_unique(array_column($wanted, 'contactId'))));
 
-		$current = [];
-		foreach ($this->rawRows($spaceId) as $row) {
-			$current[(string)$row['tax_id'] . '|' . (string)$row['sector']] = $row;
-		}
 		$now = $this->time->getTime();
 		$this->db->beginTransaction();
 		try {
+			// The workspace lock row first (as calculation and approval take
+			// it), then the current rows under it: two concurrent replaces
+			// never mix their lists.
+			$this->runs->lock($spaceId, RunRepository::SPACE_LOCK);
+			$current = [];
+			foreach ($this->rawRows($spaceId) as $row) {
+				$current[(string)$row['tax_id'] . '|' . (string)$row['sector']] = $row;
+			}
 			foreach ($current as $key => $row) {
 				if (($wanted[$key]['contactId'] ?? null) === (int)$row['contact_id']) {
 					unset($wanted[$key]);

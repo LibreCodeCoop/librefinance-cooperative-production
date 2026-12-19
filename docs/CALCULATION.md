@@ -277,7 +277,9 @@ Sector contacts (version 0.7.2, `lfcp_sector_contacts`, `GET`, `PUT`,
 `DELETE /settings/sector-contacts`): the workspace's list of (tax id,
 sector) → contact, replaced whole by `PUT` (at most 1000 rows; tax id
 normalized as `contactsByTaxIds` does, sector trimmed and lower case, a
-contact of the workspace, archived ones included). The sector contacts the
+contact of the workspace, archived ones included; since 0.7.3 the current
+rows are read inside the transaction, after the workspace lock row, so
+concurrent replaces never mix their lists). The sector contacts the
 entries read by a run name are part of its input hash (only when an entry
 names one: other runs keep their hash): a mapping changed after a
 calculation makes its approval `inputs_changed`; approved runs never
@@ -297,7 +299,8 @@ same contact as its sector contact. A core without `customFieldValues` adds the 
 | Expense document without any payment | counted in its competence | same `'invoice'` rows (the paid filter applies to customer invoices only) |
 | Include pending | unpaid remainder of a customer invoice: total − native allocations − imported payments (`paidMinor` + `historicalPaymentsMinor`), so payments counted in other months, or moved there by an event override, are never counted twice; without the treatment the remainder is an excluded line `document-unpaid:<id>` (reason `unpaid`) | `'invoice_forecast'` rows `Movimentacao.php:229-277` (remainder `i.amount - COALESCE(receipts.paid_amount, 0)` `:235`, receipts of the same `transaction_of_month` only `:260-269`; see Deviations) |
 | Ignore, capital, archived (deleted at source), reversed journals | never counted, listed as excluded lines with the reason | `archive = 0`, capital `:530-544` |
-| Drafts and cancelled documents of a role category | never counted, excluded lines `document-due:<id>` with reason `draft` / `cancelled` | — |
+| Draft customer invoice with `include_pending` | a draft invoice of a production category whose effective treatment (explicit override, else the `production_treatment` custom field) is `include_pending` counts like an issued unpaid invoice with that treatment: its unpaid remainder (line `document-pending:<id>`) in its competence (explicit override, else custom field, else due month), at face value with the same proration of withheld taxes. Payments never reach a draft, so the remainder is its total | `'invoice_forecast'` rows with `production_treatment` `incluir_pendente` and a status other than `paid`, `cancelled`, `canceled`, `void`, `deleted` (`Movimentacao.php:275`): drafts included |
+| Other drafts and cancelled documents of a role category | never counted, excluded lines `document-due:<id>` with reason `draft` / `cancelled`: drafts without `include_pending` (also `ignore`), draft bills, draft surplus or capital invoices, and every cancelled document, whatever its treatment. Deleted drafts are never returned by the core | — |
 | Possible duplicate cash | an imported document payment without a posted journal (`historical_payment`, `journalId` null) or an imported `paid` document without payment rows, paired with one standalone journal of the same direction and amount booked within 3 days (closest date, then key: deterministic), blocks every month either side counts in (`possible_duplicate_cash`, reference `<key>\|<journal key>`) until one side gets an `ignore` override (that side is not counted) or a `distinct` override (both are distinct money: only the pairing is suppressed, warning `duplicate_cash_acknowledged`, counting unchanged). Candidates are only standalone journals that would count (inflows on an income category, movements on a customer cost or internal expense category; never capital, uncategorized, unknown or unclassified categories); an ignored journal still takes its pair. The pairing is best effort (the core cannot tell them apart, `FinanceApi::cashEvents` "Known overlap"): a `paid` document without payment rows is dated by its `dueOn`, which may be days away from the real receipt | — |
 | Foreign currency | a payment the core skipped as foreign currency (`skippedForeignCurrencyKeys`, date unknown) blocks (`foreign_currency_event`) every month whose run reads it; only an `ignore` override resolves it, a competence override only moves the block to the month it names (the revenue month it leaves gets the warning `foreign_currency_event_overridden`, as does every month once it is ignored); more skipped rows than keys listed block (`unlisted`); a currency precision other than 2, or unknown, blocks (`unsupported_currency_precision`) | — |
 | Surplus invoices | face value of the invoices of the surplus categories in their competence | `getTotalSobrasDistribuidasNoMes`, `ProducaoCooperativista.php:622-633` |
@@ -311,7 +314,7 @@ Deviations (intended):
 | Inflow on an income category that is an outflow (refund) | added to income (`getEntradas` filters by category type only) | excluded with reason `income_outflow`/`refund` |
 | Inflow on an expense category | added to the expenses | subtracted from the expenses (refund) |
 | Include pending remainder | total − the receipts of the same month only (`'invoice_forecast'`, `Movimentacao.php:235`, receipts subquery `WHERE t.transaction_of_month = :ano_mes` `:260-269`), so payments of earlier months are counted again | total − every native allocation − imported payments (`paidMinor` + `historicalPaymentsMinor`), whichever month they count in |
-| Drafts and cancelled documents without payment | counted when not archived (`'invoice'` rows have no status filter for bills, surplus) | only `issued`, `partially_paid`, `paid` documents count by competence; drafts and cancelled ones are excluded lines |
+| Draft bills and draft surplus invoices without payment, cancelled documents | counted when not archived (`'invoice'` rows have no status filter for bills, surplus) | only `issued`, `partially_paid`, `paid` documents count by competence, plus draft customer invoices with `include_pending` (above); the others are excluded lines |
 | Taxes withheld by the customer (`taxTotal`) | Akaunting `item_taxes` | LibreFinance `withheldMinor`, prorated |
 | Business days | legacy `Dates` calendar | weekdays (Monday to Friday) of the worked month, informative only (`possible_hours`) |
 
@@ -372,7 +375,7 @@ only show why a document is absent (`draft`, `cancelled`, `unpaid`) do not
 count as read. An override that only says `distinct` is always allowed (it
 changes no counting).
 
-Concurrency: calculation, approval, import and override changes are
+Concurrency: calculation, approval, import, override and sector contact changes are
 serialized by guard rows (`lfcp_closings`): one per worked competence
 holding its approved run and one lock row per workspace, created on first
 use by an insert-if-missing in its own statement and then bumped with
