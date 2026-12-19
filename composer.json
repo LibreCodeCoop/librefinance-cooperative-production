@@ -1,0 +1,35 @@
+{
+  "name": "librecodecoop/librefinance-cooperative-production",
+  "description": "Cooperative production calculation and member withdrawals for LibreFinance.",
+  "type": "project",
+  "license": "AGPL-3.0-or-later",
+  "require": {
+    "php": ">=8.3 <8.6",
+    "ext-bcmath": "*",
+    "librecodecoop/impostos": "0.2.2"
+  },
+  "require-dev": {
+    "phpunit/phpunit": "^11.5"
+  },
+  "autoload": {
+    "psr-4": {
+      "OCA\\LibreFinanceCooperativeProduction\\": "lib/"
+    }
+  },
+  "autoload-dev": {
+    "psr-4": {
+      "OCA\\LibreFinanceCooperativeProduction\\Tests\\Unit\\": "tests/php/Unit/"
+    }
+  },
+  "config": {
+    "platform": {
+      "php": "8.3.0"
+    },
+    "sort-packages": true,
+    "allow-plugins": false
+  },
+  "scripts": {
+    "lint": "find appinfo lib tests -type f -name '*.php' -print0 | xargs -0 -r -n 1 php -l",
+    "test:unit": "phpunit --configuration phpunit.xml --no-coverage"
+  }
+}
