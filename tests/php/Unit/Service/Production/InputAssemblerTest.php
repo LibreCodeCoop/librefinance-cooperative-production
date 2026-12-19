@@ -38,6 +38,12 @@ final class InputAssemblerTest extends DatabaseTestCase {
 	private array $events = [];
 	/** @var array<string, mixed> page fields of cashEvents */
 	private array $page = [];
+	/** @var array<string, array<int, array<string, mixed>>> core custom field values by entity kind and id */
+	private array $customFields = [];
+	/** @var list<array<string, mixed>> contacts known by tax id */
+	private array $taxContacts = [];
+	/** @var list<array{string, list<int>}> customFieldValues reads (kind, ids) */
+	private array $customFieldReads = [];
 
 	protected function setUp(): void {
 		$this->tables = [
@@ -99,6 +105,14 @@ final class InputAssemblerTest extends DatabaseTestCase {
 					static fn (array $e): bool => $e['bookedOn'] >= $from && $e['bookedOn'] <= $through))]);
 		$finance->method('documents')->willReturn(['currency' => 'BRL', 'currencyPrecision' => 2,
 			'currencyMetadataVersion' => 1, 'nextAfterId' => null, 'documents' => []]);
+		$finance->method('customFieldValues')->willReturnCallback(function (int $space, string $module, string $kind,
+			array $ids, array $keys): array {
+			$this->customFieldReads[] = [$kind, $ids];
+			return array_intersect_key($this->customFields[$kind] ?? [], array_flip($ids));
+		});
+		$finance->method('contactsByTaxIds')->willReturnCallback(fn (int $space, string $module, array $taxIds): array =>
+			['contacts' => array_values(array_filter($this->taxContacts,
+				static fn (array $c): bool => in_array($c['normalizedTaxId'], $taxIds, true)))]);
 		$time = $this->createStub(ITimeFactory::class);
 		$time->method('getTime')->willReturn(1775000000);
 		$time->method('getDateTime')->willReturn(new DateTime('2026-04-15'));
@@ -168,6 +182,41 @@ final class InputAssemblerTest extends DatabaseTestCase {
 		$assembled = $this->assemble('2026-11');
 		self::assertSame([], $assembled['blockers']);
 		self::assertSame(['tax_year_boundary:2027-01'], self::codes($assembled, 'warnings'));
+	}
+
+	public function testCustomFieldsAreDefaultOverridesBelowTheExplicitOnes(): void {
+		// Journal 3, booked in May, counts in April by its custom field competence, as a receipt of the
+		// customer named by its tax id. Journal 1 has an explicit customer: its unknown tax id never blocks.
+		$this->events[] = C::event('journal:3', '2026-05-05', 'in', 500000, null, C::SERVICES);
+		$this->customFields['journal'] = [
+			3 => ['transaction_of_month' => '2026-04', 'customer_cnpj' => '11.222.333/0001-81'],
+			1 => ['customer_cnpj' => '99.888.777/0001-66'],
+		];
+		$this->taxContacts = [['id' => C::CUSTOMER, 'name' => 'Synthetic', 'kind' => 'customer',
+			'taxId' => '11.222.333/0001-81', 'normalizedTaxId' => '11222333000181', 'active' => true]];
+		$assembled = $this->assemble('2026-03');
+		self::assertSame([], $assembled['blockers']);
+		$lines = array_column($assembled['lines'], null, 'key');
+		self::assertSame('receipt', $lines['journal:3']['kind']);
+		self::assertSame(C::CUSTOMER, $lines['journal:3']['contactId']);
+		self::assertSame([
+			['entity' => 'event:journal:3', 'field' => 'competence', 'source' => 'custom_field', 'value' => '2026-04'],
+			['entity' => 'event:journal:3', 'field' => 'customerContactId', 'source' => 'custom_field', 'value' => C::CUSTOMER],
+		], $lines['journal:3']['adjustments']);
+		self::assertSame([['entity' => 'event:journal:1', 'field' => 'customerContactId', 'source' => 'override',
+			'value' => C::CUSTOMER]], $lines['journal:1']['adjustments']);
+		self::assertContains(['journal', [1, 3]], $this->customFieldReads);
+		// The returned overrides are the explicit ones only (compared again at approval).
+		self::assertSame(['event:journal:1', 'event:journal:2'], array_keys($assembled['overrides']));
+		self::assertArrayNotHasKey('sources', $assembled['overrides']['event:journal:1']);
+
+		// A custom field changed later changes the hash; an unknown customer blocks.
+		$hash = $assembled['hash'];
+		$this->customFields['journal'][3]['customer_cnpj'] = '99.888.777/0001-66';
+		$changed = $this->assemble('2026-03');
+		self::assertNotSame($hash, $changed['hash']);
+		self::assertSame(['customer_cnpj_unknown:journal:3|99888777000166'], self::codes($changed));
+		self::assertNull($changed['input']);
 	}
 
 	public function testInputHashFollowsTheInputs(): void {

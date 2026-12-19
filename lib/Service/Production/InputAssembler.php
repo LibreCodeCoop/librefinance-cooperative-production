@@ -17,6 +17,7 @@ use OCA\LibreFinanceCooperativeProduction\Domain\Member\Competence;
 use OCA\LibreFinanceCooperativeProduction\Domain\Member\TaxId;
 use OCA\LibreFinanceCooperativeProduction\Domain\Production\Formulas;
 use OCA\LibreFinanceCooperativeProduction\Domain\Production\InputClassifier;
+use OCA\LibreFinanceCooperativeProduction\Domain\Production\LegacyFields;
 use OCA\LibreFinanceCooperativeProduction\Service\HoursService;
 use OCA\LibreFinanceCooperativeProduction\Service\MemberService;
 use OCA\LibreFinanceCooperativeProduction\Service\SettingsService;
@@ -31,9 +32,18 @@ use OCA\LibreFinanceCooperativeProduction\Service\SettingsService;
  * from WINDOW_MONTHS before to WINDOW_MONTHS after it, so an override may move
  * an entry by up to that many months; an override for the month whose entry
  * was not read blocks the run (override_outside_window).
+ *
+ * The entry adjustments an import keeps in core custom fields (LegacyFields)
+ * are read for the documents and journals of the window and applied as
+ * default overrides, below the explicit module overrides. The returned
+ * 'overrides' are the explicit ones only (the approval compares them again
+ * under the workspace lock); the applied adjustments, with their source, are
+ * part of the lines and so of the hash.
  */
 final class InputAssembler {
 	public const WINDOW_MONTHS = 3;
+	/** Ids per FinanceApi read (its DOCUMENTS_MAX_IDS). */
+	private const READ_CHUNK = 500;
 	/** Drafts and cancelled documents are read only to show them as excluded lines. */
 	private const DUE_STATUSES = ['draft', 'issued', 'partially_paid', 'paid', 'cancelled'];
 
@@ -136,13 +146,15 @@ final class InputAssembler {
 			$after = $page['nextAfterId'];
 		} while ($after !== null);
 
+		$effective = $this->withCustomFields($spaceId, $overrides, $events, $documents, $due, $warnings);
+
 		$classified = $this->classifier->classify($revenue, $events, $documents, $due, $categories, [
 			'production' => $settings->productionCategoryIds,
 			'customerCost' => $roles->customerCostCategoryIds,
 			'internalExpense' => $roles->internalExpenseCategoryIds,
 			'surplus' => $roles->surplusCategoryIds,
 			'capital' => $roles->capitalCategoryIds,
-		], $overrides, $this->runs->appropriated($spaceId, $competence));
+		], $effective, $this->runs->appropriated($spaceId, $competence));
 		array_push($blockers, ...$classified['blockers']);
 		array_push($warnings, ...$classified['warnings']);
 		$lines = $classified['lines'];
@@ -256,6 +268,75 @@ final class InputAssembler {
 			'hash' => $hash,
 			'overrides' => $overrides,
 		];
+	}
+
+	/**
+	 * Explicit overrides merged with the defaults read from the core custom
+	 * fields of the window's documents (by their kind) and journals (applied
+	 * to every cash event of the journal), customer tax ids resolved to
+	 * contacts. A core without the read API adds the warning
+	 * custom_fields_unavailable and uses the explicit overrides only.
+	 *
+	 * @param array<string, array{competence: ?string, discountPercent: ?string, treatment: ?string, customerContactId: ?int}> $overrides
+	 * @param list<array<string, mixed>> $events
+	 * @param array<int, array<string, mixed>> $documents
+	 * @param list<array<string, mixed>> $due
+	 * @param list<array{code: string, reference: string}> $warnings
+	 * @return array<string, array<string, mixed>>
+	 */
+	private function withCustomFields(int $spaceId, array $overrides, array $events, array $documents, array $due,
+		array &$warnings): array {
+		if (!method_exists($this->finance, 'customFieldValues') || !method_exists($this->finance, 'contactsByTaxIds')) {
+			$warnings[] = ['code' => 'custom_fields_unavailable', 'reference' => 'core'];
+			return LegacyFields::merge($overrides, [], []);
+		}
+		$ids = ['invoice' => [], 'bill' => [], 'journal' => []];
+		foreach ([...array_values($documents), ...$due] as $document) {
+			$kind = (string)$document['kind'];
+			if (isset($ids[$kind])) {
+				$ids[$kind][(int)$document['id']] = true;
+			}
+		}
+		$eventsOfJournal = [];
+		foreach ($events as $event) {
+			if ($event['journalId'] !== null) {
+				$ids['journal'][(int)$event['journalId']] = true;
+				$eventsOfJournal[(int)$event['journalId']][] = (string)$event['eventKey'];
+			}
+		}
+		$defaults = [];
+		$taxIds = [];
+		foreach ($ids as $kind => $set) {
+			$list = array_keys($set);
+			sort($list);
+			foreach (array_chunk($list, self::READ_CHUNK) as $chunk) {
+				$values = $this->finance->customFieldValues($spaceId, Application::APP_ID, $kind, $chunk, LegacyFields::KEYS);
+				foreach ($chunk as $id) {
+					if (!isset($values[$id])) {
+						continue;
+					}
+					$default = ['entity' => $kind . ':' . $id] + LegacyFields::defaults($kind . ':' . $id, $values[$id]);
+					if ($default['customerTaxId'] !== null) {
+						$taxIds[$default['customerTaxId']] = true;
+					}
+					$keys = $kind === 'journal'
+						? array_map(static fn (string $k): string => 'event:' . $k, $eventsOfJournal[$id] ?? [])
+						: ['document:' . $id];
+					foreach ($keys as $key) {
+						$defaults[$key] = $default;
+					}
+				}
+			}
+		}
+		$contacts = [];
+		$list = array_keys($taxIds);
+		sort($list, SORT_STRING);
+		foreach (array_chunk(array_map('strval', $list), self::READ_CHUNK) as $chunk) {
+			foreach ($this->finance->contactsByTaxIds($spaceId, Application::APP_ID, $chunk)['contacts'] ?? [] as $contact) {
+				$contacts[(string)$contact['normalizedTaxId']][] = (int)$contact['id'];
+			}
+		}
+		return LegacyFields::merge($overrides, $defaults, $contacts);
 	}
 
 	/**

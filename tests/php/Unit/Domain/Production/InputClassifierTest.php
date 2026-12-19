@@ -173,6 +173,65 @@ final class InputClassifierTest extends TestCase {
 		self::assertSame([['code' => 'customer_cost_without_customer', 'reference' => 'journal:6']], $result['blockers']);
 	}
 
+	public function testCustomFieldAdjustmentsCountWithTheirSourceInTheLines(): void {
+		// Invoice 1 due in March counts in April by its custom field competence, with its fixed discount;
+		// the April journal 6 (a customer cost) moves to May by its custom field; journal 7 names its customer.
+		$doc = self::document(1, 'invoice', self::SERVICES, '2026-03-20', 50000, 0, 'paid');
+		$result = self::classify([
+			self::event('journal:6', '2026-04-06', 'out', 7000, null, self::COSTS),
+			self::event('journal:7', '2026-04-07', 'out', 3000, null, self::COSTS),
+		], [], [$doc], [
+			'document:1' => ['competence' => self::MONTH, 'discountPercent' => '10',
+				'sources' => ['competence' => 'custom_field', 'discountPercent' => 'custom_field']],
+			'event:journal:6' => ['competence' => '2026-05', 'sources' => ['competence' => 'custom_field']],
+			'event:journal:7' => ['customerContactId' => self::CUSTOMER, 'sources' => ['customerContactId' => 'custom_field']],
+		]);
+		self::assertSame([], $result['blockers']);
+		self::assertSame(['document-paid:1' => 'receipt', 'journal:7' => 'customer_cost'], self::kinds($result));
+		self::assertSame('10', $result['receipts'][0]['fixedDiscountPercent']);
+		$lines = array_column($result['lines'], null, 'key');
+		self::assertSame([
+			['entity' => 'document:1', 'field' => 'competence', 'source' => 'custom_field', 'value' => self::MONTH],
+			['entity' => 'document:1', 'field' => 'discountPercent', 'source' => 'custom_field', 'value' => '10'],
+		], $lines['document-paid:1']['adjustments']);
+		self::assertSame([['entity' => 'event:journal:7', 'field' => 'customerContactId', 'source' => 'custom_field',
+			'value' => self::CUSTOMER]], $lines['journal:7']['adjustments']);
+		// Without an override the line keeps its shape.
+		$plain = self::classify([self::event('journal:8', '2026-04-08', 'out', 100, null, self::INTERNAL)]);
+		self::assertArrayNotHasKey('adjustments', $plain['lines'][0]);
+	}
+
+	public function testUnreadableAdjustmentsBlockOnlyWhereTheyMatter(): void {
+		$unknown = ['code' => 'customer_cnpj_unknown', 'reference' => 'journal:6|99888777000166'];
+		$overrides = [
+			// A customer cost whose customer tax id is unknown: that blocker, not the generic one.
+			'event:journal:6' => ['customerIssue' => $unknown],
+			// An internal expense does not need a customer: no blocker.
+			'event:journal:7' => ['customerIssue' => ['code' => 'customer_cnpj_unknown', 'reference' => 'journal:7|1']],
+			// An unknown treatment blocks the month the entry is read for, not other months.
+			'event:journal:8' => ['issues' => [['code' => 'unknown_production_treatment', 'reference' => 'journal:8']]],
+			'event:journal:9' => ['issues' => [['code' => 'unknown_production_treatment', 'reference' => 'journal:9']]],
+			// A production income journal naming an unknown customer never becomes general income.
+			'event:journal:10' => ['customerIssue' => ['code' => 'customer_sector_unresolved', 'reference' => 'journal:10|1|x']],
+			// An invoice naming an unknown customer never falls back to the document contact.
+			'document:1' => ['customerIssue' => ['code' => 'customer_cnpj_ambiguous', 'reference' => 'invoice:1|2']],
+		];
+		$doc = self::document(1, 'invoice', self::SERVICES, '2026-04-20', 1000, 0, 'paid');
+		$result = self::classify([
+			self::event('journal:6', '2026-04-06', 'out', 7000, null, self::COSTS),
+			self::event('journal:7', '2026-04-07', 'out', 3000, null, self::INTERNAL),
+			self::event('journal:8', '2026-04-08', 'out', 100, null, self::INTERNAL),
+			self::event('journal:9', '2026-05-08', 'out', 100, null, self::INTERNAL),
+			self::event('journal:10', '2026-04-10', 'in', 500, null, self::SERVICES),
+		], [], [$doc], $overrides);
+		self::assertEqualsCanonicalizing([
+			$unknown,
+			['code' => 'customer_sector_unresolved', 'reference' => 'journal:10|1|x'],
+			['code' => 'customer_cnpj_ambiguous', 'reference' => 'invoice:1|2'],
+			['code' => 'unknown_production_treatment', 'reference' => 'journal:8'],
+		], $result['blockers']);
+	}
+
 	public function testDocumentsByTheirOwnCompetence(): void {
 		$due = [
 			// Imported paid invoice without any payment row: counted at face value.

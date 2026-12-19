@@ -25,7 +25,10 @@ use OCA\LibreFinanceCooperativeProduction\Domain\Calculation\Decimal;
  * Conditions worth a look that do not change the money are warnings.
  *
  * Every line read is kept in the output (counted or excluded with a reason),
- * so the calculation memory traces each number to its core ids. Problems that
+ * so the calculation memory traces each number to its core ids; a line whose
+ * entities carry overrides lists them in 'adjustments' (field, value and
+ * source: an explicit module override or a core custom field, see
+ * LegacyFields). Problems that
  * make the month unsafe to calculate are blockers (stable codes), never
  * silently dropped money.
  */
@@ -65,7 +68,10 @@ final class InputClassifier {
 	 * @param list<array<string, mixed>> $dueDocuments FinanceApi::documents due in the window
 	 * @param array<int, array{kind: string, parentId: ?int}> $categories category tree by id
 	 * @param array{production: list<int>, customerCost: list<int>, internalExpense: list<int>, surplus: list<int>, capital: list<int>} $roots
-	 * @param array<string, array{competence: ?string, discountPercent: ?string, treatment: ?string, customerContactId: ?int}> $overrides keyed 'event:<eventKey>' or 'document:<id>'
+	 * @param array<string, array<string, mixed>> $overrides keyed 'event:<eventKey>' or 'document:<id>': competence,
+	 *     discountPercent, treatment, customerContactId; optional 'sources' (field → LegacyFields::SOURCE_*),
+	 *     'issues' (blockers when the entry is read for the month) and 'customerIssue' (blocker when its
+	 *     customer is needed and none is known)
 	 * @param array<string, int> $appropriated cents already appropriated by approved runs of other competences, per identity
 	 * @return array{receipts: list<array<string, mixed>>, customerCosts: array<string, string>, internalExpenses: string,
 	 *     surplus: string, lines: list<array<string, mixed>>, blockers: list<array{code: string, reference: string}>,
@@ -169,6 +175,12 @@ final class InputClassifier {
 			if (($override['competence'] ?? null) === $competence && !isset($this->seen[$key])) {
 				$this->blocker('override_outside_window', $key);
 			}
+			if (isset($this->seen[$key])) {
+				// Adjustments that cannot be read safely block the month the entry is read for.
+				foreach ($override['issues'] ?? [] as $issue) {
+					$this->blocker($issue['code'], $issue['reference']);
+				}
+			}
 		}
 
 		$this->appropriate($this->pending, $appropriated);
@@ -252,6 +264,11 @@ final class InputClassifier {
 			}
 			$line['identity'] = 'event:' . $line['key'];
 			$customer = $override['customerContactId'] ?? null;
+			if ($customer === null && isset($override['customerIssue']) && $this->hasRole($category, 'production')) {
+				// A customer was named but is not known: never general income by accident.
+				$this->blocker($override['customerIssue']['code'], $override['customerIssue']['reference']);
+				return;
+			}
 			if ($customer !== null && $this->hasRole($category, 'production')) {
 				$line['contactId'] = $customer;
 				$line['fixedDiscountPercent'] = $override['discountPercent'] ?? null;
@@ -263,7 +280,7 @@ final class InputClassifier {
 			return;
 		}
 		$line['amountCents'] = -$cents;
-		$this->expense($line, $override['customerContactId'] ?? null);
+		$this->expense($line, $override);
 	}
 
 	/**
@@ -281,7 +298,7 @@ final class InputClassifier {
 				$this->exclude($line, 'refund');
 				return;
 			}
-			$this->expense($line, $override['customerContactId'] ?? null);
+			$this->expense($line, $override);
 			return;
 		}
 		if ($cents <= 0) {
@@ -343,7 +360,7 @@ final class InputClassifier {
 		}
 		if ($document['kind'] === 'bill') {
 			if ($neverPaid && $total > 0 && $classified) {
-				$this->expense($line, $override['customerContactId'] ?? null);
+				$this->expense($line, $override);
 			}
 			return;
 		}
@@ -516,6 +533,10 @@ final class InputClassifier {
 	 * @return array<string, mixed> pending receipt line (counted after the appropriation)
 	 */
 	private function receipt(array $line, array $document, ?array $override, int $cents): array {
+		if (($override['customerContactId'] ?? null) === null && isset($override['customerIssue'])) {
+			// The entry names another customer that is not known: never the document's contact by accident.
+			$this->blocker($override['customerIssue']['code'], $override['customerIssue']['reference']);
+		}
 		$line['contactId'] = $override['customerContactId']
 			?? ($document['contactId'] === null ? null : (int)$document['contactId']);
 		$line['amountCents'] = $cents;
@@ -588,12 +609,17 @@ final class InputClassifier {
 		}
 	}
 
-	/** @param array<string, mixed> $line */
-	private function expense(array $line, ?int $customer): void {
+	/**
+	 * @param array<string, mixed> $line
+	 * @param array<string, mixed>|null $override
+	 */
+	private function expense(array $line, ?array $override): void {
 		$category = $line['categoryId'];
+		$customer = $override['customerContactId'] ?? null;
 		if ($category !== null && $this->hasRole($category, 'customerCost')) {
 			if ($customer === null) {
-				$this->blocker('customer_cost_without_customer', $line['key']);
+				$issue = $override['customerIssue'] ?? ['code' => 'customer_cost_without_customer', 'reference' => $line['key']];
+				$this->blocker($issue['code'], $issue['reference']);
 				return;
 			}
 			$line['contactId'] = $customer;
@@ -643,12 +669,31 @@ final class InputClassifier {
 	/** @param array<string, mixed> $line */
 	private function count(array $line, string $kind): void {
 		unset($line['documentTotalCents'], $line['documentSubtotalCents'], $line['documentWithheldCents']);
-		$this->lines[] = self::shape($line, $kind, null);
+		$this->lines[] = $this->adjusted(self::shape($line, $kind, null));
 	}
 
 	/** @param array<string, mixed> $line */
 	private function exclude(array $line, string $reason): void {
-		$this->lines[] = self::shape($line, self::KIND_EXCLUDED, $reason);
+		$this->lines[] = $this->adjusted(self::shape($line, self::KIND_EXCLUDED, $reason));
+	}
+
+	/**
+	 * The overrides of the line's document and cash events, with their source
+	 * (only when there is one: lines without adjustments keep their shape).
+	 *
+	 * @param array<string, mixed> $line
+	 * @return array<string, mixed>
+	 */
+	private function adjusted(array $line): array {
+		$keys = $line['documentId'] === null ? [] : ['document:' . $line['documentId']];
+		foreach ($line['eventKeys'] as $eventKey) {
+			$keys[] = 'event:' . $eventKey;
+		}
+		$adjustments = LegacyFields::adjustments($keys, $this->overrides);
+		if ($adjustments !== []) {
+			$line['adjustments'] = $adjustments;
+		}
+		return $line;
 	}
 
 	/**

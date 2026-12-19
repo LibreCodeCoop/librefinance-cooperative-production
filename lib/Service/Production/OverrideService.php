@@ -19,13 +19,13 @@ use OCP\IDBConnection;
 
 /**
  * Module-side overrides of core financial entries (lfcp_overrides), keyed by
- * core ids: a cash event (FinanceApi::cashEvents eventKey) or a document id.
- * They hold what the legacy kept in Akaunting custom fields and the core has
- * no field for: the financial competence (`transaction_of_month`), the fixed
+ * core ids: a cash event (FinanceApi::cashEvents eventKey) or a document id:
+ * the financial competence (`transaction_of_month`), the fixed
  * administrative discount (`discount_percentage`), the production treatment
  * (`production_treatment`: include_pending | ignore; and `distinct`, which
  * only acknowledges a possible duplicate cash pairing) and the contract
- * customer of a standalone journal or a bill (`customer_reference`). Callers
+ * customer of a standalone journal or a bill. They take precedence over the
+ * same adjustments an import keeps in core custom fields (LegacyFields). Callers
  * pass the FinanceApi module gate first. Approved runs keep their own input
  * snapshot; saving or deleting an override of an entry an approved run read,
  * into or out of an approved revenue month, is refused (competence_closed),
