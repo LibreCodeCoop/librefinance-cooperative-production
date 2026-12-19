@@ -39,11 +39,11 @@ final class ClosingController extends ModuleApiController {
 	/**
 	 * Import competences already closed in another system as read-only approved runs
 	 *
-	 * Format in docs/HISTORICAL-CLOSINGS.md: JSON closings, or a CSV (text or multipart file) with the columns Competência (or the competence parameter), Cooperado (member id or CPF/CNPJ), Horas, Produção, Líquido and optionally Plantões, Descontos, Repasse, INSS, IRPF. Idempotent by competence, source and external key: the same content again is a replay (200), different content a conflict. Any error refuses the whole request.
+	 * Format in docs/HISTORICAL-CLOSINGS.md: JSON closings, or a CSV (text or multipart file) with the columns Competência (or the competence parameter), Cooperado (member id or CPF/CNPJ), Horas, Produção, Líquido and optionally Plantões, Descontos, Repasse, INSS, IRPF. Idempotent by competence, source and external key: the same content again is a replay (200, with the run's current status), different content a conflict. Any error refuses the whole request.
 	 *
 	 * @param int $spaceId Workspace identifier
 	 * @param string $source Identifier of the other system, 1-32 of a-z 0-9 . _ - (e.g. coop-na-mao)
-	 * @param ?list<array<string, mixed>> $closings JSON closings: competence, externalKey (default the competence), members (memberId or taxId, hours, shifts, production, discounts, net, transfer, inss, irpf) and optional totals
+	 * @param ?list<array<string, mixed>> $closings JSON closings: competence, externalKey (default the competence), members (memberId or taxId, hours, shifts, production, discounts, net, transfer, inss, irpf; numbers or strings, never booleans), optional totals and optional appropriations (documentId or eventKey with integer cents already distributed)
 	 * @param ?string $csv CSV text instead of closings; omit both to send a multipart file
 	 * @param ?string $competence Competence YYYY-MM of every CSV row when the CSV has no competence column
 	 * @param ?string $externalKey External key of every CSV competence (default the competence)

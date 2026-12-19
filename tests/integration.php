@@ -429,6 +429,12 @@ $t->checkModule('unknown run', $a, $app, 'GET', $runs . '/99999999', null, 404,
 	static fn (array $v): bool => ($v['error'] ?? null) === 'run_not_found');
 $t->checkModule('approve the June run', $a, $app, 'POST', $runs . '/' . $firstId . '/approve', [], 200,
 	static fn (array $v): bool => ($v['run']['status'] ?? null) === 'approved' && ($v['run']['approvedBy'] ?? null) === $a);
+$t->checkModule('override of an entry the approved run read is refused', $a, $app, 'PUT', $base . '/overrides',
+	['entityKind' => 'event', 'entityKey' => 'journal:' . $receiptJ, 'discountPercent' => '5'], 409,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'competence_closed');
+$t->checkModule('override into the approved revenue month is refused', $a, $app, 'PUT', $base . '/overrides',
+	['entityKind' => 'event', 'entityKey' => 'journal:99999999', 'competence' => '2026-07'], 409,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'competence_closed');
 $t->checkModule('approved competence refuses hours imports', $a, $app, 'POST', $hours . '/2026-06/csv',
 	['csv' => "member_id,customer_contact_id,competence,seconds\n$memberId,$cA,2026-06,60\n"], 409,
 	static fn (array $v): bool => ($v['error'] ?? null) === 'competence_closed');
@@ -467,6 +473,7 @@ $imported = $t->checkModule('import a historical closing', $a, $app, 'POST', $ba
 $t->checkModule('replay of the same closing', $a, $app, 'POST', $base . '/closings/import',
 	['source' => 'coop-na-mao', 'csv' => $closingCsv], 200,
 	static fn (array $v): bool => ($v['closings'][0]['replayed'] ?? null) === true
+		&& ($v['closings'][0]['status'] ?? null) === 'approved'
 		&& ($v['closings'][0]['runId'] ?? null) === ($imported['closings'][0]['runId'] ?? -1));
 $t->checkModule('different content under the same key conflicts', $a, $app, 'POST', $base . '/closings/import',
 	['source' => 'coop-na-mao', 'csv' => str_replace('950,00', '951,00', $closingCsv)], 409,

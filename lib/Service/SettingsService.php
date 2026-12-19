@@ -91,6 +91,7 @@ final class SettingsService {
 					$kind === 'income' ? 'invoice' : 'bill', true);
 			}
 		}
+		$this->requireDisjointRoles($spaceId, $settings, $roles);
 		$values = [
 			'reference_percent' => [$settings->referencePercent, IQueryBuilder::PARAM_STR],
 			'cap_multiplier' => [$settings->capMultiplier, IQueryBuilder::PARAM_STR],
@@ -131,6 +132,44 @@ final class SettingsService {
 			}
 		}
 		return $this->get($spaceId);
+	}
+
+	/**
+	 * Each category carries at most one role: no root may be given twice nor
+	 * sit inside the subtree of another role's root (overlapping_category_roles).
+	 */
+	private function requireDisjointRoles(int $spaceId, ModuleSettings $settings, CategoryRoles $roles): void {
+		$roots = ['production' => $settings->productionCategoryIds] + $roles->toArray();
+		$owner = [];
+		foreach ($roots as $role => $ids) {
+			foreach ($ids as $id) {
+				if (isset($owner[$id])) {
+					throw new DomainException('overlapping_category_roles');
+				}
+				$owner[$id] = $role;
+			}
+		}
+		if (count(array_filter($roots)) < 2) {
+			return;
+		}
+		$parents = [];
+		$after = 0;
+		do {
+			$page = $this->finance->categoryTree($spaceId, Application::APP_ID, $after);
+			foreach ($page['categories'] ?? [] as $c) {
+				$parents[(int)$c['id']] = $c['parentId'] === null ? null : (int)$c['parentId'];
+			}
+			$after = $page['nextAfterId'] ?? null;
+		} while ($after !== null);
+		foreach ($owner as $id => $role) {
+			$seen = [$id => true];
+			for ($cursor = $parents[$id] ?? null; $cursor !== null && !isset($seen[$cursor]); $cursor = $parents[$cursor] ?? null) {
+				$seen[$cursor] = true;
+				if (isset($owner[$cursor]) && $owner[$cursor] !== $role) {
+					throw new DomainException('overlapping_category_roles');
+				}
+			}
+		}
 	}
 
 	/** @return array<string, mixed>|null */

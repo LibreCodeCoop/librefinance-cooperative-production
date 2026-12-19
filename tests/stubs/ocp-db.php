@@ -61,6 +61,10 @@ namespace OCP\DB\QueryBuilder {
 
 			public function createNamedParameter($value, $type = self::PARAM_STR, $placeHolder = null);
 
+			public function createFunction($call);
+
+			public function getColumnName($column, $tableAlias = '');
+
 			public function executeQuery();
 
 			public function executeStatement();
@@ -163,6 +167,11 @@ namespace OCA\LibreFinance\PublicAPI {
 			}
 
 			public function requireActiveContact(int $spaceId, string $moduleId, int $contactId,
+				?string $documentKind = null): void {
+				throw new \LogicException('stub: use a test double');
+			}
+
+			public function requireHistoricalContact(int $spaceId, string $moduleId, int $contactId,
 				?string $documentKind = null): void {
 				throw new \LogicException('stub: use a test double');
 			}

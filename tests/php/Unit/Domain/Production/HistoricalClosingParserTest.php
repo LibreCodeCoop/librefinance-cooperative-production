@@ -125,4 +125,43 @@ final class HistoricalClosingParserTest extends TestCase {
 			self::assertSame('duplicate_competence', $e->errors[0]['code']);
 		}
 	}
+
+	public function testJsonBooleansAreNeverMoneyNorHours(): void {
+		try {
+			HistoricalClosingParser::fromJson([['competence' => '2025-03', 'totals' => ['net' => true],
+				'members' => [['memberId' => 1, 'hours' => true, 'production' => true, 'net' => false]]]]);
+			self::fail('expected errors');
+		} catch (ImportErrors $e) {
+			self::assertSame(['1:hours:invalid_hours', '1:production:invalid_amount', '1:net:invalid_amount',
+				'0:totals.net:invalid_total'], array_map(static fn (array $x): string => $x['row'] . ':' . $x['column'] . ':'
+					. $x['code'], $e->errors));
+		}
+		$ok = HistoricalClosingParser::fromJson([['competence' => '2025-03',
+			'members' => [['memberId' => 1, 'hours' => 10.5, 'production' => 100, 'net' => '90,50']]]]);
+		self::assertSame([37800, 10000, 9050, 950], [$ok[0]['members'][0]['seconds'], $ok[0]['members'][0]['production'],
+			$ok[0]['members'][0]['net'], $ok[0]['members'][0]['discounts']]);
+		self::assertSame([], $ok[0]['appropriations']);
+	}
+
+	public function testJsonAppropriations(): void {
+		$member = ['memberId' => 1, 'hours' => '1', 'production' => '10', 'net' => '10'];
+		$closings = HistoricalClosingParser::fromJson([['competence' => '2025-03', 'members' => [$member],
+			'appropriations' => [['eventKey' => 'journal:9', 'cents' => 500], ['documentId' => 4, 'cents' => 12000]]]]);
+		self::assertSame([['identity' => 'document:4', 'documentId' => 4, 'cents' => 12000],
+			['identity' => 'event:journal:9', 'documentId' => null, 'cents' => 500]], $closings[0]['appropriations']);
+		try {
+			HistoricalClosingParser::fromJson([['competence' => '2025-03', 'members' => [$member], 'appropriations' => [
+				['documentId' => 4, 'cents' => 1], ['documentId' => 4, 'cents' => 2], ['documentId' => 5, 'cents' => '3'],
+				['documentId' => 5, 'cents' => true], ['eventKey' => 'bank:1', 'cents' => 1],
+				['documentId' => 6, 'eventKey' => 'journal:1', 'cents' => 1], ['documentId' => 7, 'cents' => 0],
+			]]]);
+			self::fail('expected errors');
+		} catch (ImportErrors $e) {
+			self::assertSame(['2:duplicate_appropriation', '3:invalid_amount', '4:invalid_amount', '5:invalid_appropriation',
+				'6:invalid_appropriation', '7:invalid_amount'],
+				array_map(static fn (array $x): string => $x['row'] . ':' . $x['code'], $e->errors));
+		}
+		$this->expectException(ImportErrors::class);
+		HistoricalClosingParser::fromJson([['competence' => '2025-03', 'members' => [$member], 'appropriations' => 'all']]);
+	}
 }

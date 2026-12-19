@@ -27,7 +27,8 @@ use OCP\IDBConnection;
  * (`production_treatment`: include_pending | ignore) and the contract
  * customer of a standalone journal or a bill (`customer_reference`). Callers
  * pass the FinanceApi module gate first. Approved runs keep their own input
- * snapshot: changing an override never alters them.
+ * snapshot; an override of an entry an approved run read, or into an
+ * approved revenue month, is refused (competence_closed).
  *
  * @psalm-import-type LibreFinanceCooperativeProductionOverride from ResponseDefinitions
  */
@@ -40,6 +41,7 @@ final class OverrideService {
 		private IDBConnection $db,
 		private FinanceApi $finance,
 		private ITimeFactory $time,
+		private RunRepository $runs,
 	) {
 	}
 
@@ -104,8 +106,10 @@ final class OverrideService {
 			throw new DomainException('empty_override');
 		}
 		if ($customerContactId !== null) {
-			$this->finance->requireActiveContact($spaceId, Application::APP_ID, $customerContactId);
+			// Inactive (historical) contacts are fine: old entries name old customers.
+			$this->finance->requireHistoricalContact($spaceId, Application::APP_ID, $customerContactId);
 		}
+		$this->requireOpen($spaceId, $entityKind, $entityKey, $competence);
 		$values = [
 			'competence' => [$competence, $competence === null ? IQueryBuilder::PARAM_NULL : IQueryBuilder::PARAM_STR],
 			'discount_percent' => [$discountPercent, $discountPercent === null ? IQueryBuilder::PARAM_NULL : IQueryBuilder::PARAM_STR],
@@ -155,6 +159,24 @@ final class OverrideService {
 			->andWhere($q->expr()->eq('id', $q->createNamedParameter($overrideId, IQueryBuilder::PARAM_INT)));
 		if ($q->executeStatement() === 0) {
 			throw new DomainException('override_not_found');
+		}
+	}
+
+	/**
+	 * An override never changes what an approved run read: refused with
+	 * competence_closed when an approved run has a line of the entry, or when
+	 * it would move the entry into a revenue month whose run is approved.
+	 */
+	private function requireOpen(int $spaceId, string $entityKind, string $entityKey, ?string $competence): void {
+		if ($this->runs->inApprovedRun($spaceId, $entityKind, $entityKey)) {
+			throw new DomainException('competence_closed');
+		}
+		if ($competence !== null) {
+			foreach ($this->runs->runs($spaceId, null, RunRepository::APPROVED) as $run) {
+				if ((string)$run['revenue_competence'] === $competence) {
+					throw new DomainException('competence_closed');
+				}
+			}
 		}
 	}
 

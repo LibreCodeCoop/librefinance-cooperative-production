@@ -119,7 +119,7 @@ final class HistoricalClosingServiceTest extends DatabaseTestCase {
 	public function testOverrideValidation(): void {
 		$db = $this->db();
 		$finance = $this->createStub(FinanceApi::class);
-		$overrides = new OverrideService($db, $finance, $this->time());
+		$overrides = new OverrideService($db, $finance, $this->time(), new RunRepository($db));
 		$saved = $overrides->save(self::SPACE, 'event', 'journal:12', '2026-04', '010.50', 'ignore', 300, 'x');
 		self::assertSame(['event', 'journal:12', '2026-04', '10.5', 'ignore', 300],
 			[$saved['entityKind'], $saved['entityKey'], $saved['competence'], $saved['discountPercent'], $saved['treatment'],

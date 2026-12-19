@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace OCA\LibreFinanceCooperativeProduction\Service\Production;
 
+use Composer\InstalledVersions;
 use DateTimeImmutable;
 use DomainException;
 use OCA\LibreFinance\PublicAPI\FinanceApi;
@@ -33,7 +34,8 @@ use OCA\LibreFinanceCooperativeProduction\Service\SettingsService;
  */
 final class InputAssembler {
 	public const WINDOW_MONTHS = 3;
-	private const DUE_STATUSES = ['issued', 'partially_paid', 'paid'];
+	/** Drafts and cancelled documents are read only to show them as excluded lines. */
+	private const DUE_STATUSES = ['draft', 'issued', 'partially_paid', 'paid', 'cancelled'];
 
 	public function __construct(
 		private FinanceApi $finance,
@@ -78,20 +80,39 @@ final class InputAssembler {
 		} while ($after !== null);
 
 		$events = [];
+		$foreign = [];
 		$cursor = null;
+		$precisionChecked = false;
 		do {
 			$page = $this->finance->cashEvents($spaceId, Application::APP_ID, $from, $through, $cursor);
 			array_push($events, ...$page['events']);
-			if (($page['skippedForeignCurrency'] ?? 0) > 0) {
-				foreach ($page['skippedForeignCurrencyKeys'] ?? [] as $key) {
-					$blockers[] = ['code' => 'foreign_currency_event', 'reference' => (string)$key];
-				}
+			foreach ($page['skippedForeignCurrencyKeys'] ?? [] as $key) {
+				$foreign[(string)$key] = true;
 			}
-			if (($page['currencyPrecision'] ?? 2) !== null && (int)($page['currencyPrecision'] ?? 2) !== 2) {
-				throw new DomainException('unsupported_currency_precision');
+			if (($page['skippedForeignCurrency'] ?? 0) > count($page['skippedForeignCurrencyKeys'] ?? [])) {
+				// More skipped rows than keys listed: some cannot be overridden.
+				$blockers[] = ['code' => 'foreign_currency_event', 'reference' => 'unlisted'];
+			}
+			if (!$precisionChecked && ($page['currencyPrecision'] ?? null) !== 2) {
+				// Money is integer cents: an unknown (null) or other precision never passes.
+				$blockers[] = ['code' => 'unsupported_currency_precision',
+					'reference' => (string)($page['currency'] ?? '')];
+				$precisionChecked = true;
 			}
 			$cursor = $page['nextCursor'];
 		} while ($cursor !== null);
+		$overrides = $this->overrides->forClassifier($spaceId);
+		foreach (array_keys($foreign) as $key) {
+			// The skipped event's date is unknown: it blocks unless an override
+			// ignores it or moves it out of the revenue month.
+			$override = $overrides['event:' . $key] ?? null;
+			if (($override['treatment'] ?? null) === 'ignore'
+				|| (($override['competence'] ?? null) !== null && $override['competence'] !== $revenue)) {
+				$warnings[] = ['code' => 'foreign_currency_event_overridden', 'reference' => (string)$key];
+				continue;
+			}
+			$blockers[] = ['code' => 'foreign_currency_event', 'reference' => (string)$key];
+		}
 
 		$documentIds = [];
 		foreach ($events as $e) {
@@ -120,7 +141,7 @@ final class InputAssembler {
 			'internalExpense' => $roles->internalExpenseCategoryIds,
 			'surplus' => $roles->surplusCategoryIds,
 			'capital' => $roles->capitalCategoryIds,
-		], $this->overrides->forClassifier($spaceId), $this->runs->appropriated($spaceId, $competence));
+		], $overrides, $this->runs->appropriated($spaceId, $competence));
 		array_push($blockers, ...$classified['blockers']);
 		$lines = $classified['lines'];
 
@@ -204,6 +225,7 @@ final class InputAssembler {
 		$policy = ['frraDivisor' => $settings->frraDivisor, 'allowancePercent' => $settings->allowancePercent];
 		$hash = hash('sha256', json_encode([
 			'kernel' => Formulas::KERNEL_VERSION,
+			'impostos' => self::impostosReference(),
 			'competence' => $competence,
 			'revenueCompetence' => $revenue,
 			'settings' => $settings->toArray(),
@@ -231,6 +253,18 @@ final class InputAssembler {
 			'policy' => $policy,
 			'hash' => $hash,
 		];
+	}
+
+	/**
+	 * Installed librecodecoop/impostos (commit reference, else version): the
+	 * INSS/IRPF tables live there, so another release changes the result.
+	 */
+	public static function impostosReference(): ?string {
+		if (!class_exists(InstalledVersions::class) || !InstalledVersions::isInstalled('librecodecoop/impostos')) {
+			return null;
+		}
+		return InstalledVersions::getReference('librecodecoop/impostos')
+			?? InstalledVersions::getPrettyVersion('librecodecoop/impostos');
 	}
 
 	/** YYYY-MM shifted by a number of months. */

@@ -163,10 +163,13 @@ contract customer (`customer_reference`).
 | Expense (journal or bill payment) | customer cost (needs a customer override, else blocks `customer_cost_without_customer`), internal expense, or excluded | `getCustosPorCliente` `:663-691`, `getTotalDispendiosInternos` `:625-644`, customer reference check `:331-350` |
 | Paid customer invoice without any payment row | counted at face value in its competence (due month unless overridden) | `'invoice'` rows `:187-221`, paid only `:106-107` |
 | Expense document without any payment | counted in its competence | same `'invoice'` rows (the paid filter applies to customer invoices only) |
-| Include pending | unpaid remainder (total − this month's payments) of a customer invoice | `'invoice_forecast'` rows `:229-277` |
+| Include pending | unpaid remainder of a customer invoice: total − native allocations − imported payments (`paidMinor` + `historicalPaymentsMinor`), so payments counted in other months, or moved there by an event override, are never counted twice; without the treatment the remainder is an excluded line `document-unpaid:<id>` (reason `unpaid`) | `'invoice_forecast'` rows `:229-277` |
 | Ignore, capital, archived (deleted at source), reversed journals | never counted, listed as excluded lines with the reason | `archive = 0`, capital `:530-544` |
+| Drafts and cancelled documents of a role category | never counted, excluded lines `document-due:<id>` with reason `draft` / `cancelled` | — |
+| Possible duplicate cash | an imported document payment without a posted journal (`historical_payment`, `journalId` null) or an imported `paid` document without payment rows, paired with one standalone journal of the same direction and amount booked within 3 days (closest date, then key: deterministic), blocks every month either side counts in (`possible_duplicate_cash`, reference `<key>\|<journal key>`) until one side gets an `ignore` override (the core cannot tell them apart, `FinanceApi::cashEvents` "Known overlap") | — |
+| Foreign currency | a payment the core skipped as foreign currency (`skippedForeignCurrencyKeys`, date unknown) blocks (`foreign_currency_event`) unless an override ignores it or moves it out of the revenue month (warning `foreign_currency_event_overridden`); more skipped rows than keys listed block (`unlisted`); a currency precision other than 2, or unknown, blocks (`unsupported_currency_precision`) | — |
 | Surplus invoices | face value of the invoices of the surplus categories in their competence | `getTotalSobrasDistribuidasNoMes`, `ProducaoCooperativista.php:622-633` |
-| Appropriation | a receipt identity (document or income journal) is never distributed beyond its face value across approved calculated runs of other competences and this run | `IncomeAppropriationLedger::remaining`, `:127-160`, applied at `Movimentacao.php:290-305` |
+| Appropriation | a receipt identity (document or income journal) is never distributed beyond its face value across approved runs of other competences (calculated, or imported with `appropriations`) and this run | `IncomeAppropriationLedger::remaining`, `:127-160`, applied at `Movimentacao.php:290-305` |
 
 Deviations (intended):
 
@@ -175,7 +178,7 @@ Deviations (intended):
 | Appropriation ledger | separate table with reserved/confirmed states written by the publication | the lines of approved runs are the ledger (`lfcp_run_lines.identity`); publication (slice 6) does not exist yet |
 | Inflow on an income category that is an outflow (refund) | added to income (`getEntradas` filters by category type only) | excluded with reason `income_outflow`/`refund` |
 | Inflow on an expense category | added to the expenses | subtracted from the expenses (refund) |
-| Drafts and cancelled documents without payment | counted when not archived (`'invoice'` rows have no status filter for bills, surplus) | only `issued`, `partially_paid`, `paid` documents count by competence |
+| Drafts and cancelled documents without payment | counted when not archived (`'invoice'` rows have no status filter for bills, surplus) | only `issued`, `partially_paid`, `paid` documents count by competence; drafts and cancelled ones are excluded lines |
 | Taxes withheld by the customer (`taxTotal`) | Akaunting `item_taxes` | LibreFinance `withheldMinor`, prorated |
 | Business days | legacy `Dates` calendar | weekdays (Monday to Friday) of the worked month, informative only (`possible_hours`) |
 
@@ -183,7 +186,8 @@ Deviations (intended):
 
 `POST /competences/{YYYY-MM}/runs` assembles the inputs, hashes everything
 that can change the result (settings, roles, every input line, work rows,
-member terms, kernel version) and:
+member terms, kernel version, installed `librecodecoop/impostos` reference)
+and:
 
 - returns the existing run when a run of the competence that is not
   superseded has the same hash (`200`, idempotent);
@@ -191,6 +195,7 @@ member terms, kernel version) and:
   reason codes when the inputs (`customer_cost_without_customer`,
   `receipt_without_customer`, `document_not_found`, `category_not_found`,
   `override_outside_window`, `over_appropriated`, `foreign_currency_event`,
+  `unsupported_currency_precision`, `possible_duplicate_cash`,
   `member_terms_missing`, `member_inactive`) or the kernel
   (`no_eligible_receipts`, `administrative_base_unavailable`,
   `fee_above_base`, `customer_costs_above_receipts`, `negative_production`,
@@ -203,7 +208,28 @@ member terms, kernel version) and:
 `inputs_changed` when the hash differs. When the competence already has an
 approved run (calculated or imported), `supersede: true` is required and
 that run becomes `superseded`. An approved run is never changed again and
-closes the competence's hours (`competence_closed`).
+closes the competence's hours (`competence_closed`), and the overrides of
+every entry it read or of its revenue month (`competence_closed`).
+
+Concurrency: calculation, approval and import are serialized by guard rows
+(`lfcp_closings`): one per worked competence holding its approved run and
+one lock row per workspace, bumped with `version = version + 1` inside the
+transaction (row lock on PostgreSQL/MySQL/MariaDB, write lock on SQLite).
+A calculation re-reads the runs under the competence's lock, so concurrent
+calculations of the same inputs return one run. Approval and import read
+and change the approved run only under the workspace lock and through a
+conditional update of the guard row (`concurrent_change` otherwise, also
+for a lost unique-key race); approval then re-reads the appropriation of
+the other competences and refuses with `over_appropriated` when a receipt
+identity would end above its face value.
+
+Reversals across months after approval: a reversed journal and its
+reversal are both excluded from every month they fall in, so a reversal
+booked after the month of the original was approved does not change that
+approved run (its memory keeps the original as counted); the next
+calculation of that month would exclude it (`inputs_changed` for a pending
+approval, a new run to approve with `supersede` otherwise), and the money
+has to be corrected by recalculating and superseding the approved month.
 
 Statuses: `calculated`, `blocked`, `approved`, `superseded`. Sources:
 `calculated`, `imported` (see [HISTORICAL-CLOSINGS.md](HISTORICAL-CLOSINGS.md)).

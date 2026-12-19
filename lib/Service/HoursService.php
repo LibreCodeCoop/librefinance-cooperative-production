@@ -56,7 +56,7 @@ final class HoursService {
 		private KimaiSettingsService $kimai,
 		private KimaiClient $client,
 		private SettingsService $settings,
-		private ?RunRepository $runs = null,
+		private RunRepository $runs,
 	) {
 	}
 
@@ -66,7 +66,7 @@ final class HoursService {
 	 * contract change is refused with competence_closed.
 	 */
 	public function isCompetenceClosed(int $spaceId, string $competence): bool {
-		return $this->runs?->isApproved($spaceId, $competence) ?? false;
+		return $this->runs->isApproved($spaceId, $competence);
 	}
 
 	/** @return LibreFinanceCooperativeProductionHoursImport */

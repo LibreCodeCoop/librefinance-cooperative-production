@@ -45,6 +45,7 @@
                     "externalKey",
                     "runId",
                     "replayed",
+                    "status",
                     "memberCount"
                 ],
                 "properties": {
@@ -60,6 +61,15 @@
                     },
                     "replayed": {
                         "type": "boolean"
+                    },
+                    "status": {
+                        "type": "string",
+                        "enum": [
+                            "calculated",
+                            "blocked",
+                            "approved",
+                            "superseded"
+                        ]
                     },
                     "memberCount": {
                         "type": "integer",
@@ -1310,7 +1320,7 @@
             "post": {
                 "operationId": "closing-import",
                 "summary": "Import competences already closed in another system as read-only approved runs",
-                "description": "Format in docs/HISTORICAL-CLOSINGS.md: JSON closings, or a CSV (text or multipart file) with the columns Competência (or the competence parameter), Cooperado (member id or CPF/CNPJ), Horas, Produção, Líquido and optionally Plantões, Descontos, Repasse, INSS, IRPF. Idempotent by competence, source and external key: the same content again is a replay (200), different content a conflict. Any error refuses the whole request.",
+                "description": "Format in docs/HISTORICAL-CLOSINGS.md: JSON closings, or a CSV (text or multipart file) with the columns Competência (or the competence parameter), Cooperado (member id or CPF/CNPJ), Horas, Produção, Líquido and optionally Plantões, Descontos, Repasse, INSS, IRPF. Idempotent by competence, source and external key: the same content again is a replay (200, with the run's current status), different content a conflict. Any error refuses the whole request.",
                 "tags": [
                     "closing"
                 ],
@@ -1340,7 +1350,7 @@
                                         "type": "array",
                                         "nullable": true,
                                         "default": null,
-                                        "description": "JSON closings: competence, externalKey (default the competence), members (memberId or taxId, hours, shifts, production, discounts, net, transfer, inss, irpf) and optional totals",
+                                        "description": "JSON closings: competence, externalKey (default the competence), members (memberId or taxId, hours, shifts, production, discounts, net, transfer, inss, irpf; numbers or strings, never booleans), optional totals and optional appropriations (documentId or eventKey with integer cents already distributed)",
                                         "items": {
                                             "type": "object",
                                             "additionalProperties": {
@@ -3716,7 +3726,7 @@
             "put": {
                 "operationId": "override-save",
                 "summary": "Create or replace the production override of a LibreFinance cash event or document",
-                "description": "Holds the legacy Akaunting fields the core has no column for. A cash event (payment or standalone journal) counts in the month of its booking date, a document without payment in its due month, unless the override sets the financial competence (at most 3 months away from that date). Runs approved before keep their own inputs.",
+                "description": "Holds the legacy Akaunting fields the core has no column for. A cash event (payment or standalone journal) counts in the month of its booking date, a document without payment in its due month, unless the override sets the financial competence (at most 3 months away from that date). An entry an approved run read cannot be overridden any more.",
                 "tags": [
                     "override"
                 ],
@@ -3770,7 +3780,7 @@
                                         "format": "int64",
                                         "nullable": true,
                                         "default": null,
-                                        "description": "Contract customer of the entry (customer reference of a standalone journal or a bill), an active contact"
+                                        "description": "Contract customer of the entry (customer reference of a standalone journal or a bill), a contact of the workspace (inactive and historical contacts accepted)"
                                     }
                                 }
                             }
@@ -3856,7 +3866,7 @@
                         }
                     },
                     "409": {
-                        "description": "Concurrent first save",
+                        "description": "Concurrent first save, or an approved run read the entry or has the competence as revenue month (competence_closed)",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -4222,7 +4232,7 @@
                         }
                     },
                     "422": {
-                        "description": "Invalid competence, unsupported currency precision or LibreFinance read API unavailable (core_read_api_unavailable)",
+                        "description": "Invalid competence or LibreFinance read API unavailable (core_read_api_unavailable)",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -4579,7 +4589,7 @@
                         }
                     },
                     "409": {
-                        "description": "Run blocked, already approved or superseded, inputs changed since the calculation, competence already approved without supersede, or concurrent change",
+                        "description": "Run blocked, already approved or superseded, inputs changed since the calculation, competence already approved without supersede, a receipt appropriated beyond its face value by a concurrent approval (over_appropriated), or concurrent change",
                         "content": {
                             "application/json": {
                                 "schema": {

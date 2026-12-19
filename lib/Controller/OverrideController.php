@@ -55,7 +55,7 @@ final class OverrideController extends ModuleApiController {
 	/**
 	 * Create or replace the production override of a LibreFinance cash event or document
 	 *
-	 * Holds the legacy Akaunting fields the core has no column for. A cash event (payment or standalone journal) counts in the month of its booking date, a document without payment in its due month, unless the override sets the financial competence (at most 3 months away from that date). Runs approved before keep their own inputs.
+	 * Holds the legacy Akaunting fields the core has no column for. A cash event (payment or standalone journal) counts in the month of its booking date, a document without payment in its due month, unless the override sets the financial competence (at most 3 months away from that date). An entry an approved run read cannot be overridden any more.
 	 *
 	 * @param int $spaceId Workspace identifier
 	 * @param string $entityKind event (a cash event key from FinanceApi::cashEvents) or document (a LibreFinance invoice or bill id)
@@ -63,14 +63,14 @@ final class OverrideController extends ModuleApiController {
 	 * @param ?string $competence Financial competence YYYY-MM (transaction_of_month)
 	 * @param ?string $discountPercent Fixed administrative discount percent, decimal above 0 up to 100 (discount_percentage)
 	 * @param ?string $treatment include_pending (customer invoice counted even if unpaid; documents only) or ignore (never counted)
-	 * @param ?int $customerContactId Contract customer of the entry (customer reference of a standalone journal or a bill), an active contact
+	 * @param ?int $customerContactId Contract customer of the entry (customer reference of a standalone journal or a bill), a contact of the workspace (inactive and historical contacts accepted)
 	 * @return JSONResponse<Http::STATUS_OK, LibreFinanceCooperativeProductionOverride, array{}>|JSONResponse<Http::STATUS_UNAUTHORIZED|Http::STATUS_FORBIDDEN|Http::STATUS_NOT_FOUND|Http::STATUS_CONFLICT|Http::STATUS_UNPROCESSABLE_ENTITY, LibreFinanceCooperativeProductionError, array{}>
 	 *
 	 * 200: Override saved
 	 * 401: Authentication required
 	 * 403: Manager role required or module disabled
 	 * 404: Workspace, module or customer contact not found
-	 * 409: Concurrent first save
+	 * 409: Concurrent first save, or an approved run read the entry or has the competence as revenue month (competence_closed)
 	 * 422: Invalid kind, key, competence, discount, treatment or an empty override
 	 */
 	#[OpenAPI(scope: OpenAPI::SCOPE_DEFAULT)]

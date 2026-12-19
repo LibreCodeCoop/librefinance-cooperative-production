@@ -177,7 +177,7 @@ final class InputClassifierTest extends TestCase {
 		$due = [
 			// Imported paid invoice without any payment row: counted at face value.
 			self::document(2, 'invoice', self::SERVICES, '2026-04-10', 50000, 0, 'paid'),
-			// Unpaid invoice: not counted unless include_pending.
+			// Unpaid invoice: not counted unless include_pending (an excluded line shows it).
 			self::document(3, 'invoice', self::SERVICES, '2026-04-11', 30000, 0),
 			self::document(4, 'invoice', self::SERVICES, '2026-04-12', 20000, 0, 'partially_paid', 5000),
 			// Unpaid internal bill: counted (legacy counts bills without payments by competence).
@@ -195,6 +195,7 @@ final class InputClassifierTest extends TestCase {
 			'surplus:6' => 'surplus',
 			'document-paid:2' => 'receipt',
 			'document-pending:4' => 'receipt',
+			'document-unpaid:3' => 'excluded:unpaid',
 		]), self::kinds($result));
 		self::assertDecimal('40', $result['surplus']);
 		self::assertDecimal('80', $result['internalExpenses']);
@@ -239,5 +240,98 @@ final class InputClassifierTest extends TestCase {
 	public function testUnknownDocumentBlocks(): void {
 		$result = self::classify([self::event('alloc:1', '2026-04-05', 'in', 100, 42)]);
 		self::assertSame([['code' => 'document_not_found', 'reference' => '42']], $result['blockers']);
+	}
+
+	/** @return array<string, mixed> an imported source payment whose cash journal was never posted */
+	private static function historical(string $key, string $day, string $direction, int $minor, int $document): array {
+		return ['journalId' => null, 'source' => 'historical_payment'] + self::event($key, $day, $direction, $minor, $document);
+	}
+
+	public function testHistoricalPaymentWithoutJournalPairsWithTheClosestUnlinkedJournal(): void {
+		$doc = self::document(1, 'invoice', self::SERVICES, '2026-04-30', 10000, 0, 'paid', 0, 10000);
+		$events = [
+			self::historical('hist:5', '2026-04-10', 'in', 10000, 1),
+			// Same amount and direction: journal:8 is closer (1 day) than journal:7 (2 days).
+			self::event('journal:7', '2026-04-12', 'in', 10000, null, self::OTHER_INCOME),
+			self::event('journal:8', '2026-04-11', 'in', 10000, null, self::OTHER_INCOME),
+			// Other amount, other direction, too far: never paired.
+			self::event('journal:9', '2026-04-10', 'in', 9999, null, self::OTHER_INCOME),
+			self::event('journal:10', '2026-04-10', 'out', 10000, null, self::INTERNAL),
+			self::event('journal:11', '2026-04-14', 'in', 10000, null, self::OTHER_INCOME),
+		];
+		$result = self::classify($events, [1 => $doc]);
+		self::assertSame([['code' => 'possible_duplicate_cash', 'reference' => 'hist:5|journal:8']], $result['blockers']);
+		// Deterministic: the same pairing whatever the order of the events.
+		self::assertSame($result['blockers'], self::classify(array_reverse($events), [1 => $doc])['blockers']);
+
+		// The manager ignores the bank side: resolved, and journal:7 is not paired instead.
+		$resolved = self::classify($events, [1 => $doc], [], ['event:journal:8' => ['treatment' => 'ignore']]);
+		self::assertSame([], $resolved['blockers']);
+		self::assertSame('excluded:ignored', self::kinds($resolved)['journal:8']);
+		// Or the document side.
+		$resolved = self::classify($events, [1 => $doc], [], ['event:hist:5' => ['treatment' => 'ignore']]);
+		self::assertSame([], $resolved['blockers']);
+		self::assertSame('excluded:ignored', self::kinds($resolved)['hist:5']);
+	}
+
+	public function testPairAcrossTheMonthBoundaryBlocksTheMonthItTouches(): void {
+		$doc = self::document(1, 'invoice', self::SERVICES, '2026-03-31', 10000, 0, 'paid', 0, 10000);
+		// The payment counts in March, its unlinked bank journal in April.
+		$result = self::classify([
+			self::historical('hist:5', '2026-03-30', 'in', 10000, 1),
+			self::event('journal:7', '2026-04-01', 'in', 10000, null, self::OTHER_INCOME),
+		], [1 => $doc]);
+		self::assertSame([['code' => 'possible_duplicate_cash', 'reference' => 'hist:5|journal:7']], $result['blockers']);
+		// A posted cash journal (journalId set) is not the overlap.
+		$posted = self::classify([
+			self::event('hist:5', '2026-04-02', 'in', 10000, 1),
+			self::event('journal:7', '2026-04-01', 'in', 10000, null, self::OTHER_INCOME),
+		], [1 => $doc]);
+		self::assertSame([], $posted['blockers']);
+	}
+
+	public function testPaidWithoutPaymentRowsPairsWithAnUnlinkedJournal(): void {
+		// Imported invoice 'paid' with paidMinor 0 and no payment rows: counted at face in its due month.
+		$doc = self::document(2, 'invoice', self::SERVICES, '2026-04-10', 50000, 0, 'paid');
+		$journal = self::event('journal:9', '2026-04-13', 'in', 50000, null, self::OTHER_INCOME);
+		$result = self::classify([$journal], [], [$doc]);
+		self::assertSame([['code' => 'possible_duplicate_cash', 'reference' => 'document:2|journal:9']], $result['blockers']);
+		$resolved = self::classify([$journal], [], [$doc], ['document:2' => ['treatment' => 'ignore']]);
+		self::assertSame([], $resolved['blockers']);
+		self::assertSame(['document-due:2' => 'excluded:ignored', 'journal:9' => 'general_income'], self::kinds($resolved));
+	}
+
+	public function testDraftsCancelledAndUnpaidAreExcludedLines(): void {
+		$due = [
+			self::document(3, 'invoice', self::SERVICES, '2026-04-11', 30000, 0, 'draft'),
+			self::document(4, 'invoice', self::SERVICES, '2026-04-12', 20000, 0, 'cancelled'),
+			self::document(5, 'bill', self::INTERNAL, '2026-04-13', 8000, 0, 'draft'),
+			self::document(6, 'invoice', self::SERVICES, '2026-04-14', 20000, 0, 'partially_paid', 5000),
+			// Not classified by any role: not part of the memory.
+			self::document(7, 'invoice', self::OTHER_INCOME, '2026-04-15', 1000, 0, 'draft'),
+		];
+		$result = self::classify([], [], $due);
+		self::assertSame([], $result['blockers']);
+		self::assertSame(self::sorted([
+			'document-due:3' => 'excluded:draft',
+			'document-due:4' => 'excluded:cancelled',
+			'document-due:5' => 'excluded:draft',
+			'document-unpaid:6' => 'excluded:unpaid',
+		]), self::kinds($result));
+		self::assertSame(15000, array_column($result['lines'], 'amountCents', 'key')['document-unpaid:6']);
+		self::assertSame([], $result['receipts']);
+	}
+
+	public function testIncludePendingRemainderExcludesPaymentsOfOtherMonths(): void {
+		// Total 1000.00: 300.00 paid in March, 200.00 in April, 500.00 still open.
+		$doc = self::document(1, 'invoice', self::SERVICES, '2026-04-20', 100000, 0, 'partially_paid', 50000);
+		$result = self::classify([
+			self::event('alloc:1', '2026-03-15', 'in', 30000, 1),
+			self::event('alloc:2', '2026-04-15', 'in', 20000, 1),
+		], [1 => $doc], [$doc], ['document:1' => ['treatment' => 'include_pending']]);
+		self::assertSame(['document:1' => '200.00', 'document-pending:1' => '500.00'],
+			array_column($result['receipts'], 'amount', 'key'));
+		// The face value travels with the line for the appropriation check at approval.
+		self::assertSame([100000, 100000], array_column($result['lines'], 'faceCents'));
 	}
 }

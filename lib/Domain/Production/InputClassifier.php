@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace OCA\LibreFinanceCooperativeProduction\Domain\Production;
 
+use DateTimeImmutable;
 use OCA\LibreFinanceCooperativeProduction\Domain\Calculation\Decimal;
 
 /**
@@ -34,6 +35,8 @@ final class InputClassifier {
 	public const KIND_INTERNAL_EXPENSE = 'internal_expense';
 	public const KIND_SURPLUS = 'surplus';
 	public const KIND_EXCLUDED = 'excluded';
+	/** Booking-date distance within which an unlinked journal may be the same cash. */
+	public const DUPLICATE_DAYS = 3;
 
 	/** @var array<int, array{kind: string, parentId: ?int}> */
 	private array $categories = [];
@@ -74,6 +77,7 @@ final class InputClassifier {
 		$this->lines = [];
 		$this->blockers = [];
 		$this->pending = [];
+		$this->duplicates($competence, $events, $documents, $dueDocuments);
 
 		$payments = [];
 		foreach ($events as $event) {
@@ -306,23 +310,33 @@ final class InputClassifier {
 		$category = $document['categoryId'] === null ? null : (int)$document['categoryId'];
 		$status = (string)$document['status'];
 		$total = (int)$document['totalMinor'];
-		$neverPaid = (int)$document['paidMinor'] === 0 && (int)$document['historicalPaymentsMinor'] === 0
-			&& $paidThisMonth === null;
+		$paidSoFar = (int)$document['paidMinor'] + (int)$document['historicalPaymentsMinor'];
+		$neverPaid = $paidSoFar === 0 && $paidThisMonth === null;
 		$line = ['key' => 'document-due:' . $documentId, 'identity' => 'document:' . $documentId, 'eventKeys' => [],
 			'documentId' => $documentId, 'journalId' => null, 'categoryId' => $category, 'contactId' => null,
 			'bookedOn' => null, 'amountCents' => $total];
-		if (($document['archived'] ?? false) === true || !in_array($status, ['issued', 'partially_paid', 'paid'], true)
-			|| $category === null) {
+		if (($document['archived'] ?? false) === true || $category === null) {
+			return;
+		}
+		$classified = $document['kind'] === 'bill' ? $this->isExpense($category) : $this->isIncomeRole($category);
+		if (in_array($status, ['draft', 'cancelled'], true)) {
+			// Never money: kept in the memory so the manager sees why it is absent.
+			if ($classified) {
+				$this->exclude($line, $status);
+			}
+			return;
+		}
+		if (!in_array($status, ['issued', 'partially_paid', 'paid'], true)) {
 			return;
 		}
 		if (($override['treatment'] ?? null) === 'ignore') {
-			if ($document['kind'] === 'bill' ? ($neverPaid && $this->isExpense($category)) : $this->isIncomeRole($category)) {
+			if ($document['kind'] === 'bill' ? ($neverPaid && $classified) : $classified) {
 				$this->exclude($line, 'ignored');
 			}
 			return;
 		}
 		if ($document['kind'] === 'bill') {
-			if ($neverPaid && $total > 0 && $this->isExpense($category)) {
+			if ($neverPaid && $total > 0 && $classified) {
 				$this->expense($line, $override['customerContactId'] ?? null);
 			}
 			return;
@@ -347,14 +361,116 @@ final class InputClassifier {
 			$this->pending[] = $this->receipt($line, $document, $override, $total);
 			return;
 		}
-		if (($override['treatment'] ?? null) === 'include_pending' && $status !== 'paid') {
-			$remainder = $total - max(0, $paidThisMonth ?? 0);
-			if ($remainder > 0) {
-				$line['key'] = 'document-pending:' . $documentId;
-				$line['amountCents'] = $remainder;
-				$this->pending[] = $this->receipt($line, $document, $override, $remainder);
+		if ($status === 'paid') {
+			return;
+		}
+		// The unpaid remainder is what no payment covers yet, whichever month
+		// the payments count in (an event override may move one elsewhere):
+		// total − native allocations − imported payments.
+		$remainder = $total - $paidSoFar;
+		if ($remainder <= 0) {
+			return;
+		}
+		$line['amountCents'] = $remainder;
+		if (($override['treatment'] ?? null) !== 'include_pending') {
+			$line['key'] = 'document-unpaid:' . $documentId;
+			$this->exclude($line, 'unpaid');
+			return;
+		}
+		$line['key'] = 'document-pending:' . $documentId;
+		$this->pending[] = $this->receipt($line, $document, $override, $remainder);
+	}
+
+	/**
+	 * Known core overlap (FinanceApi::cashEvents): an imported document
+	 * payment whose cash journal was never posted comes as a
+	 * 'historical_payment' with journalId null, and the same cash imported as
+	 * an unlinked bank movement comes as a standalone 'journal' event; an
+	 * imported document 'paid' without any payment row (counted at face by
+	 * its competence) may have its bank movement as a standalone journal too.
+	 * Each such entry is paired with at most one standalone journal of the
+	 * same direction and amount booked within DUPLICATE_DAYS (closest date
+	 * first, then event key: deterministic), and the pair blocks the month
+	 * (possible_duplicate_cash, reference '<key>|<journal key>') when either
+	 * side counts in it, until the manager overrides one side with 'ignore'.
+	 *
+	 * @param list<array<string, mixed>> $events
+	 * @param array<int, array<string, mixed>> $documents
+	 * @param list<array<string, mixed>> $dueDocuments
+	 */
+	private function duplicates(string $competence, array $events, array $documents, array $dueDocuments): void {
+		$sources = [];
+		$journals = [];
+		foreach ($events as $event) {
+			if (($event['reversed'] ?? false) === true || ($event['reversalOfJournalId'] ?? null) !== null) {
+				continue;
+			}
+			$key = (string)$event['eventKey'];
+			$override = $this->override('event:' . $key);
+			$entry = ['key' => $key, 'direction' => (string)$event['direction'], 'amount' => (int)$event['amountMinor'],
+				'date' => (string)$event['bookedOn'],
+				'month' => $override['competence'] ?? substr((string)$event['bookedOn'], 0, 7),
+				'ignored' => ($override['treatment'] ?? null) === 'ignore'];
+			if (($event['source'] ?? null) === 'historical_payment' && $event['journalId'] === null) {
+				if (($documents[(int)$event['documentId']]['archived'] ?? false) === true) {
+					continue;
+				}
+				$documentOverride = $event['documentId'] === null ? null : $this->override('document:' . (int)$event['documentId']);
+				$entry['ignored'] = $entry['ignored'] || ($documentOverride['treatment'] ?? null) === 'ignore';
+				$sources[] = $entry;
+			} elseif ($event['documentId'] === null && $event['journalId'] !== null) {
+				$journals[] = $entry;
 			}
 		}
+		$seen = [];
+		foreach ($dueDocuments as $document) {
+			$id = (int)$document['id'];
+			if (isset($seen[$id]) || (string)$document['status'] !== 'paid' || ($document['archived'] ?? false) === true
+				|| (int)$document['paidMinor'] !== 0 || (int)$document['historicalPaymentsMinor'] !== 0
+				|| (int)$document['totalMinor'] <= 0) {
+				continue;
+			}
+			$seen[$id] = true;
+			$override = $this->override('document:' . $id);
+			$sources[] = ['key' => 'document:' . $id, 'direction' => $document['kind'] === 'bill' ? 'out' : 'in',
+				'amount' => (int)$document['totalMinor'], 'date' => (string)$document['dueOn'],
+				'month' => $override['competence'] ?? substr((string)$document['dueOn'], 0, 7),
+				'ignored' => ($override['treatment'] ?? null) === 'ignore'];
+		}
+		if ($sources === [] || $journals === []) {
+			return;
+		}
+		$order = static fn (array $a, array $b): int => [$a['date'], $a['key']] <=> [$b['date'], $b['key']];
+		usort($sources, $order);
+		usort($journals, $order);
+		$used = [];
+		foreach ($sources as $source) {
+			$best = null;
+			$bestDays = null;
+			foreach ($journals as $i => $journal) {
+				if (isset($used[$i]) || $journal['direction'] !== $source['direction'] || $journal['amount'] !== $source['amount']) {
+					continue;
+				}
+				$days = self::days($source['date'], $journal['date']);
+				if ($days <= self::DUPLICATE_DAYS && ($bestDays === null || $days < $bestDays)) {
+					$best = $i;
+					$bestDays = $days;
+				}
+			}
+			if ($best === null) {
+				continue;
+			}
+			$used[$best] = true;
+			$journal = $journals[$best];
+			if (!$source['ignored'] && !$journal['ignored']
+				&& ($source['month'] === $competence || $journal['month'] === $competence)) {
+				$this->blocker('possible_duplicate_cash', $source['key'] . '|' . $journal['key']);
+			}
+		}
+	}
+
+	private static function days(string $a, string $b): int {
+		return (int)(new DateTimeImmutable(substr($a, 0, 10)))->diff(new DateTimeImmutable(substr($b, 0, 10)))->days;
 	}
 
 	/**
@@ -406,6 +522,7 @@ final class InputClassifier {
 			}
 			$cents = min($line['amountCents'], $remaining);
 			$line['amountCents'] = $cents;
+			$line['faceCents'] = $face;
 			$thisRun[$identity] = ($thisRun[$identity] ?? 0) + $cents;
 			if ($kind === self::KIND_RECEIPT && $line['contactId'] === null) {
 				$this->blocker('receipt_without_customer', $line['key']);
@@ -502,6 +619,9 @@ final class InputClassifier {
 			'fixedDiscountPercent' => $line['fixedDiscountPercent'] ?? null,
 			'reason' => $reason,
 		];
+		if (isset($line['faceCents']) && $shaped['identity'] !== null) {
+			$shaped['faceCents'] = (int)$line['faceCents'];
+		}
 		if (isset($line['gross'])) {
 			$shaped['gross'] = $line['gross'];
 			$shaped['taxTotal'] = $line['taxTotal'];

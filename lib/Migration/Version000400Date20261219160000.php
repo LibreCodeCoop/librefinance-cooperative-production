@@ -16,7 +16,11 @@ use OCP\Migration\SimpleMigrationStep;
  * Production runs and their calculation memory: the run header (status,
  * input hash, approval, supersession, imported closings), one row per member
  * statement, one row per indicator and one row per input line with the core
- * ids it came from. Module-side overrides of core entries (financial
+ * ids it came from. The closing guard (lfcp_closings): one row per worked
+ * competence holding its approved run, and one lock row per workspace
+ * (competence '*'), both changed only by conditional updates inside the
+ * approval transaction so concurrent approvals and imports cannot close a
+ * competence twice or appropriate a receipt beyond its face value. Module-side overrides of core entries (financial
  * competence, fixed discount, production treatment, customer) and the
  * category roles of the settings.
  *
@@ -140,6 +144,16 @@ final class Version000400Date20261219160000 extends SimpleMigrationStep {
 			$t->setPrimaryKey(['id']);
 			$t->addIndex(['run_id', 'line_no'], 'lfcp_rl_run');
 			$t->addIndex(['space_id', 'identity'], 'lfcp_rl_ident');
+		}
+
+		if (!$schema->hasTable('lfcp_closings')) {
+			$t = $schema->createTable('lfcp_closings');
+			$t->addColumn('space_id', 'bigint', ['notnull' => true, 'unsigned' => true]);
+			// YYYY-MM of the worked competence, or '*' for the workspace lock row.
+			$t->addColumn('competence', 'string', ['notnull' => true, 'length' => 7]);
+			$t->addColumn('approved_run_id', 'bigint', ['notnull' => false, 'unsigned' => true]);
+			$t->addColumn('version', 'bigint', ['notnull' => true, 'default' => 0]);
+			$t->setPrimaryKey(['space_id', 'competence']);
 		}
 
 		return $schema;

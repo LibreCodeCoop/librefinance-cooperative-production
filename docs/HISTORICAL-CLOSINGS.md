@@ -45,6 +45,20 @@ Manager role (module gate). Parameters:
   `discounts` is omitted it is derived); optional `totals` must equal the
   sums of the members.
 - Earlier unapproved calculated runs of the competence become superseded.
+- **Appropriations** (JSON only, optional): the receipts the closing
+  already distributed, `appropriations: [{"documentId": 41, "cents":
+  120000}, {"eventKey": "journal:77", "cents": 5000}]` — a LibreFinance
+  document id (identity `document:<id>`) or the cash event key of a
+  standalone income journal (identity `event:<key>`), each at most once,
+  `cents` a positive integer. They are stored as receipt lines of the
+  imported run (`appropriation:<identity>`, memory `imported_appropriated`)
+  and later calculated runs of other competences never distribute those
+  cents again (the appropriation ledger). The face value is not checked at
+  import (the import does not read LibreFinance): a calculation that
+  would go beyond it blocks with `over_appropriated`.
+- **Concurrency**: the import checks and records the approved run of each
+  competence under the same workspace lock and guard rows as an approval
+  (`409 concurrent_change` when a concurrent writer won).
 
 ## Fields
 
@@ -62,8 +76,10 @@ Manager role (module gate). Parameters:
 | `irpf` | `IRPF` | no | money |
 | `externalKey` | (parameter) | no | 1–64 of `A-Z a-z 0-9 . _ : / -`, default the competence |
 | `totals` | — | no | object with any of `production`, `discounts`, `net`, `transfer`, `inss`, `irpf` |
+| `appropriations` | — | no | list of `{documentId, cents}` or `{eventKey, cents}` (see Rules) |
 
-Money is in reais (BRL), never floats internally: `1234.56`, `1234,56`,
+Money is in reais (BRL), never floats internally (JSON values may be
+numbers or strings; booleans, objects and lists are refused): `1234.56`, `1234,56`,
 `1.234,56` or `1,234.56`; at most two decimals; a lone separator followed
 by three digits (`1.234`) is ambiguous and refused. No currency symbol.
 JSON numbers are read as decimal reais (`300` = R$ 300,00). The CSV
@@ -116,6 +132,9 @@ Competência;Cooperado;Plantões;Horas;Produção;Descontos;Líquido;Repasse
 ```
 
 Response: `{source, closings: [{competence, externalKey, runId, replayed,
-memberCount}]}`. The run memory has the indicators `imported_production`,
-`imported_discounts`, `imported_net`, `imported_transfer`,
-`imported_shifts`, `member_count` and `worked_seconds`.
+status, memberCount}]}`; `status` is the run's current status (a replay of
+a closing later replaced by a calculated run approved with `supersede`
+reports `superseded`). The run memory has the indicators
+`imported_production`, `imported_discounts`, `imported_net`,
+`imported_transfer`, `imported_shifts`, `member_count`, `worked_seconds`
+and `imported_appropriated`.

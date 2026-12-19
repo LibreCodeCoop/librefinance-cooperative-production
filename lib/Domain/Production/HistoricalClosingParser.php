@@ -41,7 +41,7 @@ final class HistoricalClosingParser {
 
 	/**
 	 * @param array<mixed> $closings JSON closings
-	 * @return list<array{competence: string, externalKey: string, members: list<array<string, mixed>>, totals: array<string, int>}>
+	 * @return list<array{competence: string, externalKey: string, members: list<array<string, mixed>>, totals: array<string, int>, appropriations: list<array{identity: string, documentId: ?int, cents: int}>}>
 	 * @throws ImportErrors
 	 */
 	public static function fromJson(array $closings): array {
@@ -82,7 +82,7 @@ final class HistoricalClosingParser {
 					'memberKind' => isset($m['memberId']) ? 'id' : 'tax',
 				];
 				foreach (['hours', 'shifts', ...self::MONEY] as $f) {
-					$fields[$f] = isset($m[$f]) ? (is_scalar($m[$f]) ? (string)$m[$f] : "\0") : null;
+					$fields[$f] = isset($m[$f]) ? self::scalar($m[$f]) : null;
 				}
 				$rows[] = self::row($row, $fields, $reference, $errors);
 			}
@@ -92,7 +92,7 @@ final class HistoricalClosingParser {
 					$errors[] = ['row' => 0, 'column' => 'totals', 'code' => 'invalid_totals', 'reference' => $reference];
 				} else {
 					foreach ($closing['totals'] as $field => $value) {
-						$parsed = in_array($field, self::MONEY, true) && is_scalar($value) ? self::money((string)$value) : null;
+						$parsed = in_array($field, self::MONEY, true) ? self::money(self::scalar($value)) : null;
 						if ($parsed === null) {
 							$errors[] = ['row' => 0, 'column' => 'totals.' . (string)$field, 'code' => 'invalid_total', 'reference' => $reference];
 							continue;
@@ -101,14 +101,65 @@ final class HistoricalClosingParser {
 					}
 				}
 			}
-			$out[] = ['competence' => (string)$competence, 'externalKey' => $key, 'members' => $rows, 'totals' => $totals];
+			$out[] = ['competence' => (string)$competence, 'externalKey' => $key, 'members' => $rows, 'totals' => $totals,
+				'appropriations' => self::appropriations($closing['appropriations'] ?? [], $reference, $errors)];
 		}
 		return self::finish($out, $errors);
 	}
 
 	/**
+	 * Optional receipts the closing already distributed, so later calculated
+	 * runs never distribute them again: [{documentId: int, cents: int}] or
+	 * [{eventKey: 'journal:<id>', cents: int}] (a standalone income journal),
+	 * each identity at most once, cents a positive integer.
+	 *
+	 * @param list<array<string, mixed>> $errors
+	 * @return list<array{identity: string, documentId: ?int, cents: int}>
+	 */
+	private static function appropriations(mixed $value, string $reference, array &$errors): array {
+		if (!is_array($value) || !array_is_list($value) || count($value) > self::MAX_MEMBERS) {
+			$errors[] = ['row' => 0, 'column' => 'appropriations', 'code' => 'invalid_appropriations', 'reference' => $reference];
+			return [];
+		}
+		$out = [];
+		foreach ($value as $i => $a) {
+			$row = $i + 1;
+			$documentId = is_array($a) ? ($a['documentId'] ?? null) : null;
+			$eventKey = is_array($a) ? ($a['eventKey'] ?? null) : null;
+			$identity = null;
+			if (is_int($documentId) && $documentId > 0 && $eventKey === null) {
+				$identity = 'document:' . $documentId;
+			} elseif ($documentId === null && is_string($eventKey) && preg_match('/^(alloc|hist|journal):[1-9][0-9]{0,18}$/D', $eventKey)) {
+				$identity = 'event:' . $eventKey;
+			}
+			if ($identity === null) {
+				$errors[] = ['row' => $row, 'column' => 'appropriations', 'code' => 'invalid_appropriation', 'reference' => $reference];
+				continue;
+			}
+			$cents = $a['cents'] ?? null;
+			if (!is_int($cents) || $cents <= 0) {
+				$errors[] = ['row' => $row, 'column' => 'appropriations.cents', 'code' => 'invalid_amount', 'reference' => $reference];
+				continue;
+			}
+			if (isset($out[$identity])) {
+				$errors[] = ['row' => $row, 'column' => 'appropriations', 'code' => 'duplicate_appropriation', 'reference' => $reference];
+				continue;
+			}
+			$out[$identity] = ['identity' => $identity, 'documentId' => $identity === 'document:' . $documentId ? $documentId : null,
+				'cents' => $cents];
+		}
+		ksort($out, SORT_STRING);
+		return array_values($out);
+	}
+
+	/** JSON money and hours: integers, floats or strings only (never booleans); "\0" never parses. */
+	private static function scalar(mixed $value): string {
+		return is_int($value) || is_float($value) || is_string($value) ? (string)$value : "\0";
+	}
+
+	/**
 	 * @param ?string $competence the competence of every row when the file has no competence column
-	 * @return list<array{competence: string, externalKey: string, members: list<array<string, mixed>>, totals: array<string, int>}>
+	 * @return list<array{competence: string, externalKey: string, members: list<array<string, mixed>>, totals: array<string, int>, appropriations: list<array{identity: string, documentId: ?int, cents: int}>}>
 	 * @throws ImportErrors
 	 */
 	public static function fromCsv(string $csv, ?string $competence, ?string $externalKey): array {
@@ -190,7 +241,8 @@ final class HistoricalClosingParser {
 			if (count($rows) > self::MAX_MEMBERS) {
 				$errors[] = ['row' => 0, 'column' => 'member', 'code' => 'invalid_members', 'reference' => $c];
 			}
-			$out[] = ['competence' => $c, 'externalKey' => $externalKey ?? $c, 'members' => $rows, 'totals' => []];
+			$out[] = ['competence' => $c, 'externalKey' => $externalKey ?? $c, 'members' => $rows, 'totals' => [],
+				'appropriations' => []];
 		}
 		return self::finish($out, $errors);
 	}
@@ -319,9 +371,9 @@ final class HistoricalClosingParser {
 	}
 
 	/**
-	 * @param list<array{competence: string, externalKey: string, members: list<array<string, mixed>>, totals: array<string, int>}> $closings
+	 * @param list<array{competence: string, externalKey: string, members: list<array<string, mixed>>, totals: array<string, int>, appropriations: list<array{identity: string, documentId: ?int, cents: int}>}> $closings
 	 * @param list<array<string, mixed>> $errors
-	 * @return list<array{competence: string, externalKey: string, members: list<array<string, mixed>>, totals: array<string, int>}>
+	 * @return list<array{competence: string, externalKey: string, members: list<array<string, mixed>>, totals: array<string, int>, appropriations: list<array{identity: string, documentId: ?int, cents: int}>}>
 	 * @throws ImportErrors
 	 */
 	private static function finish(array $closings, array $errors): array {

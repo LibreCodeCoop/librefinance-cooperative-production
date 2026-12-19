@@ -8,13 +8,15 @@ declare(strict_types=1);
 namespace OCA\LibreFinanceCooperativeProduction\Service\Production;
 
 use DomainException;
+use OCP\DB\Exception as DbException;
 use OCP\DB\QueryBuilder\IQueryBuilder;
 use OCP\IDBConnection;
 
 /**
  * Persistence of production runs (lfcp_runs) and their memory
  * (lfcp_run_members, lfcp_run_memory, lfcp_run_lines). Every query is scoped
- * by space_id. No business rules besides the status vocabulary.
+ * by space_id. No business rules besides the status vocabulary and the
+ * closing guard (lfcp_closings).
  */
 final class RunRepository {
 	public const CALCULATED = 'calculated';
@@ -28,6 +30,9 @@ final class RunRepository {
 	private const MEMBERS = 'lfcp_run_members';
 	private const MEMORY = 'lfcp_run_memory';
 	private const LINES = 'lfcp_run_lines';
+	private const CLOSINGS = 'lfcp_closings';
+	/** lfcp_closings competence of the per-workspace lock row. */
+	public const SPACE_LOCK = '*';
 
 	public function __construct(private IDBConnection $db) {
 	}
@@ -38,15 +43,78 @@ final class RunRepository {
 	}
 
 	/**
-	 * Cents of each receipt identity already distributed by approved
-	 * calculated runs of other competences (the appropriation ledger).
+	 * Lock the guard row of a worked competence (or of the workspace with
+	 * SPACE_LOCK) for the rest of the current transaction: the row's version is
+	 * bumped (UPDATE … SET version = version + 1), which holds the row lock on
+	 * PostgreSQL/MySQL/MariaDB and the write lock on SQLite, so concurrent
+	 * approvals, imports and calculations of it run one after the other. A
+	 * missing row is inserted; losing that insert race is concurrent_change.
+	 * Call inside a transaction.
+	 *
+	 * @return array{approvedRunId: ?int, version: int}
+	 */
+	public function lock(int $spaceId, string $competence): array {
+		$q = $this->db->getQueryBuilder();
+		$q->update(self::CLOSINGS)
+			->set('version', $q->createFunction($q->getColumnName('version') . ' + 1'))
+			->where($q->expr()->eq('space_id', $q->createNamedParameter($spaceId, IQueryBuilder::PARAM_INT)))
+			->andWhere($q->expr()->eq('competence', $q->createNamedParameter($competence)));
+		if ($q->executeStatement() === 0) {
+			$insert = $this->db->getQueryBuilder();
+			$insert->insert(self::CLOSINGS)
+				->setValue('space_id', $insert->createNamedParameter($spaceId, IQueryBuilder::PARAM_INT))
+				->setValue('competence', $insert->createNamedParameter($competence))
+				->setValue('approved_run_id', $insert->createNamedParameter(null, IQueryBuilder::PARAM_NULL))
+				->setValue('version', $insert->createNamedParameter(1, IQueryBuilder::PARAM_INT));
+			try {
+				$insert->executeStatement();
+			} catch (DbException $e) {
+				if ($e->getReason() === DbException::REASON_UNIQUE_CONSTRAINT_VIOLATION) {
+					throw new DomainException('concurrent_change', previous: $e);
+				}
+				throw $e;
+			}
+		}
+		$q = $this->db->getQueryBuilder();
+		$q->select('approved_run_id', 'version')->from(self::CLOSINGS)
+			->where($q->expr()->eq('space_id', $q->createNamedParameter($spaceId, IQueryBuilder::PARAM_INT)))
+			->andWhere($q->expr()->eq('competence', $q->createNamedParameter($competence)));
+		$row = $q->executeQuery()->fetchAssociative();
+		if ($row === false) {
+			throw new DomainException('concurrent_change');
+		}
+		return ['approvedRunId' => $row['approved_run_id'] === null ? null : (int)$row['approved_run_id'],
+			'version' => (int)$row['version']];
+	}
+
+	/**
+	 * Record the approved run of a locked competence when its guard row still
+	 * has the version lock() returned; anything else is concurrent_change.
+	 */
+	public function close(int $spaceId, string $competence, int $expectedVersion, int $runId): void {
+		$q = $this->db->getQueryBuilder();
+		$q->update(self::CLOSINGS)
+			->set('approved_run_id', $q->createNamedParameter($runId, IQueryBuilder::PARAM_INT))
+			->set('version', $q->createNamedParameter($expectedVersion + 1, IQueryBuilder::PARAM_INT))
+			->where($q->expr()->eq('space_id', $q->createNamedParameter($spaceId, IQueryBuilder::PARAM_INT)))
+			->andWhere($q->expr()->eq('competence', $q->createNamedParameter($competence)))
+			->andWhere($q->expr()->eq('version', $q->createNamedParameter($expectedVersion, IQueryBuilder::PARAM_INT)));
+		if ($q->executeStatement() !== 1) {
+			throw new DomainException('concurrent_change');
+		}
+	}
+
+	/**
+	 * Cents of each receipt identity already distributed by approved runs
+	 * (calculated, or imported with appropriations) of other competences (the
+	 * appropriation ledger).
 	 *
 	 * @return array<string, int>
 	 */
 	public function appropriated(int $spaceId, string $exceptCompetence): array {
 		$ids = [];
 		foreach ($this->runs($spaceId, null, self::APPROVED) as $run) {
-			if ($run['source'] === self::SOURCE_CALCULATED && $run['competence'] !== $exceptCompetence) {
+			if ($run['competence'] !== $exceptCompetence) {
 				$ids[] = (int)$run['id'];
 			}
 		}
@@ -63,6 +131,38 @@ final class RunRepository {
 			}
 		}
 		return $out;
+	}
+
+	/**
+	 * Whether a line of an approved run reads the core entry: a document (by
+	 * document id) or a cash event (by line key or one of its event keys).
+	 */
+	public function inApprovedRun(int $spaceId, string $entityKind, string $entityKey): bool {
+		$ids = array_map(static fn (array $r): int => (int)$r['id'], $this->runs($spaceId, null, self::APPROVED));
+		foreach (array_chunk($ids, 500) as $chunk) {
+			$q = $this->db->getQueryBuilder();
+			$q->select('line_key', 'document_id', 'detail')->from(self::LINES)
+				->where($q->expr()->eq('space_id', $q->createNamedParameter($spaceId, IQueryBuilder::PARAM_INT)))
+				->andWhere($q->expr()->in('run_id', $q->createNamedParameter($chunk, IQueryBuilder::PARAM_INT_ARRAY)));
+			if ($entityKind === 'document') {
+				$q->andWhere($q->expr()->eq('document_id', $q->createNamedParameter((int)$entityKey, IQueryBuilder::PARAM_INT)));
+				if ($q->executeQuery()->fetchAssociative() !== false) {
+					return true;
+				}
+				continue;
+			}
+			foreach ($q->executeQuery()->fetchAllAssociative() as $row) {
+				if ((string)$row['line_key'] === $entityKey) {
+					return true;
+				}
+				$detail = ($row['detail'] ?? null) === null || $row['detail'] === ''
+					? [] : json_decode((string)$row['detail'], true, 8, JSON_THROW_ON_ERROR);
+				if (in_array($entityKey, $detail['eventKeys'] ?? [], true)) {
+					return true;
+				}
+			}
+		}
+		return false;
 	}
 
 	/** @return list<array<string, mixed>> runs ordered by id */

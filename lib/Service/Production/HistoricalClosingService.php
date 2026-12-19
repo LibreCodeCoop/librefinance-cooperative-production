@@ -27,6 +27,7 @@ use Throwable;
  * pass the FinanceApi module gate first.
  *
  * @psalm-import-type LibreFinanceCooperativeProductionClosingImport from ResponseDefinitions
+ * @psalm-import-type LibreFinanceCooperativeProductionClosingResult from ResponseDefinitions
  */
 final class HistoricalClosingService {
 	public const KERNEL = 'imported';
@@ -37,6 +38,27 @@ final class HistoricalClosingService {
 		private MemberService $members,
 		private RunRepository $runs,
 	) {
+	}
+
+	/**
+	 * The result of an already imported closing with the same key, with its
+	 * current status (a later approved calculation may have superseded it);
+	 * null when the key is new, import_conflict when its content differs.
+	 *
+	 * @param array<string, mixed> $plan
+	 * @return ?LibreFinanceCooperativeProductionClosingResult
+	 */
+	private function replay(int $spaceId, string $source, array $plan): ?array {
+		$existing = $this->runs->byExternalKey($spaceId, $plan['competence'], $source, $plan['externalKey']);
+		if ($existing === null) {
+			return null;
+		}
+		if (!hash_equals((string)$existing['input_hash'], $plan['hash'])) {
+			throw new DomainException('import_conflict');
+		}
+		return ['competence' => $plan['competence'], 'externalKey' => $plan['externalKey'],
+			'runId' => (int)$existing['id'], 'replayed' => true, 'status' => RunService::header($existing)['status'],
+			'memberCount' => count($plan['rows'])];
 	}
 
 	/**
@@ -82,8 +104,11 @@ final class HistoricalClosingService {
 				unset($rows[$memberId]['row']);
 			}
 			ksort($rows);
-			$hash = hash('sha256', json_encode([$source, $closing['competence'], $closing['externalKey'],
-				array_values($rows), $closing['totals']], JSON_THROW_ON_ERROR));
+			$content = [$source, $closing['competence'], $closing['externalKey'], array_values($rows), $closing['totals']];
+			if ($closing['appropriations'] !== []) {
+				$content[] = $closing['appropriations'];
+			}
+			$hash = hash('sha256', json_encode($content, JSON_THROW_ON_ERROR));
 			$plans[] = $closing + ['rows' => array_values($rows), 'hash' => $hash];
 		}
 		ImportErrors::throwIfAny($errors);
@@ -91,13 +116,9 @@ final class HistoricalClosingService {
 		$result = [];
 		$new = [];
 		foreach ($plans as $plan) {
-			$existing = $this->runs->byExternalKey($spaceId, $plan['competence'], $source, $plan['externalKey']);
+			$existing = $this->replay($spaceId, $source, $plan);
 			if ($existing !== null) {
-				if (!hash_equals((string)$existing['input_hash'], $plan['hash'])) {
-					throw new DomainException('import_conflict');
-				}
-				$result[] = ['competence' => $plan['competence'], 'externalKey' => $plan['externalKey'],
-					'runId' => (int)$existing['id'], 'replayed' => true, 'memberCount' => count($plan['rows'])];
+				$result[] = $existing;
 				continue;
 			}
 			if ($this->runs->isApproved($spaceId, $plan['competence'])) {
@@ -105,11 +126,21 @@ final class HistoricalClosingService {
 			}
 			$new[] = $plan;
 		}
+		usort($new, static fn (array $a, array $b): int => strcmp($a['competence'], $b['competence']));
 
 		$now = $this->time->getTime();
 		$this->db->beginTransaction();
 		try {
+			// Same guard as RunService::approve: the workspace lock, then each
+			// competence's closing row, checked and changed in this transaction.
+			if ($new !== []) {
+				$this->runs->lock($spaceId, RunRepository::SPACE_LOCK);
+			}
 			foreach ($new as $plan) {
+				$closing = $this->runs->lock($spaceId, $plan['competence']);
+				if ($closing['approvedRunId'] !== null) {
+					throw new DomainException('competence_already_approved');
+				}
 				$runId = $this->runs->insertRun($spaceId, [
 					'competence' => $plan['competence'],
 					'revenue_competence' => InputAssembler::shift($plan['competence'], 1),
@@ -126,6 +157,7 @@ final class HistoricalClosingService {
 					'approved_by' => $uid,
 					'approved_at' => $now,
 				]);
+				$this->runs->close($spaceId, $plan['competence'], $closing['version'], $runId);
 				foreach ($this->runs->runs($spaceId, $plan['competence']) as $run) {
 					if ((int)$run['id'] !== $runId
 						&& in_array($run['status'], [RunRepository::CALCULATED, RunRepository::BLOCKED], true)) {
@@ -145,6 +177,21 @@ final class HistoricalClosingService {
 					'net_cents' => $m['net'],
 					'transfer_cents' => $m['transfer'],
 				], $plan['rows']));
+				// Receipts the closing already distributed: appropriation ledger
+				// lines (RunRepository::appropriated), never distributed again.
+				$this->runs->insertRows('lfcp_run_lines', $spaceId, $runId, array_map(static fn (int $i, array $a): array => [
+					'line_no' => $i + 1,
+					'kind' => 'receipt',
+					'line_key' => 'appropriation:' . $a['identity'],
+					'identity' => $a['identity'],
+					'document_id' => $a['documentId'],
+					'journal_id' => null,
+					'category_id' => null,
+					'contact_id' => null,
+					'member_id' => null,
+					'amount_cents' => $a['cents'],
+					'detail' => '{"imported":true}',
+				], array_keys($plan['appropriations']), $plan['appropriations']));
 				$sum = static fn (string $f): int => array_sum(array_map(static fn (array $m): int => (int)($m[$f] ?? 0), $plan['rows']));
 				$memory = [
 					['indicator' => 'imported_production', 'value' => (string)$sum('production'), 'unit' => 'cents'],
@@ -154,10 +201,12 @@ final class HistoricalClosingService {
 					['indicator' => 'imported_shifts', 'value' => (string)$sum('shifts'), 'unit' => 'count'],
 					['indicator' => 'member_count', 'value' => (string)count($plan['rows']), 'unit' => 'count'],
 					['indicator' => 'worked_seconds', 'value' => (string)$sum('seconds'), 'unit' => 'seconds'],
+					['indicator' => 'imported_appropriated',
+						'value' => (string)array_sum(array_column($plan['appropriations'], 'cents')), 'unit' => 'cents'],
 				];
 				$this->runs->insertRows('lfcp_run_memory', $spaceId, $runId, $memory);
 				$result[] = ['competence' => $plan['competence'], 'externalKey' => $plan['externalKey'],
-					'runId' => $runId, 'replayed' => false, 'memberCount' => count($plan['rows'])];
+					'runId' => $runId, 'replayed' => false, 'status' => 'approved', 'memberCount' => count($plan['rows'])];
 			}
 			$this->db->commit();
 		} catch (DbException $e) {

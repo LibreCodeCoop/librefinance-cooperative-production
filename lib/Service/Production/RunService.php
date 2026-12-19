@@ -18,6 +18,7 @@ use OCA\LibreFinanceCooperativeProduction\Domain\Settlement\SettlementInput;
 use OCA\LibreFinanceCooperativeProduction\Domain\Settlement\SettlementPolicy;
 use OCA\LibreFinanceCooperativeProduction\ResponseDefinitions;
 use OCP\AppFramework\Utility\ITimeFactory;
+use OCP\DB\Exception as DbException;
 use OCP\IDBConnection;
 use Throwable;
 
@@ -69,11 +70,9 @@ final class RunService {
 	public function calculate(int $spaceId, string $competence, string $uid): array {
 		$assembled = $this->assembler->assemble($spaceId, $competence);
 		$competence = $assembled['competence'];
-		foreach (array_reverse($this->runs->runs($spaceId, $competence)) as $run) {
-			if ($run['source'] === RunRepository::SOURCE_CALCULATED && $run['status'] !== RunRepository::SUPERSEDED
-				&& hash_equals((string)$run['input_hash'], $assembled['hash'])) {
-				return ['created' => false, 'run' => $this->get($spaceId, (int)$run['id'])];
-			}
+		$same = $this->sameInputs($spaceId, $competence, $assembled['hash']);
+		if ($same !== null) {
+			return ['created' => false, 'run' => $this->get($spaceId, $same)];
 		}
 
 		$blockers = array_map(static fn (array $b): array => $b + ['message' => null], $assembled['blockers']);
@@ -95,6 +94,14 @@ final class RunService {
 
 		$this->db->beginTransaction();
 		try {
+			// Serialize the calculations of the competence and look again: a
+			// concurrent calculation of the same inputs returns its run.
+			$this->runs->lock($spaceId, $competence);
+			$same = $this->sameInputs($spaceId, $competence, $assembled['hash']);
+			if ($same !== null) {
+				$this->db->commit();
+				return ['created' => false, 'run' => $this->get($spaceId, $same)];
+			}
 			$runId = $this->runs->insertRun($spaceId, [
 				'competence' => $competence,
 				'revenue_competence' => $assembled['revenueCompetence'],
@@ -121,6 +128,14 @@ final class RunService {
 			$this->db->commit();
 		} catch (Throwable $e) {
 			$this->db->rollBack();
+			$e = self::concurrent($e);
+			if ($e->getMessage() === 'concurrent_change') {
+				// Lost the race that created the competence's guard row: the winner may hold these inputs.
+				$same = $this->sameInputs($spaceId, $competence, $assembled['hash']);
+				if ($same !== null) {
+					return ['created' => false, 'run' => $this->get($spaceId, $same)];
+				}
+			}
 			throw $e;
 		}
 		return ['created' => true, 'run' => $this->get($spaceId, $runId)];
@@ -132,44 +147,104 @@ final class RunService {
 	 * an approved run, approval needs $supersede, and that run becomes
 	 * superseded. An approved run is never changed again.
 	 *
+	 * The approved state is read and changed inside one transaction that holds
+	 * the workspace lock and the competence's guard row (lfcp_closings), so two
+	 * approvals or imports never close the same competence twice; the
+	 * appropriation of other competences is read again under that lock and no
+	 * receipt identity may end above its face value (over_appropriated).
+	 *
 	 * @return LibreFinanceCooperativeProductionRunDetail
 	 */
 	public function approve(int $spaceId, int $runId, bool $supersede, string $uid): array {
 		$run = $this->runs->run($spaceId, $runId);
+		self::requireCalculated($run);
+		$competence = (string)$run['competence'];
+		$assembled = $this->assembler->assemble($spaceId, $competence);
+		if (!hash_equals((string)$run['input_hash'], $assembled['hash'])) {
+			throw new DomainException('inputs_changed');
+		}
+		$now = $this->time->getTime();
+		$this->db->beginTransaction();
+		try {
+			$this->runs->lock($spaceId, RunRepository::SPACE_LOCK);
+			$closing = $this->runs->lock($spaceId, $competence);
+			self::requireCalculated($this->runs->run($spaceId, $runId));
+			if ($closing['approvedRunId'] !== null && !$supersede) {
+				throw new DomainException('competence_already_approved');
+			}
+			if ($this->runs->updateRun($spaceId, $runId, RunRepository::CALCULATED,
+				['status' => RunRepository::APPROVED, 'approved_by' => $uid, 'approved_at' => $now]) !== 1) {
+				throw new DomainException('concurrent_change');
+			}
+			if ($closing['approvedRunId'] !== null && $this->runs->updateRun($spaceId, $closing['approvedRunId'],
+				RunRepository::APPROVED, ['status' => RunRepository::SUPERSEDED, 'superseded_by' => $runId,
+					'superseded_at' => $now]) !== 1) {
+				throw new DomainException('concurrent_change');
+			}
+			$this->runs->close($spaceId, $competence, $closing['version'], $runId);
+			$this->requireWithinFace($spaceId, $competence, $runId);
+			$this->db->commit();
+		} catch (Throwable $e) {
+			$this->db->rollBack();
+			throw self::concurrent($e);
+		}
+		return $this->get($spaceId, $runId);
+	}
+
+	/** @param array<string, mixed> $run */
+	private static function requireCalculated(array $run): void {
 		match ($run['status']) {
 			RunRepository::CALCULATED => null,
 			RunRepository::BLOCKED => throw new DomainException('run_blocked'),
 			RunRepository::APPROVED => throw new DomainException('run_already_approved'),
 			default => throw new DomainException('run_superseded'),
 		};
-		$competence = (string)$run['competence'];
-		$assembled = $this->assembler->assemble($spaceId, $competence);
-		if (!hash_equals((string)$run['input_hash'], $assembled['hash'])) {
-			throw new DomainException('inputs_changed');
-		}
-		$approved = $this->runs->runs($spaceId, $competence, RunRepository::APPROVED);
-		if ($approved !== [] && !$supersede) {
-			throw new DomainException('competence_already_approved');
-		}
-		$now = $this->time->getTime();
-		$this->db->beginTransaction();
-		try {
-			if ($this->runs->updateRun($spaceId, $runId, RunRepository::CALCULATED,
-				['status' => RunRepository::APPROVED, 'approved_by' => $uid, 'approved_at' => $now]) !== 1) {
-				throw new DomainException('concurrent_change');
+	}
+
+	/** The run of the competence that is not superseded and has these inputs, if any. */
+	private function sameInputs(int $spaceId, string $competence, string $hash): ?int {
+		foreach (array_reverse($this->runs->runs($spaceId, $competence)) as $run) {
+			if ($run['source'] === RunRepository::SOURCE_CALCULATED && $run['status'] !== RunRepository::SUPERSEDED
+				&& hash_equals((string)$run['input_hash'], $hash)) {
+				return (int)$run['id'];
 			}
-			foreach ($approved as $old) {
-				if ($this->runs->updateRun($spaceId, (int)$old['id'], RunRepository::APPROVED,
-					['status' => RunRepository::SUPERSEDED, 'superseded_by' => $runId, 'superseded_at' => $now]) !== 1) {
-					throw new DomainException('concurrent_change');
-				}
-			}
-			$this->db->commit();
-		} catch (Throwable $e) {
-			$this->db->rollBack();
-			throw $e;
 		}
-		return $this->get($spaceId, $runId);
+		return null;
+	}
+
+	/**
+	 * Appropriation check under the workspace lock: for every receipt identity
+	 * of the run, what approved runs of other competences appropriated plus
+	 * what this run distributes stays within the face value it was read with.
+	 */
+	private function requireWithinFace(int $spaceId, string $competence, int $runId): void {
+		$prior = $this->runs->appropriated($spaceId, $competence);
+		$mine = [];
+		$face = [];
+		foreach ($this->runs->rows('lfcp_run_lines', $spaceId, $runId) as $row) {
+			if ($row['identity'] === null || !in_array($row['kind'], ['receipt', 'general_income'], true)) {
+				continue;
+			}
+			$identity = (string)$row['identity'];
+			$mine[$identity] = ($mine[$identity] ?? 0) + (int)$row['amount_cents'];
+			$detail = ($row['detail'] ?? null) === null ? [] : json_decode((string)$row['detail'], true, 8, JSON_THROW_ON_ERROR);
+			if (isset($detail['faceCents'])) {
+				$face[$identity] = (int)$detail['faceCents'];
+			}
+		}
+		foreach ($mine as $identity => $cents) {
+			if (isset($face[$identity]) && ($prior[$identity] ?? 0) + $cents > $face[$identity]) {
+				throw new DomainException('over_appropriated');
+			}
+		}
+	}
+
+	/** A unique-key violation of a concurrent writer is concurrent_change. */
+	private static function concurrent(Throwable $e): Throwable {
+		if ($e instanceof DbException && $e->getReason() === DbException::REASON_UNIQUE_CONSTRAINT_VIOLATION) {
+			return new DomainException('concurrent_change', previous: $e);
+		}
+		return $e;
 	}
 
 	/**
@@ -311,6 +386,7 @@ final class RunService {
 				'bookedOn' => $line['bookedOn'],
 				'fixedDiscountPercent' => $line['fixedDiscountPercent'],
 				'reason' => $line['reason'],
+				'faceCents' => $line['faceCents'] ?? null,
 				'gross' => isset($line['gross']) ? self::trim($line['gross']) : null,
 				'taxTotal' => isset($line['taxTotal']) ? self::trim($line['taxTotal']) : null,
 			], static fn (mixed $v): bool => $v !== null) + ($line['detail'] ?? []);

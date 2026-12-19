@@ -60,7 +60,7 @@ abstract class ModuleApiController extends Controller {
 			'override_not_found' => 404,
 			'member_conflict', 'version_not_after_latest', 'concurrent_change', 'competence_closed',
 			'kimai_user_conflict', 'run_blocked', 'run_already_approved', 'run_superseded', 'inputs_changed',
-			'competence_already_approved', 'import_conflict' => 409,
+			'competence_already_approved', 'import_conflict', 'over_appropriated' => 409,
 			'kimai_request_failed', 'kimai_unauthorized', 'kimai_invalid_response', 'kimai_too_many_pages' => 502,
 			default => 422,
 		};

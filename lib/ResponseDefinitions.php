@@ -298,6 +298,7 @@ namespace OCA\LibreFinanceCooperativeProduction;
  *     externalKey: string,
  *     runId: int,
  *     replayed: bool,
+ *     status: 'calculated'|'blocked'|'approved'|'superseded',
  *     memberCount: int,
  * }
  *
