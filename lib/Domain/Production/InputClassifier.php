@@ -166,7 +166,7 @@ final class InputClassifier {
 			}
 			$seenDocuments[$documentId] = true;
 			$override = $this->override('document:' . $documentId);
-			if (($override['competence'] ?? substr((string)$document['dueOn'], 0, 7)) !== $competence) {
+			if (self::documentMonthOf($document, $override) !== $competence) {
 				continue;
 			}
 			$this->seen['document:' . $documentId] = true;
@@ -472,7 +472,7 @@ final class InputClassifier {
 			$override = $this->override('document:' . $id);
 			$sources[] = ['key' => 'document:' . $id, 'direction' => $document['kind'] === 'bill' ? 'out' : 'in',
 				'amount' => (int)$document['totalMinor'], 'date' => (string)$document['dueOn'],
-				'month' => $override['competence'] ?? substr((string)$document['dueOn'], 0, 7),
+				'month' => self::documentMonthOf($document, $override),
 				'ignored' => ($override['treatment'] ?? null) === 'ignore',
 				'distinct' => ($override['treatment'] ?? null) === 'distinct'];
 		}
@@ -688,12 +688,35 @@ final class InputClassifier {
 	 * @param array<string, mixed> $event
 	 */
 	private function eventMonth(array $event): string {
-		$own = $this->override('event:' . (string)$event['eventKey'])['competence'] ?? null;
+		return self::eventMonthOf($event, $this->overrides);
+	}
+
+	/**
+	 * eventMonth under the given merged overrides (LegacyFields::merge), for
+	 * callers that need the month an event would count in without
+	 * classifying (OverrideService).
+	 *
+	 * @param array<string, mixed> $event
+	 * @param array<string, array<string, mixed>> $overrides merged overrides
+	 */
+	public static function eventMonthOf(array $event, array $overrides): string {
+		$own = $overrides['event:' . (string)$event['eventKey']]['competence'] ?? null;
 		if ($own !== null) {
 			return (string)$own;
 		}
-		$document = $event['documentId'] === null ? null : $this->override('document:' . (int)$event['documentId']);
+		$document = $event['documentId'] === null ? null : ($overrides['document:' . (int)$event['documentId']] ?? null);
 		return (string)($document['competence'] ?? substr((string)$event['bookedOn'], 0, 7));
+	}
+
+	/**
+	 * The month a document counts in by its own competence: its competence
+	 * (explicit override, else custom field), else its due month.
+	 *
+	 * @param array<string, mixed> $document
+	 * @param array<string, mixed>|null $override merged override of the document
+	 */
+	public static function documentMonthOf(array $document, ?array $override): string {
+		return (string)($override['competence'] ?? substr((string)$document['dueOn'], 0, 7));
 	}
 
 	/** @return array<string, mixed>|null */

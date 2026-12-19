@@ -300,7 +300,17 @@ closes the competence's hours (`competence_closed`), and the overrides
 appropriation lines), and any competence override that sets, changes or
 clears a competence when the old effective month, the new one or the
 entry's natural month (booking date of an event, due date of a document)
-is its revenue month (`competence_closed`). Excluded lines that only show
+is its revenue month (`competence_closed`). The new effective month is the
+one the classifier then counts the entry in, by the same precedence: a
+cleared document competence falls back to the document's custom field
+competence, else its due month, and takes along its payments without a
+competence of their own (to that custom field competence, else their
+booking months); a cleared event competence falls back to its journal's
+custom field competence, else, for a document payment, its document's
+competence (explicit, else custom field), else its booking month. Every
+month an entry or such a payment moves to or from is checked, since an
+approved run never had a line for money a cleared competence moves into
+its month. Excluded lines that only show
 why a document is absent (`draft`, `cancelled`, `unpaid`) do not count as
 read. An override that only says `distinct` is always allowed (it changes
 no counting).

@@ -428,7 +428,7 @@ final class InputAssembler {
 	 * @param array<string, mixed>|null $explicit
 	 * @return array<string, mixed>
 	 */
-	private static function withoutExplicit(array $default, ?array $explicit): array {
+	public static function withoutExplicit(array $default, ?array $explicit): array {
 		if ($explicit === null) {
 			return $default;
 		}
