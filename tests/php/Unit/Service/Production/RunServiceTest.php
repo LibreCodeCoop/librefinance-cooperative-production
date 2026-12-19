@@ -642,6 +642,50 @@ final class RunServiceTest extends DatabaseTestCase {
 		self::assertSame([1, 7, 8], array_column($this->tables['lfcp_overrides'], 'id'));
 	}
 
+	public function testClearingAFarEventCompetenceCannotMoveItIntoItsApprovedBookingMonth(): void {
+		// journal:63 is booked in April but moved to October before the approval: the approved April
+		// run never had a line for it. October is far from April (outside three months).
+		$this->events[] = C::event('journal:63', '2026-04-22', 'in', 10000, null, C::OTHER_INCOME);
+		$this->overrideRow(10, 'event', 'journal:63', ['competence' => '2026-10']);
+		$service = $this->service();
+		$run = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run'];
+		self::assertSame('calculated', $run['run']['status'], json_encode($run['run']['blockers']));
+		self::assertArrayNotHasKey('journal:63', array_column($run['lines'], null, 'key'));
+		$service->approve(self::SPACE, $run['run']['id'], false, 'synthetic-approver');
+		$overrides = $this->overrideService();
+		// Cleared, it would count in its booking month, the approved April.
+		$this->expectDomain('competence_closed', fn () => $overrides->delete(self::SPACE, 10));
+		$this->expectDomain('competence_closed', fn () => $overrides->save(self::SPACE, 'event', 'journal:63', null, '5',
+			null, null, 'x'));
+		// Moving it between open months stays allowed.
+		self::assertSame('2026-11', $overrides->save(self::SPACE, 'event', 'journal:63', '2026-11', null, null, null,
+			'x')['competence']);
+		self::assertSame([1, 10], array_column($this->tables['lfcp_overrides'], 'id'));
+	}
+
+	public function testMovingADocumentCompetenceFarThenClearingItCannotMoveItsPaymentIntoAnApprovedMonth(): void {
+		// Invoice 9 is due in September without a custom field; its payment is booked in April. The
+		// document's explicit competence March makes the payment count in March, not in April.
+		$this->documents[] = C::document(9, 'invoice', C::SERVICES, '2026-09-20', 100000, 0, 'paid', 100000);
+		$this->events[] = C::event('alloc:9', '2026-04-09', 'in', 100000, 9);
+		$this->overrideRow(11, 'document', '9', ['competence' => '2026-03']);
+		$service = $this->service();
+		$run = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run'];
+		self::assertSame('calculated', $run['run']['status'], json_encode($run['run']['blockers']));
+		self::assertArrayNotHasKey('document:9', array_column($run['lines'], null, 'key'));
+		$service->approve(self::SPACE, $run['run']['id'], false, 'synthetic-approver');
+		$overrides = $this->overrideService();
+		// Moving it to September (an open month, far from April) keeps the payment out of April.
+		self::assertSame('2026-09', $overrides->save(self::SPACE, 'document', '9', '2026-09', null, null, null,
+			'x')['competence']);
+		// Cleared, the payment would count in its booking month, the approved April.
+		$this->expectDomain('competence_closed', fn () => $overrides->delete(self::SPACE, 11));
+		$this->expectDomain('competence_closed', fn () => $overrides->save(self::SPACE, 'document', '9', null, '5',
+			null, null, 'x'));
+		self::assertSame([1, 11], array_column($this->tables['lfcp_overrides'], 'id'));
+		self::assertSame('2026-09', $this->tables['lfcp_overrides'][1]['competence']);
+	}
+
 	public function testOverrideSavedBeforeTheApprovalLockIsInputsChanged(): void {
 		$service = $this->service();
 		$id = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run']['run']['id'];

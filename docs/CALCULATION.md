@@ -310,10 +310,12 @@ custom field competence, else, for a document payment, its document's
 competence (explicit, else custom field), else its booking month. Every
 month an entry or such a payment moves to or from is checked, since an
 approved run never had a line for money a cleared competence moves into
-its month. Excluded lines that only show
-why a document is absent (`draft`, `cancelled`, `unpaid`) do not count as
-read. An override that only says `distinct` is always allowed (it changes
-no counting).
+its month; a cleared competence looks for the entry and those payments
+both around the old competence and in every approved month, since an
+explicit competence can be far from a booking month. Excluded lines that
+only show why a document is absent (`draft`, `cancelled`, `unpaid`) do not
+count as read. An override that only says `distinct` is always allowed (it
+changes no counting).
 
 Concurrency: calculation, approval, import and override changes are
 serialized by guard rows (`lfcp_closings`): one per worked competence

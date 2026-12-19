@@ -277,9 +277,10 @@ final class OverrideService {
 		$payments = [];
 		if ($before !== $after && $after === null) {
 			// Cleared: the payments without a competence of their own leave $before for the document's
-			// custom field competence or their booking months.
+			// custom field competence or their booking months. Also read in every approved month: an
+			// explicit competence can be far from a payment's booking month, which clearing it moves into.
 			$bounds = [$before, $due, self::months($explicitAfter, [$document], [], $values)[$id]];
-			$payments = $this->cashEventsAround($spaceId, $bounds,
+			$payments = $this->cashEventsAroundAndClosed($spaceId, $bounds, $closed,
 				static fn (array $e): bool => $e['documentId'] !== null && (int)$e['documentId'] === (int)$entityKey);
 			$journals = array_values(array_filter(array_map(
 				static fn (array $e): ?int => $e['journalId'] === null ? null : (int)$e['journalId'], $payments)));
@@ -308,8 +309,10 @@ final class OverrideService {
 	 * approved months within three months of the old and new competence are
 	 * scanned for the booking month, with one cashEvents read over that range
 	 * (an override moves an entry by a few months; the booking month of an
-	 * event is the month around which it is moved); a cleared competence
-	 * reads the whole range.
+	 * event is the month around which it is moved). A cleared competence
+	 * moves the event back to its booking month (or its journal's or
+	 * document's competence) however far the old competence was: it reads
+	 * three months around the old competence and every approved month.
 	 *
 	 * @param array<string, array<string, mixed>> $explicitAfter explicit overrides after the change
 	 * @param array<string, true> $closed approved revenue months
@@ -330,9 +333,10 @@ final class OverrideService {
 			return;
 		}
 		sort($candidates);
-		$range = $cleared ? $bounds : [$candidates[0], $candidates[count($candidates) - 1]];
-		$events = $this->cashEventsAround($spaceId, $range,
-			static fn (array $e): bool => (string)$e['eventKey'] === $entityKey, $cleared ? 3 : 0);
+		$keep = static fn (array $e): bool => (string)$e['eventKey'] === $entityKey;
+		$events = $cleared
+			? $this->cashEventsAroundAndClosed($spaceId, $bounds, $closed, $keep)
+			: $this->cashEventsAround($spaceId, [$candidates[0], $candidates[count($candidates) - 1]], $keep, 0);
 		foreach ($events as $event) {
 			if (isset($closed[substr((string)$event['bookedOn'], 0, 7)])) {
 				throw new DomainException('competence_closed');
@@ -426,6 +430,50 @@ final class OverrideService {
 			$cursor = $page['nextCursor'] ?? null;
 		} while ($cursor !== null);
 		return $out;
+	}
+
+	/**
+	 * Cash events $keep accepts booked within three months of $months
+	 * (cashEventsAround) or in an approved month: one more cashEvents read,
+	 * without margin, for each run of consecutive approved months that is
+	 * not inside the first range.
+	 *
+	 * @param list<?string> $months YYYY-MM, nulls ignored
+	 * @param array<string, true> $closed approved revenue months
+	 * @param callable(array<string, mixed>): bool $keep
+	 * @return list<array<string, mixed>> one per event key
+	 */
+	private function cashEventsAroundAndClosed(int $spaceId, array $months, array $closed, callable $keep): array {
+		$months = array_values(array_filter($months, static fn (?string $m): bool => $m !== null));
+		if ($months === []) {
+			return [];
+		}
+		sort($months);
+		$low = InputAssembler::shift($months[0], -3);
+		$high = InputAssembler::shift($months[count($months) - 1], 3);
+		$events = $this->cashEventsAround($spaceId, $months, $keep);
+		$approved = array_map('strval', array_keys($closed));
+		sort($approved);
+		$ranges = [];
+		foreach ($approved as $month) {
+			$last = count($ranges) - 1;
+			if ($last >= 0 && InputAssembler::shift($ranges[$last][1], 1) === $month) {
+				$ranges[$last][1] = $month;
+			} else {
+				$ranges[] = [$month, $month];
+			}
+		}
+		foreach ($ranges as [$first, $through]) {
+			if ($first >= $low && $through <= $high) {
+				continue;
+			}
+			array_push($events, ...$this->cashEventsAround($spaceId, [$first, $through], $keep, 0));
+		}
+		$unique = [];
+		foreach ($events as $event) {
+			$unique[(string)$event['eventKey']] ??= $event;
+		}
+		return array_values($unique);
 	}
 
 	/**
