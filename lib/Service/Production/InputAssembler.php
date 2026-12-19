@@ -335,7 +335,7 @@ final class InputAssembler {
 		if (!method_exists($this->finance, 'customFieldValues') || !method_exists($this->finance, 'contactsByTaxIds')) {
 			$warnings[] = ['code' => 'custom_fields_unavailable', 'reference' => 'core'];
 			$merged = LegacyFields::merge($overrides, [], []);
-			$ownMonths = self::withoutPaymentsOnly($ownMonths, $merged, $byId, $eventsOfDocument, $surplusCategories);
+			$ownMonths = self::withoutPaymentsOnly($ownMonths, $merged, $byId, $surplusCategories);
 			array_push($blockers, ...LegacyFields::outOfWindow($merged, $ownMonths, self::WINDOW_MONTHS, $documentOf));
 			return $merged;
 		}
@@ -382,7 +382,7 @@ final class InputAssembler {
 			}
 		}
 		$merged = LegacyFields::merge($overrides, $defaults, $contacts, $inherited);
-		$ownMonths = self::withoutPaymentsOnly($ownMonths, $merged, $byId, $eventsOfDocument, $surplusCategories);
+		$ownMonths = self::withoutPaymentsOnly($ownMonths, $merged, $byId, $surplusCategories);
 		array_push($blockers, ...LegacyFields::outOfWindow($merged, $ownMonths, self::WINDOW_MONTHS, $documentOf));
 		return $merged;
 	}
@@ -391,24 +391,23 @@ final class InputAssembler {
 	 * The entries whose own competence can count money: a document's
 	 * competence is not checked against the window when its money counts only
 	 * through its payments (they are checked by their own months). A document
-	 * counts by its competence (InputClassifier::dueDocument) when it has no
-	 * payment read in the window, has no payment at all (paidMinor +
-	 * historicalPaymentsMinor = 0: paid at face value, an unpaid bill), is
-	 * include_pending (its unpaid remainder) or is a surplus invoice (face
-	 * value).
+	 * counts by its competence (InputClassifier::dueDocument) only when it
+	 * has no payment at all (paidMinor + historicalPaymentsMinor = 0: paid at
+	 * face value, an unpaid bill), is include_pending (its unpaid remainder)
+	 * or is a surplus invoice (face value). Whether a payment is read in the
+	 * window does not matter: a paid document whose payments fall outside
+	 * the window still counts only through them.
 	 *
 	 * @param array<string, string> $ownMonths override key → entry's own month
 	 * @param array<string, array<string, mixed>> $merged merged overrides
 	 * @param array<int, array<string, mixed>> $documents by id
-	 * @param array<int, list<string>> $eventsOfDocument document id → event keys read
 	 * @param array<int, true> $surplusCategories
 	 * @return array<string, string>
 	 */
 	private static function withoutPaymentsOnly(array $ownMonths, array $merged, array $documents,
-		array $eventsOfDocument, array $surplusCategories): array {
+		array $surplusCategories): array {
 		foreach ($documents as $id => $document) {
-			$byCompetence = !isset($eventsOfDocument[$id])
-				|| (int)$document['paidMinor'] + (int)$document['historicalPaymentsMinor'] === 0
+			$byCompetence = (int)$document['paidMinor'] + (int)$document['historicalPaymentsMinor'] === 0
 				|| ($merged['document:' . $id]['treatment'] ?? null) === 'include_pending'
 				|| ($document['kind'] === 'invoice' && $document['categoryId'] !== null
 					&& isset($surplusCategories[(int)$document['categoryId']]));

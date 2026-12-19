@@ -348,6 +348,17 @@ final class InputAssemblerTest extends DatabaseTestCase {
 			self::codes($this->assemble('2026-03')));
 	}
 
+	public function testADocumentPaidOutsideTheWindowDoesNotBlockByItsCompetence(): void {
+		// Due in January with the custom field competence July, paid by a payment booked in July: runs
+		// around January read the document but not its payment; its money counts only through the payment.
+		$this->documents[] = C::document(14, 'invoice', C::SERVICES, '2026-01-20', 100000, 0, 'paid', 100000);
+		$this->events[] = C::event('alloc:14', '2026-07-08', 'in', 100000, 14);
+		$this->customFields['invoice'] = [14 => ['transaction_of_month' => '2026-07']];
+		foreach (['2025-12', '2026-01', '2026-02', '2026-07'] as $worked) {
+			self::assertSame([], self::codes($this->assemble($worked)), $worked);
+		}
+	}
+
 	public function testInputHashFollowsTheInputs(): void {
 		$hash = $this->assemble('2026-03')['hash'];
 		self::assertSame($hash, $this->assemble('2026-03')['hash']);
