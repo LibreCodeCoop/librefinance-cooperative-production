@@ -49,4 +49,12 @@ final class DecimalTest extends TestCase {
 	public function testBrazilianDisplay(): void {
 		self::assertSame('1.234,57', Decimal::brl('1234.565'));
 	}
+
+	public function testFloatsUseTheShortestRoundTripDecimal(): void {
+		self::assertSame('8856.55', Decimal::of(8856.55));
+		self::assertSame(1000001, Decimal::cents(10000.005));
+		self::assertSame('0.00005', Decimal::of(5e-5));
+		self::assertSame('0', Decimal::of(-0.0));
+		self::assertSame('12', Decimal::of(12.0));
+	}
 }

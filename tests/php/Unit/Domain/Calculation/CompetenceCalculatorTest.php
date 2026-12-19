@@ -130,6 +130,52 @@ final class CompetenceCalculatorTest extends TestCase {
 		self::assertSame(['m1' => 29422, 'm2' => 36778], self::sorted($result->surplusSharesCents));
 	}
 
+	public function testHalfCentTiesInTotalsRoundAwayFromZero(): void {
+		// A=3000 D=1000: the floor wins, variable base is exactly 2000.
+		// Fixed discount 100.05 x 10% = 10.005, which is also the surplus.
+		$result = (new CompetenceCalculator())->calculate(self::input([
+			'receipts' => [
+				['key' => 'f', 'customer' => 'cf', 'amount' => '100.05', 'fixedDiscountPercent' => '10'],
+				['key' => 'v', 'customer' => 'cv', 'amount' => '3000.00'],
+			],
+			'customerCosts' => [],
+			'internalExpenses' => '1000.00',
+			'work' => [
+				['customer' => 'cf', 'member' => 'm1', 'seconds' => 3600, 'weight' => 1, 'contractedSeconds' => 3600],
+				['customer' => 'cv', 'member' => 'm1', 'seconds' => 3600, 'weight' => 1, 'contractedSeconds' => 3600],
+				['customer' => 'coop', 'member' => 'm1', 'seconds' => 3600, 'weight' => 1, 'contractedSeconds' => 3600],
+			],
+			'internalMembers' => ['m1'],
+		]));
+
+		self::assertSame(100000, $result->indicators['administrative_fee']);
+		self::assertSame(200000, $result->receiptBases['v']['baseCents']);
+		self::assertSame(0, bccomp('2000', $result->receiptBases['v']['base'], 20));
+		self::assertSame(1001, $result->indicators['month_surplus']);
+	}
+
+	public function testFloatInputsDoNotLeakBinaryNoise(): void {
+		// Legacy rows arrive as floats; 21986.5 x 25% = 5496.625 must round to 5496.63.
+		$result = (new CompetenceCalculator())->calculate(self::input([
+			'receipts' => [
+				['key' => 'r1', 'customer' => 'c1', 'amount' => 4798.94],
+				['key' => 'r2', 'customer' => 'c1', 'amount' => 5929.13],
+				['key' => 'r3', 'customer' => 'c1', 'amount' => 8856.55],
+				['key' => 'r4', 'customer' => 'c2', 'amount' => 2519.81],
+			],
+			'customerCosts' => ['c2' => 117.93],
+			'internalExpenses' => 2771.76,
+			'work' => [
+				['customer' => 'c1', 'member' => 'm1', 'seconds' => 3600, 'weight' => 1, 'contractedSeconds' => 3600],
+				['customer' => 'c2', 'member' => 'm1', 'seconds' => 3600, 'weight' => 1, 'contractedSeconds' => 3600],
+			],
+			'internalMembers' => ['m1'],
+		]));
+
+		self::assertSame(2198650, $result->indicators['variable_base_after_costs']);
+		self::assertSame(549663, $result->indicators['administrative_fee']);
+	}
+
 	public function testResultIsIndependentOfInputOrder(): void {
 		$base = self::input();
 		$reversed = self::input([

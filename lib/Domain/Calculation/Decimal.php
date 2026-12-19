@@ -24,21 +24,41 @@ final class Decimal {
 	/**
 	 * Normalize a monetary or weight value to a plain decimal string.
 	 *
-	 * Floats are accepted only at the boundary with legacy vectors and are
-	 * printed once with 12 decimals, as the legacy kernel did.
+	 * Floats are accepted only at the boundary with legacy data and are
+	 * converted with the shortest decimal that round-trips to the same float,
+	 * so 8856.55 stays 8856.55 instead of exposing binary noise.
 	 */
 	public static function of(float|int|string $value): string {
 		if (is_float($value)) {
-			if (!is_finite($value)) {
-				throw new InvalidArgumentException('Valor monetário não finito.');
-			}
-			$value = sprintf('%.12F', $value);
+			$value = self::fromFloat($value);
 		}
 		$value = trim((string)$value);
 		if (!preg_match('/^[+-]?[0-9]+(?:\.[0-9]+)?$/D', $value)) {
 			throw new InvalidArgumentException('Valor decimal inválido.');
 		}
 		return $value;
+	}
+
+	private static function fromFloat(float $value): string {
+		if (!is_finite($value)) {
+			throw new InvalidArgumentException('Valor monetário não finito.');
+		}
+		$text = sprintf('%.17G', $value);
+		for ($precision = 1; $precision <= 17; $precision++) {
+			$candidate = sprintf('%.' . $precision . 'G', $value);
+			if ((float)$candidate === $value) {
+				$text = $candidate;
+				break;
+			}
+		}
+		if (stripos($text, 'E') !== false) {
+			[$mantissa, $exponent] = explode('E', strtoupper($text));
+			$text = bcmul($mantissa, bcpow('10', $exponent, 40), 40);
+		}
+		if (str_contains($text, '.')) {
+			$text = rtrim(rtrim($text, '0'), '.');
+		}
+		return $text === '-0' ? '0' : $text;
 	}
 
 	public static function add(string ...$values): string {

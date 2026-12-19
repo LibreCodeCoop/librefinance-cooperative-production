@@ -122,13 +122,28 @@ final class CompetenceCalculator {
 		}
 
 		$allocatedCosts = $this->costs->allocate($customerRows, $costPool);
+		// Variable bases keep the exact ratio (A - fee) / A in a single division
+		// instead of reusing the truncated effective percent, so half-cent ties
+		// in the totals round away from zero as the money policy requires.
+		$variableFactor = Decimal::isPositive($expenses)
+			? [Decimal::sub($adminBase, Decimal::fromCents($fee['rateCents'])), $adminBase]
+			: null;
 		$bases = [];
-		$baseTotal = '0';
+		$fixedBaseTotal = '0';
+		$variableNetTotal = '0';
 		foreach ($receipts as $key => $row) {
 			$cost = Decimal::fromCents($allocatedCosts[$key] ?? 0);
 			$net = Decimal::sub($row['amount'], $cost);
 			$percent = $row['fixed'] ? $row['fixedPercent'] : $effectivePercent;
-			$base = Decimal::sub($net, Decimal::div(Decimal::mul($net, $percent), '100'));
+			if ($row['fixed']) {
+				$base = Decimal::sub($net, Decimal::div(Decimal::mul($net, $percent), '100'));
+				$fixedBaseTotal = Decimal::add($fixedBaseTotal, $base);
+			} else {
+				$base = $variableFactor === null
+					? $net
+					: Decimal::div(Decimal::mul($net, $variableFactor[0]), $variableFactor[1]);
+				$variableNetTotal = Decimal::add($variableNetTotal, $net);
+			}
 			if (Decimal::cmp($base, '-0.000001') < 0) {
 				throw new DomainException(sprintf(
 					'Produção negativa no lançamento %s da competência %s: receita R$ %s, custo alocado R$ %s, '
@@ -152,8 +167,13 @@ final class CompetenceCalculator {
 				'base' => $base,
 				'baseCents' => Decimal::cents($base),
 			];
-			$baseTotal = Decimal::add($baseTotal, $base);
 		}
+		$baseTotal = Decimal::add(
+			$fixedBaseTotal,
+			$variableFactor === null
+				? $variableNetTotal
+				: Decimal::div(Decimal::mul($variableNetTotal, $variableFactor[0]), $variableFactor[1]),
+		);
 
 		$plan = $this->planner->plan(
 			array_map(static fn (array $row): array => [
