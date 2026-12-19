@@ -46,11 +46,10 @@ final class RunRepository {
 
 	/**
 	 * Lock the guard row of a worked competence (or of the workspace with
-	 * SPACE_LOCK) for the rest of the current transaction. A missing row is
-	 * created first by an insert-if-missing in its own statement
-	 * (IDBConnection::insertIgnoreConflict; a unique-key violation there means
-	 * another writer created it and is ignored), then its version is bumped
-	 * (UPDATE … SET version = version + 1), which holds the row lock on
+	 * SPACE_LOCK) for the rest of the current transaction. The row's version
+	 * is bumped (UPDATE … SET version = version + 1); only when the row is
+	 * missing it is created by an insert-if-missing in its own statement
+	 * (IDBConnection::insertIgnoreConflict) and bumped again. The bump holds the row lock on
 	 * PostgreSQL/MySQL/MariaDB and the write lock on SQLite, so concurrent
 	 * approvals, imports, calculations and override changes run one after
 	 * the other. A deadlock or lock wait timeout is concurrent_change. Call
@@ -60,20 +59,14 @@ final class RunRepository {
 	 */
 	public function lock(int $spaceId, string $competence): array {
 		try {
-			try {
+			// UPDATE first: on MySQL/MariaDB an INSERT that hits the existing
+			// row takes a shared lock, and two such lockers then deadlock on
+			// their UPDATEs. Only a missing row is created.
+			if ($this->bump($spaceId, $competence) === 0) {
 				$this->db->insertIgnoreConflict(self::CLOSINGS, ['space_id' => $spaceId, 'competence' => $competence,
 					'approved_run_id' => null, 'version' => 0]);
-			} catch (DbException $e) {
-				if ($e->getReason() !== DbException::REASON_UNIQUE_CONSTRAINT_VIOLATION) {
-					throw $e;
-				}
+				$this->bump($spaceId, $competence);
 			}
-			$q = $this->db->getQueryBuilder();
-			$q->update(self::CLOSINGS)
-				->set('version', $q->createFunction($q->getColumnName('version') . ' + 1'))
-				->where($q->expr()->eq('space_id', $q->createNamedParameter($spaceId, IQueryBuilder::PARAM_INT)))
-				->andWhere($q->expr()->eq('competence', $q->createNamedParameter($competence)));
-			$q->executeStatement();
 			$q = $this->db->getQueryBuilder();
 			$q->select('approved_run_id', 'version')->from(self::CLOSINGS)
 				->where($q->expr()->eq('space_id', $q->createNamedParameter($spaceId, IQueryBuilder::PARAM_INT)))
@@ -87,6 +80,15 @@ final class RunRepository {
 		}
 		return ['approvedRunId' => $row['approved_run_id'] === null ? null : (int)$row['approved_run_id'],
 			'version' => (int)$row['version']];
+	}
+
+	private function bump(int $spaceId, string $competence): int {
+		$q = $this->db->getQueryBuilder();
+		$q->update(self::CLOSINGS)
+			->set('version', $q->createFunction($q->getColumnName('version') . ' + 1'))
+			->where($q->expr()->eq('space_id', $q->createNamedParameter($spaceId, IQueryBuilder::PARAM_INT)))
+			->andWhere($q->expr()->eq('competence', $q->createNamedParameter($competence)));
+		return $q->executeStatement();
 	}
 
 	/**
