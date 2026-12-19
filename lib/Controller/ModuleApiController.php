@@ -1,0 +1,61 @@
+<?php
+/**
+ * SPDX-FileCopyrightText: 2026 LibreCode Coop and contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+declare(strict_types=1);
+
+namespace OCA\LibreFinanceCooperativeProduction\Controller;
+
+use DomainException;
+use OCA\LibreFinance\PublicAPI\FinanceApi;
+use OCA\LibreFinanceCooperativeProduction\AppInfo\Application;
+use OCP\AppFramework\Controller;
+use OCP\AppFramework\Http\JSONResponse;
+use OCP\IRequest;
+use OCP\IUserSession;
+
+/**
+ * Every action passes the LibreFinance module gate before any work: the
+ * module requires the manager role, because members' terms and the
+ * production memory reveal each member's pay. Gate and domain errors become
+ * stable `{error: code}` bodies with the core's status codes.
+ */
+abstract class ModuleApiController extends Controller {
+	public const REQUIRED_ROLE = 'manager';
+
+	public function __construct(
+		string $appName,
+		IRequest $request,
+		private FinanceApi $finance,
+		private IUserSession $session,
+	) {
+		parent::__construct($appName, $request);
+	}
+
+	/** @param callable(string): array<string, mixed> $work receives the current user ID */
+	protected function gated(int $spaceId, callable $work, int $status = 200): JSONResponse {
+		try {
+			$this->finance->requireModule($spaceId, Application::APP_ID, self::REQUIRED_ROLE);
+			$uid = $this->session->getUser()?->getUID();
+			if ($uid === null) {
+				throw new DomainException('authentication_required');
+			}
+			return new JSONResponse($work($uid), $status);
+		} catch (DomainException $e) {
+			$code = $e->getMessage();
+			return new JSONResponse(['error' => $code], self::status($code));
+		}
+	}
+
+	public static function status(string $code): int {
+		return match ($code) {
+			'authentication_required' => 401,
+			'permission_denied', 'module_disabled' => 403,
+			'space_not_found', 'module_not_found', 'contact_not_found',
+			'member_not_found', 'member_version_not_found' => 404,
+			'member_conflict', 'version_not_after_latest', 'concurrent_change' => 409,
+			default => 422,
+		};
+	}
+}

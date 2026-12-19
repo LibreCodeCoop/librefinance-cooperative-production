@@ -22,6 +22,10 @@ final class ModuleRegistrationListener implements IEventListener {
 				'Produção cooperativista',
 				'Apuração mensal da produção, memória de cálculo e retiradas dos cooperados',
 				Application::APP_ID . '.page.index',
+				// Members' terms and the production memory reveal each
+				// member's pay: the core gate denies viewers, auditors and
+				// operators on every route of the module.
+				'manager',
 			));
 		}
 	}

@@ -1,0 +1,87 @@
+<?php
+/**
+ * SPDX-FileCopyrightText: 2026 LibreCode Coop and contributors
+ * SPDX-License-Identifier: AGPL-3.0-or-later
+ */
+declare(strict_types=1);
+
+namespace OCA\LibreFinanceCooperativeProduction\Controller;
+
+use OCA\LibreFinance\PublicAPI\FinanceApi;
+use OCA\LibreFinanceCooperativeProduction\Domain\Configuration\ModuleSettings;
+use OCA\LibreFinanceCooperativeProduction\ResponseDefinitions;
+use OCA\LibreFinanceCooperativeProduction\Service\SettingsService;
+use OCP\AppFramework\Http;
+use OCP\AppFramework\Http\Attribute\FrontpageRoute;
+use OCP\AppFramework\Http\Attribute\NoAdminRequired;
+use OCP\AppFramework\Http\Attribute\OpenAPI;
+use OCP\AppFramework\Http\JSONResponse;
+use OCP\IRequest;
+use OCP\IUserSession;
+
+/**
+ * @psalm-import-type LibreFinanceCooperativeProductionError from ResponseDefinitions
+ * @psalm-import-type LibreFinanceCooperativeProductionSettings from ResponseDefinitions
+ */
+final class SettingsController extends ModuleApiController {
+	public function __construct(
+		string $appName,
+		IRequest $request,
+		FinanceApi $finance,
+		IUserSession $session,
+		private SettingsService $settings,
+	) {
+		parent::__construct($appName, $request, $finance, $session);
+	}
+
+	/**
+	 * Get the cooperative production settings of a workspace; defaults when none are stored
+	 *
+	 * @param int $spaceId Workspace identifier
+	 * @return JSONResponse<Http::STATUS_OK, LibreFinanceCooperativeProductionSettings, array{}>|JSONResponse<Http::STATUS_UNAUTHORIZED|Http::STATUS_FORBIDDEN|Http::STATUS_NOT_FOUND, LibreFinanceCooperativeProductionError, array{}>
+	 *
+	 * 200: Settings, with configured false when the defaults apply
+	 * 401: Authentication required
+	 * 403: Manager role required or module disabled
+	 * 404: Workspace or module not found
+	 */
+	#[OpenAPI(scope: OpenAPI::SCOPE_DEFAULT)]
+	#[NoAdminRequired]
+	#[FrontpageRoute(verb: 'GET', url: '/api/spaces/{spaceId}/settings')]
+	public function show(int $spaceId): JSONResponse {
+		return $this->gated($spaceId, fn (): array => $this->settings->get($spaceId));
+	}
+
+	/**
+	 * Replace the cooperative production settings of a workspace; omitted fields take their defaults
+	 *
+	 * @param int $spaceId Workspace identifier
+	 * @param string $referencePercent Reference percent P of the administrative fee, decimal 0..100 (default 25)
+	 * @param string $capMultiplier Fee cap multiplier, decimal 1..100 (default 2)
+	 * @param int $hoursPerDay Working hours per business day, 1..24 (default 8)
+	 * @param int $frraDivisor FRRA divisor, 1..120 (default 12)
+	 * @param string $allowancePercent Allowance percent of the base, decimal 0..100 (default 20)
+	 * @param list<int> $internalContactIds Active LibreFinance contacts that represent the cooperative itself, at most 50
+	 * @param list<int> $productionCategoryIds LibreFinance category identifiers of the production, at most 50
+	 * @param ?int $paymentDay Day of month of the member payment, 1..31, or null
+	 * @return JSONResponse<Http::STATUS_OK, LibreFinanceCooperativeProductionSettings, array{}>|JSONResponse<Http::STATUS_UNAUTHORIZED|Http::STATUS_FORBIDDEN|Http::STATUS_NOT_FOUND|Http::STATUS_CONFLICT|Http::STATUS_UNPROCESSABLE_ENTITY, LibreFinanceCooperativeProductionError, array{}>
+	 *
+	 * 200: Settings saved
+	 * 401: Authentication required
+	 * 403: Manager role required or module disabled
+	 * 404: Workspace, module or internal contact not found
+	 * 409: Concurrent first save
+	 * 422: Invalid setting
+	 */
+	#[OpenAPI(scope: OpenAPI::SCOPE_DEFAULT)]
+	#[NoAdminRequired]
+	#[FrontpageRoute(verb: 'PUT', url: '/api/spaces/{spaceId}/settings')]
+	public function update(int $spaceId, string $referencePercent = '25', string $capMultiplier = '2',
+		int $hoursPerDay = 8, int $frraDivisor = 12, string $allowancePercent = '20',
+		array $internalContactIds = [], array $productionCategoryIds = [], ?int $paymentDay = null): JSONResponse {
+		return $this->gated($spaceId, fn (string $uid): array => $this->settings->save($spaceId, new ModuleSettings(
+			$referencePercent, $capMultiplier, $hoursPerDay, $frraDivisor, $allowancePercent,
+			$internalContactIds, $productionCategoryIds, $paymentDay,
+		), $uid));
+	}
+}

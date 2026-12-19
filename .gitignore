@@ -5,3 +5,4 @@
 /.phpunit.cache/
 /.env
 /.phpunit.result.cache
+/vendor-bin/*/vendor/
