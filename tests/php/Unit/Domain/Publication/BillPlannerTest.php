@@ -83,6 +83,44 @@ final class BillPlannerTest extends TestCase {
 			[$plan['bills'][0], $plan['bills'][1], $plan['bills'][3], $plan['bills'][4]])));
 	}
 
+	public function testLiquidDiscountsAndAdvancesAreSeparateLines(): void {
+		// Legacy insereLiquidDiscounts (order 10) and aplicaAdiantamentos (order 20): one negative item each.
+		$members = self::members();
+		$members[1] = array_replace($members[1], ['other_discounts_cents' => 3000 + 1500 + 700 + 300,
+			'liquid_discount_cents' => 1500, 'advances_cents' => 1000, 'net_cents' => 77784 - 500]);
+		$deductions = [1 => [
+			['kind' => 'member_advance', 'amountCents' => 700, 'number' => 'ADV-1', 'date' => '2026-07-05', 'journalId' => null],
+			['kind' => 'liquid_discount', 'amountCents' => 1500, 'number' => 'PLAN-7', 'date' => '2026-07-10', 'journalId' => null],
+			['kind' => 'member_advance', 'amountCents' => 300, 'number' => null, 'date' => '2026-07-12', 'journalId' => 42],
+		]];
+		$plan = (new BillPlanner())->plan(self::RUN, $members, self::CONTACTS, self::settings(), null, '2026-07-20', 1, $deductions);
+		$pdc = $plan['bills'][0];
+		self::assertSame([
+			['description' => 'Desconto líquido - Número: PLAN-7, data: 2026-07-10', 'amountMinor' => -1500],
+			['description' => 'Adiantamento - Número: ADV-1, data: 2026-07-05', 'amountMinor' => -700],
+			['description' => 'Adiantamento - Lançamento: 42, data: 2026-07-12', 'amountMinor' => -300],
+			['description' => 'Integralização de cota parte', 'amountMinor' => -3000],
+		], array_slice($pdc['lines'], 2));
+		self::assertSame(77784 - 500, self::total($pdc));
+		// A statement without deductions has no discount line but the capital.
+		$members[0] += ['liquid_discount_cents' => 0, 'advances_cents' => 0];
+		self::assertSame([['description' => 'Bruto produção', 'amountMinor' => 50000, 'withholdings' => []]],
+			(new BillPlanner())->plan(self::RUN, $members, self::CONTACTS, self::settings(), null, '2026-07-20', 1,
+				$deductions)['bills'][1]['lines']);
+
+		// Lines that do not add up to the statement are refused.
+		foreach ([[1 => [$deductions[1][0]]], [1 => [['kind' => 'other'] + $deductions[1][0]]],
+			[1 => [...$deductions[1], ['kind' => 'liquid_discount', 'amountCents' => 1, 'number' => 'X', 'date' => null,
+				'journalId' => null]]]] as $wrong) {
+			try {
+				(new BillPlanner())->plan(self::RUN, $members, self::CONTACTS, self::settings(), null, '2026-07-20', 1, $wrong);
+				self::fail('inconsistent deductions accepted');
+			} catch (DomainException $e) {
+				self::assertSame('publication_inconsistent_run', $e->getMessage());
+			}
+		}
+	}
+
 	public function testLaterRevisionsCarryASuffix(): void {
 		$plan = (new BillPlanner())->plan(self::RUN, self::members(), self::CONTACTS, self::settings(), null, '2026-07-20', 2);
 		self::assertSame(['PDC_' . self::CPF . '-2026-07-R2', 'PDC_' . self::CNPJ . '-2026-07-R2',

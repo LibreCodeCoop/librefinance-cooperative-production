@@ -18,8 +18,10 @@ use DomainException;
  * - one production bill per member (`PDC_<taxId>-<revenue month>`, legacy
  *   ProducaoCooperativista): "Bruto produção" with the INSS and IRRF withheld
  *   recorded on it, "Ajuda de custo" (allowance) and negative lines for the
- *   member's other discounts, split into "Descontos" and "Integralização de
- *   cota parte" (the capital retained); its total is the member's net;
+ *   member's other discounts: one "Desconto líquido" per liquid discount and
+ *   one "Adiantamento" per advance read by the run (legacy
+ *   insereLiquidDiscounts / aplicaAdiantamentos), and "Integralização de cota
+ *   parte" (the capital retained); its total is the member's net;
  * - one FRRA bill per natural person with a reserve
  *   (`FRRA_<taxId>-<revenue month>-M`, legacy FRRA), due on the FRRA payment date;
  * - one bill per withheld tax to its government contact (`INSS_<revenue
@@ -42,11 +44,13 @@ final class BillPlanner {
 	 * @param array<int, int> $contacts member id → LibreFinance contact id
 	 * @param ?int $paymentDay calendar day of the member payment (module settings), or null for the business-day rule
 	 * @param string $issueOn YYYY-MM-DD, the publication date (never backdated, like the legacy)
+	 * @param array<int, list<array{kind: string, amountCents: int, number: ?string, date: ?string, journalId: ?int}>> $deductions
+	 *     member id → the counted liquid_discount and member_advance lines of the run
 	 * @return array{dueOn: string, frraDueOn: string, bills: list<array<string, mixed>>,
 	 *     meta: list<array{kind: string, memberId: ?int}>}
 	 */
 	public function plan(array $run, array $members, array $contacts, PublicationSettings $settings, ?int $paymentDay,
-		string $issueOn, int $revision): array {
+		string $issueOn, int $revision, array $deductions = []): array {
 		if ($settings->productionCategoryId === null) {
 			throw new DomainException('publication_not_configured');
 		}
@@ -118,13 +122,13 @@ final class BillPlanner {
 				if ($allowance > 0) {
 					$lines[] = ['description' => 'Ajuda de custo', 'amountMinor' => $allowance];
 				}
-				if ($other - $capital > 0) {
-					$lines[] = ['description' => 'Descontos (adiantamentos, desconto líquido)',
-						'amountMinor' => $capital - $other];
-				}
+				$lines = [...$lines, ...self::deductionLines($m, $deductions[$memberId] ?? [], $other - $capital)];
 				if ($capital > 0) {
 					// The part of the discounts retained as capital (cota parte); no capital posting yet.
 					$lines[] = ['description' => 'Integralização de cota parte', 'amountMinor' => -$capital];
+				}
+				if (count($lines) > self::MAX_LINES) {
+					throw new DomainException('publication_too_large');
 				}
 				$production[] = [[
 					'contactId' => $contactId, 'number' => $number, 'issueOn' => $issueOn, 'dueOn' => $dueOn,
@@ -205,6 +209,45 @@ final class BillPlanner {
 		}
 		return ['dueOn' => $dueOn, 'frraDueOn' => $frraDueOn, 'bills' => array_column($all, 0),
 			'meta' => array_column($all, 1)];
+	}
+
+	/**
+	 * The negative lines of a member's liquid discounts and advances (legacy
+	 * items "Desconto líquido", order 10, and "Adiantamento", order 20, each
+	 * described by the source document's number and date). A statement
+	 * stored before the run read them (no liquid_discount_cents and
+	 * advances_cents) folds the rest of the other discounts into one
+	 * "Descontos" line. The lines must add up to the statement.
+	 *
+	 * @param array<string, mixed> $member lfcp_run_members row
+	 * @param list<array{kind: string, amountCents: int, number: ?string, date: ?string, journalId: ?int}> $items
+	 * @return list<array{description: string, amountMinor: int}>
+	 */
+	private static function deductionLines(array $member, array $items, int $rest): array {
+		$discount = $member['liquid_discount_cents'] ?? null;
+		$advances = $member['advances_cents'] ?? null;
+		if ($discount === null && $advances === null && $items === []) {
+			return $rest > 0 ? [['description' => 'Descontos (adiantamentos, desconto líquido)', 'amountMinor' => -$rest]] : [];
+		}
+		$sums = ['liquid_discount' => 0, 'member_advance' => 0];
+		$lines = ['liquid_discount' => [], 'member_advance' => []];
+		foreach ($items as $item) {
+			$kind = $item['kind'];
+			$cents = $item['amountCents'];
+			if (!isset($sums[$kind]) || $cents <= 0) {
+				throw new DomainException('publication_inconsistent_run');
+			}
+			$sums[$kind] += $cents;
+			$source = $item['number'] !== null && $item['number'] !== ''
+				? 'Número: ' . $item['number'] : 'Lançamento: ' . (int)$item['journalId'];
+			$lines[$kind][] = ['description' => ($kind === 'member_advance' ? 'Adiantamento' : 'Desconto líquido')
+				. ' - ' . $source . ($item['date'] !== null ? ', data: ' . $item['date'] : ''), 'amountMinor' => -$cents];
+		}
+		if ($sums['liquid_discount'] !== (int)$discount || $sums['member_advance'] !== (int)$advances
+			|| $sums['liquid_discount'] + $sums['member_advance'] !== $rest) {
+			throw new DomainException('publication_inconsistent_run');
+		}
+		return [...$lines['liquid_discount'], ...$lines['member_advance']];
 	}
 
 	/**

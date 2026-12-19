@@ -157,6 +157,29 @@ final class PublicationServiceTest extends DatabaseTestCase {
 		self::assertSame([$p], $service->list(self::SPACE, self::RUN)['publications']);
 	}
 
+	public function testTheRunDeductionsArePublishedAsSeparateLines(): void {
+		// Member 1: other discounts 5000 = capital 3000 + liquid discount 1200 + advance 800 (read by the run).
+		$this->tables['lfcp_run_members'][1] += ['liquid_discount_cents' => 1200, 'advances_cents' => 800];
+		$line = static fn (int $no, string $kind, string $key, ?int $member, int $cents, array $detail, ?int $journal = null): array => [
+			'id' => $no, 'space_id' => self::SPACE, 'run_id' => self::RUN, 'line_no' => $no, 'kind' => $kind, 'line_key' => $key,
+			'identity' => null, 'document_id' => $journal === null ? 70 + $no : null, 'journal_id' => $journal, 'category_id' => 60,
+			'contact_id' => 500, 'member_id' => $member, 'amount_cents' => $cents, 'detail' => json_encode($detail)];
+		$this->tables['lfcp_run_lines'] = [
+			$line(1, 'liquid_discount', 'liquid-discount:document:71', 1, 1200, ['number' => 'PLAN-1', 'dueOn' => '2026-07-03']),
+			$line(2, 'member_advance', 'advance:event:journal:9', 1, 800, ['bookedOn' => '2026-07-04', 'eventKeys' => ['journal:9']], 9),
+			// Excluded lines and lines of other runs are not published.
+			$line(3, 'excluded', 'advance:document:73', 1, 500, ['reason' => 'unpaid']),
+			['run_id' => 11] + $line(4, 'member_advance', 'advance:document:74', 1, 999, []),
+		];
+		$this->service()->publish(self::SPACE, self::RUN, 'synthetic-manager');
+		$request = json_decode((string)$this->tables['lfcp_publications'][0]['request'], true);
+		self::assertSame([
+			['description' => 'Desconto líquido - Número: PLAN-1, data: 2026-07-03', 'amountMinor' => -1200],
+			['description' => 'Adiantamento - Lançamento: 9, data: 2026-07-04', 'amountMinor' => -800],
+			['description' => 'Integralização de cota parte', 'amountMinor' => -3000],
+		], array_slice($request['bills'][0]['lines'], 2));
+	}
+
 	public function testALostRecordingIsCompletedByTheCoreReplay(): void {
 		$service = $this->service();
 		$fail = true;
