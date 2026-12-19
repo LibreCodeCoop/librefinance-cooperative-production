@@ -887,6 +887,76 @@ $t->checkModule('a custom field changed after the approval only makes a new run'
 $t->checkModule('the approved run never changes', $a, $app, 'GET', $runs . '/' . $cfRunId, null, 200,
 	static fn (array $v): bool => ($v['run']['status'] ?? null) === 'approved' && ($v['lines'] ?? null) === ($cfRun['lines'] ?? false)
 		&& ($v['run']['inputHash'] ?? null) === ($cfRun['run']['inputHash'] ?? null));
+// Slice 8b: legacy customers `<tax id>|<sector>` (customer_cnpj + sector custom fields) resolve through the
+// workspace's sector contacts; an unmapped sector keeps blocking (synthetic tax id, sectors and money).
+$cfSector = $cfField('sector', 'text');
+$scUrl = $base . '/settings/sector-contacts';
+$sectorCustomer = (int)($t->check('contact of one sector of the synthetic tax id', $a, 'POST', $base . '/contacts',
+	['name' => 'Synthetic sector customer ' . $tag, 'kind' => 'customer'], 201)['id'] ?? 0);
+$t->checkModule('no sector contacts at first', $a, $app, 'GET', $scUrl, null, 200,
+	static fn (array $v): bool => ($v['sectorContacts'] ?? null) === []);
+$t->checkModule('operator cannot map sectors', $b, $app, 'PUT', $scUrl,
+	['sectorContacts' => [['taxId' => $cfTaxInput, 'sector' => 'North', 'contactId' => $sectorCustomer]]], 403);
+$t->checkModule('sector mapped to an unknown contact refused', $a, $app, 'PUT', $scUrl,
+	['sectorContacts' => [['taxId' => $cfTaxInput, 'sector' => 'North', 'contactId' => 99999999]]], 404,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'contact_not_found');
+$t->checkModule('sector with an invalid tax id refused', $a, $app, 'PUT', $scUrl,
+	['sectorContacts' => [['taxId' => 'not#a#tax#id', 'sector' => 'North', 'contactId' => $sectorCustomer]]], 422,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'invalid_tax_id');
+$t->checkModule('a sector given twice refused', $a, $app, 'PUT', $scUrl,
+	['sectorContacts' => [['taxId' => $cfTaxInput, 'sector' => 'North', 'contactId' => $sectorCustomer],
+		['taxId' => $cfTax, 'sector' => ' NORTH ', 'contactId' => $cfCustomer]]], 422,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'duplicate_sector_contact');
+$t->checkModule('missing list refused', $a, $app, 'PUT', $scUrl, [], 422,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'invalid_sector_contacts');
+$t->checkModule('hours of the worked month August 2027', $a, $app, 'POST', $hours . '/2027-08/csv',
+	['csv' => "member_id,customer_contact_id,competence,seconds\n$cnpjMemberId,$sectorCustomer,2027-08,360000\n"], 201);
+$scNorth = $cfJournal('receipt of the north sector', '2027-09-08', $chart['1000'], $chart['4000'], 800000, (int)$income['id'],
+	[(string)$cfCnpj => $cfTaxInput, (string)$cfSector => 'Synthetic North']);
+$scSouth = $cfJournal('receipt of the south sector', '2027-09-09', $chart['1000'], $chart['4000'], 100000, (int)$income['id'],
+	[(string)$cfCnpj => $cfTaxInput, (string)$cfSector => 'Synthetic South']);
+$journal('september internal expense', '2027-09-10', $chart['5000'], $chart['1000'], 100000, (int)$intExp['id']);
+$scCalc = $base . '/competences/2027-08/runs';
+$scCodes = static fn (array $v): array => array_map(static fn (array $b): string => $b['code'] . ':' . $b['reference'],
+	$v['run']['blockers'] ?? []);
+$t->checkModule('unmapped sectors block', $a, $app, 'POST', $scCalc, [], 201,
+	static fn (array $v): bool => ($v['run']['status'] ?? null) === 'blocked' && $scCodes($v) === [
+		'customer_sector_unresolved:journal:' . $scNorth . '|sector', 'customer_sector_unresolved:journal:' . $scSouth . '|sector']);
+$t->checkModule('map the north sector', $a, $app, 'PUT', $scUrl,
+	['sectorContacts' => [['taxId' => $cfTaxInput, 'sector' => '  Synthetic NORTH ', 'contactId' => $sectorCustomer]]], 200,
+	static fn (array $v): bool => array_map(static fn (array $r): array => [$r['taxId'], $r['sector'], $r['contactId']],
+		$v['sectorContacts'] ?? []) === [[$cfTax, 'synthetic north', $sectorCustomer]]);
+$t->checkModule('the unmapped sector still blocks', $a, $app, 'POST', $scCalc, [], 201,
+	static fn (array $v): bool => ($v['run']['status'] ?? null) === 'blocked'
+		&& $scCodes($v) === ['customer_sector_unresolved:journal:' . $scSouth . '|sector']
+		&& !str_contains(json_encode($v['run']['blockers']), $cfTax));
+$t->checkModule('an explicit override settles the unmapped sector', $a, $app, 'PUT', $base . '/overrides',
+	['entityKind' => 'event', 'entityKey' => 'journal:' . $scSouth, 'treatment' => 'ignore'], 200);
+$scRun = $t->checkModule('the mapped sector names the customer of the receipt', $a, $app, 'POST', $scCalc, [], 201,
+	static function (array $v) use ($hasLine, $adjusted, $scNorth, $scSouth, $sectorCustomer): bool {
+		$receipt = array_values(array_filter($v['lines'] ?? [], static fn (array $l): bool => $l['key'] === 'journal:' . $scNorth))[0] ?? [];
+		$ind = array_column($v['indicators'] ?? [], 'value', 'key');
+		return ($v['run']['status'] ?? null) === 'calculated' && ($ind['total_receipts'] ?? null) === '800000'
+			&& $hasLine($v, 'journal:' . $scNorth, 'receipt') && ($receipt['contactId'] ?? null) === $sectorCustomer
+			&& $adjusted($v, 'journal:' . $scNorth, ['customerContactId:sector_mapping:' . $sectorCustomer])
+			&& $hasLine($v, 'journal:' . $scSouth, 'excluded', 'ignored');
+	});
+$scRunId = (int)($scRun['run']['id'] ?? 0);
+$t->checkModule('remap the north sector after the calculation', $a, $app, 'PUT', $scUrl,
+	['sectorContacts' => [['taxId' => $cfTax, 'sector' => 'synthetic north', 'contactId' => $cfCustomer]]], 200);
+$t->checkModule('a changed sector contact refuses the approval', $a, $app, 'POST', $runs . '/' . $scRunId . '/approve', [], 409,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'inputs_changed');
+$t->checkModule('restore the north sector contact', $a, $app, 'PUT', $scUrl,
+	['sectorContacts' => [['taxId' => $cfTax, 'sector' => 'Synthetic North', 'contactId' => $sectorCustomer]]], 200);
+$t->checkModule('with the same sector contacts the run is approved', $a, $app, 'POST', $runs . '/' . $scRunId . '/approve', [],
+	200, static fn (array $v): bool => ($v['run']['status'] ?? null) === 'approved');
+$t->checkModule('remove the north sector contact', $a, $app, 'DELETE', $scUrl . '?taxId=' . rawurlencode($cfTaxInput)
+	. '&sector=' . rawurlencode('Synthetic North'), null, 200, static fn (array $v): bool => ($v['deleted'] ?? null) === true);
+$t->checkModule('removed sector contact is gone', $a, $app, 'DELETE', $scUrl . '?taxId=' . $cfTax . '&sector=synthetic%20north',
+	null, 404, static fn (array $v): bool => ($v['error'] ?? null) === 'mapping_not_found');
+$t->checkModule('the approved run never changes after the mapping is removed', $a, $app, 'GET', $runs . '/' . $scRunId, null, 200,
+	static fn (array $v): bool => ($v['run']['status'] ?? null) === 'approved' && ($v['lines'] ?? null) === ($scRun['lines'] ?? false)
+		&& ($v['run']['inputHash'] ?? null) === ($scRun['run']['inputHash'] ?? null));
 // Slice 9: valued production entries posted by a source app (production model valued_entries), in a workspace of
 // its own; the settlement, publication and capital retention of the run are the usual ones (synthetic data only).
 $veSpace = $t->check('create synthetic valued-production workspace', $a, 'POST', '/spaces',
