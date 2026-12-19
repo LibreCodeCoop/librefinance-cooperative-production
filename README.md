@@ -9,7 +9,7 @@ Optional [LibreFinance](https://github.com/LibreCodeCoop/librefinance) extension
 
 It replaces the LibreCode [`producao-cooperativista`](https://github.com/LibreCodeCoop/producao-cooperativista) ETL with the same economic rules, now reading and writing LibreFinance data instead of Akaunting.
 
-**Development preview.** This version contains the exact calculation kernel, the module settings and the cooperative members; it does not read workspace financial data or publish documents yet.
+**Development preview.** This version contains the exact calculation kernel, the module settings, the cooperative members and the worked hours (CSV and Kimai imports); it does not read workspace financial data or publish documents yet.
 
 ## What is calculated
 
@@ -36,6 +36,22 @@ JSON API under `/apps/librefinance_coop_production/api/spaces/{spaceId}` ([opena
 | `GET /members/{memberId}/competences/{YYYY-MM}` | Terms valid in a competence and whether the membership covers it |
 
 Terms: dependents, weight (decimal string), contracted hours per month, active from/through competence and a fixed capital deduction in minor units. Data lives in the module's `lfcp_*` tables only.
+
+## Worked hours
+
+Hours are stored per competence, member and customer contact in seconds, with the source (`csv` or `kimai`) and the import batch. An import validates every row first and refuses the whole competence on any error (`422 {error: invalid_import, errors: [{row, column, code, reference?}]}`); a successful import replaces the competence's rows of the same source only. Imports and contract changes call `HoursService::isCompetenceClosed()`, which returns false until production runs exist.
+
+| Route | Purpose |
+| --- | --- |
+| `GET /hours/{YYYY-MM}` | Totals per member and per customer, rows per source, current batch per source and contracted seconds per customer |
+| `POST /hours/{YYYY-MM}/csv` | CSV as `csv` text (JSON) or multipart `file`: `member_id` or `member_tax_id`; `customer_contact_id` or `customer_ref`; `date` or `competence`; `seconds` or `duration` (`h:mm[:ss]`); `,` `;` or tab |
+| `POST /hours/{YYYY-MM}/kimai` | Fetch the month's finished timesheets from Kimai (`GET /api/timesheets?user=all&full=true`, paginated, Bearer token) and, with `contracted` (default), the contracted hours from the Kimai time budgets |
+| `PUT /hours/{YYYY-MM}/contracted` | Manual contracted seconds per customer (take precedence over Kimai budgets) |
+| `GET`, `PUT /customer-mappings`, `DELETE /customer-mappings/{id}` | External customer (`csv` reference or `kimai` customer ID) → active LibreFinance contact |
+| `GET`, `PUT /kimai` | Kimai HTTPS base URL, member link field (`id`, `username` or `accountNumber`) and API token; the token is kept encrypted in the Nextcloud credentials manager and only `tokenSet` is returned |
+| `GET /kimai/links`, `PUT /members/{memberId}/kimai` | Link of each member to the Kimai user value of the configured field |
+
+Contracted hours from Kimai: per customer, the greater of the customer's time budget and the sum of the budgets of its projects worked in the month (the legacy ETL compared them per project).
 
 ## Requirements
 
