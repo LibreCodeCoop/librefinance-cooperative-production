@@ -15,6 +15,7 @@ use OCA\LibreFinanceCooperativeProduction\Service\Kimai\KimaiClient;
 use OCA\LibreFinanceCooperativeProduction\Service\KimaiSettingsService;
 use OCA\LibreFinanceCooperativeProduction\Service\MemberService;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\InputAssembler;
+use OCA\LibreFinanceCooperativeProduction\Service\Production\Model\ValuedEntriesModel;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\OverrideService;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\ProductionEntryService;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\RunRepository;
@@ -131,8 +132,9 @@ final class InputAssemblerTest extends DatabaseTestCase {
 			new KimaiSettingsService($db, $this->createStub(ICredentialsManager::class), $time),
 			new KimaiClient($this->createStub(IClientService::class)), $settings, $runs);
 		return (new InputAssembler($finance, $settings, new OverrideService($db, $finance, $time, $runs), $members,
-			$hours, $runs, new ProductionEntryService($db, $finance, $time, $settings, $runs),
-			new SectorContactService($db, $finance, $time, new RunRepository($db))))->assemble(self::SPACE, $competence);
+			$hours, $runs, new SectorContactService($db, $finance, $time, new RunRepository($db)),
+			ProviderRegistryTest::registry(new ValuedEntriesModel(new ProductionEntryService($db, $finance, $time, $settings,
+				$runs)))))->assemble(self::SPACE, $competence);
 	}
 
 	/** @param array<string, mixed> $assembled @return list<string> */

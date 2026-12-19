@@ -22,6 +22,9 @@ use OCA\LibreFinanceCooperativeProduction\Domain\Production\InputClassifier;
 use OCA\LibreFinanceCooperativeProduction\Domain\Production\LegacyFields;
 use OCA\LibreFinanceCooperativeProduction\Domain\Production\MemberDeductions;
 use OCA\LibreFinanceCooperativeProduction\Domain\Settlement\AnnualFrra;
+use OCA\LibreFinanceCooperativeProduction\PublicAPI\ProductionContext;
+use OCA\LibreFinanceCooperativeProduction\PublicAPI\ProductionInput;
+use OCA\LibreFinanceCooperativeProduction\PublicAPI\ProductionModel;
 use OCA\LibreFinanceCooperativeProduction\Service\HoursService;
 use OCA\LibreFinanceCooperativeProduction\Service\MemberService;
 use OCA\LibreFinanceCooperativeProduction\Service\SectorContactService;
@@ -55,6 +58,8 @@ use OCA\LibreFinanceCooperativeProduction\Service\SettingsService;
  */
 final class InputAssembler {
 	public const WINDOW_MONTHS = 3;
+	/** Kernel version of a run blocked because its production model has no provider. */
+	public const UNAVAILABLE_KERNEL = 'unavailable';
 	/** Ids per FinanceApi read (its DOCUMENTS_MAX_IDS). */
 	private const READ_CHUNK = 500;
 	/** Drafts and cancelled documents are read only to show them as excluded lines. */
@@ -67,21 +72,25 @@ final class InputAssembler {
 		private MemberService $members,
 		private HoursService $hours,
 		private RunRepository $runs,
-		private ProductionEntryService $entries,
 		private SectorContactService $sectors,
+		private ProviderRegistry $providers,
 		private InputClassifier $classifier = new InputClassifier(),
 		private MemberDeductions $deductions = new MemberDeductions(),
 	) {
 	}
 
 	/**
-	 * With the production model valued_entries the competence is assembled
-	 * from its valued production entries instead ({@see assembleValued()}).
-	 * 'model' names the model; 'valued' (member → cents) and 'entriesDigest'
-	 * are set in that model only, 'overrides' in the revenue model only.
+	 * The revenue distribution model is assembled here (the LibreCode kernel);
+	 * any other production model comes from its registered provider
+	 * ({@see assembleProvided()}). 'model' names the model and
+	 * 'kernelVersion' the kernel stored on the run; 'provider', 'context'
+	 * and 'provided' (the provider's input) are set for a provided model
+	 * only, with 'approvalDigest' its digest read again by the approval;
+	 * 'input' and 'overrides' are set in the revenue model only.
 	 *
 	 * @return array{competence: string, revenueCompetence: string, input: ?CompetenceInput, model: string,
-	 *     valued: ?array<int, int>, entriesDigest: ?string,
+	 *     kernelVersion: string, provider: ?ProductionModel, context: ?ProductionContext,
+	 *     provided: ?ProductionInput, approvalDigest: ?string,
 	 *     lines: list<array<string, mixed>>, blockers: list<array{code: string, reference: string}>,
 	 *     warnings: list<array{code: string, reference: string}>,
 	 *     members: array<int, array{taxId: string, dependents: int, weight: string, capitalDeductionMinor: int}>,
@@ -92,8 +101,9 @@ final class InputAssembler {
 	 */
 	public function assemble(int $spaceId, string $competence): array {
 		$competence = Competence::parse($competence);
-		if ($this->settings->settings($spaceId)->valuedEntries()) {
-			return $this->assembleValued($spaceId, $competence);
+		$model = $this->settings->settings($spaceId)->productionModel;
+		if ($model !== ModuleSettings::REVENUE_DISTRIBUTION) {
+			return $this->assembleProvided($spaceId, $competence, $model);
 		}
 		if (!method_exists($this->finance, 'cashEvents')) {
 			throw new DomainException('core_read_api_unavailable');
@@ -316,8 +326,11 @@ final class InputAssembler {
 			'revenueCompetence' => $revenue,
 			'input' => $input,
 			'model' => ModuleSettings::REVENUE_DISTRIBUTION,
-			'valued' => null,
-			'entriesDigest' => null,
+			'kernelVersion' => Formulas::KERNEL_VERSION,
+			'provider' => null,
+			'context' => null,
+			'provided' => null,
+			'approvalDigest' => null,
 			'lines' => $lines,
 			'blockers' => $blockers,
 			'warnings' => $warnings,
@@ -331,118 +344,84 @@ final class InputAssembler {
 	}
 
 	/**
-	 * Valued production entries model: each member's production is the sum
-	 * of the competence's valued entries (all sources). No receipt, cost or
-	 * override is read and no distribution kernel runs. One line per entry
-	 * (kind valued_entry, amount = the entry's value); the imported hours are
-	 * shown as work_info lines (amount 0), information only. Blockers: no
-	 * entry (no_valued_entries), an entry's member unknown
-	 * (entry_member_not_found), without terms valid in the competence
-	 * (member_terms_missing) or inactive (member_inactive), an entry's
-	 * contact unknown to LibreFinance (entry_contact_not_found).
+	 * A production model from its provider. The provider's lines and
+	 * warnings get the annual FRRA release lines and warnings of the
+	 * settlement month; the hash is the provider's head, the lines, blockers
+	 * and warnings, its tail and the annual FRRA sources (ProductionInput).
+	 * Without a provider of the workspace's model (app missing, disabled or
+	 * of another contract) the run is blocked: production_model_unavailable.
 	 *
 	 * @return array<string, mixed> same shape as assemble()
 	 */
-	private function assembleValued(int $spaceId, string $competence): array {
-		$revenue = self::shift($competence, 1);
+	private function assembleProvided(int $spaceId, string $competence, string $model): array {
 		$settings = $this->settings->settings($spaceId);
-		$entries = $this->entries->forCompetence($spaceId, $competence);
-		$blockers = [];
-		$warnings = [];
-		if ($entries === []) {
-			$blockers[] = ['code' => 'no_valued_entries', 'reference' => $competence];
+		$policy = ['frraDivisor' => $settings->frraDivisor, 'allowancePercent' => $settings->allowancePercent];
+		$provider = $this->providers->model($model);
+		if ($provider === null) {
+			$blockers = [['code' => 'production_model_unavailable', 'reference' => $model]];
+			return [
+				'competence' => $competence,
+				'revenueCompetence' => self::shift($competence, 1),
+				'input' => null,
+				'model' => $model,
+				'kernelVersion' => self::UNAVAILABLE_KERNEL,
+				'provider' => null,
+				'context' => null,
+				'provided' => null,
+				'approvalDigest' => null,
+				'lines' => [],
+				'blockers' => $blockers,
+				'warnings' => [],
+				'members' => [],
+				'deductions' => [],
+				'policy' => $policy,
+				'hash' => hash('sha256', json_encode(['model' => $model, 'competence' => $competence,
+					'blockers' => $blockers], JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE)),
+				'overrides' => null,
+				'annualFrra' => null,
+			];
 		}
-		$terms = [];
-		foreach ($this->members->list($spaceId, $competence)['members'] as $entry) {
-			$terms[$entry['member']['id']] = $entry;
+		$context = $this->context($spaceId);
+		$input = $provider->assemble($context, $competence);
+		// The module's own parts of the hash must never be replaced by the model's.
+		$reserved = ['lines' => true, 'blockers' => true, 'warnings' => true, 'annualFrra' => true];
+		if (array_intersect_key($input->hashHead + $input->hashTail, $reserved) !== []) {
+			throw new \LogicException('A production model may not hash lines, blockers, warnings or annualFrra itself.');
 		}
-		$memberIds = array_values(array_unique(array_column($entries, 'memberId')));
-		sort($memberIds);
-		$members = [];
-		foreach ($memberIds as $memberId) {
-			$entry = $terms[$memberId] ?? null;
-			if ($entry === null) {
-				$blockers[] = ['code' => 'entry_member_not_found', 'reference' => (string)$memberId];
-				continue;
-			}
-			if ($entry['version'] === null) {
-				$blockers[] = ['code' => 'member_terms_missing', 'reference' => (string)$memberId];
-				continue;
-			}
-			if (!$entry['active']) {
-				$blockers[] = ['code' => 'member_inactive', 'reference' => (string)$memberId];
-			}
-			$members[$memberId] = ['taxId' => TaxId::parse($entry['member']['taxId'])->digits,
-				'dependents' => $entry['version']['dependents'], 'weight' => $entry['version']['weight'],
-				'capitalDeductionMinor' => $entry['version']['capitalDeductionMinor']];
-		}
-		$contactIds = array_values(array_unique(array_column($entries, 'contactId')));
-		sort($contactIds);
-		$known = $contactIds === [] ? [] : $this->entries->existingContacts($spaceId, $contactIds);
-		foreach ($contactIds as $contactId) {
-			if (!isset($known[$contactId])) {
-				$blockers[] = ['code' => 'entry_contact_not_found', 'reference' => (string)$contactId];
-			}
-		}
-
-		$lines = [];
-		$valued = [];
-		foreach ($entries as $e) {
-			$valued[$e['memberId']] = ($valued[$e['memberId']] ?? 0) + $e['amountCents'];
-			$lines[] = ['kind' => 'valued_entry', 'key' => 'entry:' . sha1($e['source'] . "\0" . $e['externalKey']),
-				'identity' => null, 'eventKeys' => [], 'documentId' => null, 'journalId' => null, 'categoryId' => null,
-				'contactId' => $e['contactId'], 'memberId' => $e['memberId'], 'bookedOn' => null,
-				'amountCents' => $e['amountCents'], 'fixedDiscountPercent' => null, 'reason' => null,
-				'detail' => array_filter(['source' => $e['source'], 'externalKey' => $e['externalKey'],
-					'contractRef' => $e['contractRef'], 'units' => $e['units'], 'unitsKind' => $e['unitsKind'],
-					'evidenceRef' => $e['evidenceRef']], static fn (?string $v): bool => $v !== null)];
-		}
-		ksort($valued);
-		foreach ($this->hours->kernelWork($spaceId, $competence) as $row) {
-			$lines[] = ['kind' => 'work_info', 'key' => 'work:' . $row['customer'] . ':' . $row['member'], 'identity' => null,
-				'eventKeys' => [], 'documentId' => null, 'journalId' => null, 'categoryId' => null,
-				'contactId' => (int)$row['customer'], 'memberId' => (int)$row['member'], 'bookedOn' => null,
-				'amountCents' => 0, 'fixedDiscountPercent' => null, 'reason' => null,
-				'detail' => ['seconds' => $row['seconds'], 'informational' => true]];
-		}
-
-		$natural = array_filter($members, static fn (array $m): bool => strlen($m['taxId']) === 11);
-		if ($natural !== [] && substr(self::shift($competence, 2), 0, 4) !== substr($competence, 0, 4)) {
-			$warnings[] = ['code' => 'tax_year_boundary', 'reference' => self::shift($competence, 2)];
-		}
+		$lines = $input->lines;
+		$warnings = $input->warnings;
 		$annual = $this->frraSettlement($spaceId, $competence);
-		self::frraReleases($annual, $members, $competence, $lines, $warnings);
-		$digest = ProductionEntryService::digestOf($entries);
-		$hash = hash('sha256', json_encode([
-			'kernel' => Formulas::VALUED_KERNEL_VERSION,
-			'impostos' => self::impostosReference(),
-			'competence' => $competence,
-			'revenueCompetence' => $revenue,
-			'settings' => $settings->toArray(),
-			'entries' => $digest,
-			'members' => $members,
-			'lines' => $lines,
-			'blockers' => $blockers,
-			'warnings' => $warnings,
-		] + ($annual === null ? [] : ['annualFrra' => $annual]), JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
+		self::frraReleases($annual, $input->members, $competence, $lines, $warnings);
+		$hash = hash('sha256', json_encode($input->hashHead
+			+ ['lines' => $lines, 'blockers' => $input->blockers, 'warnings' => $warnings]
+			+ $input->hashTail
+			+ ($annual === null ? [] : ['annualFrra' => $annual]), JSON_THROW_ON_ERROR | JSON_UNESCAPED_SLASHES | JSON_UNESCAPED_UNICODE));
 
 		return [
 			'competence' => $competence,
-			'revenueCompetence' => $revenue,
+			'revenueCompetence' => $input->revenueCompetence,
 			'input' => null,
-			'model' => ModuleSettings::VALUED_ENTRIES,
-			'valued' => $blockers === [] ? $valued : null,
-			'entriesDigest' => $digest,
+			'model' => $model,
+			'kernelVersion' => $provider->kernelVersion(),
+			'provider' => $provider,
+			'context' => $context,
+			'provided' => $input,
+			'approvalDigest' => $input->approvalDigest,
 			'lines' => $lines,
-			'blockers' => $blockers,
+			'blockers' => $input->blockers,
 			'warnings' => $warnings,
-			'members' => $members,
-			'deductions' => [],
-			'policy' => ['frraDivisor' => $settings->frraDivisor, 'allowancePercent' => $settings->allowancePercent],
+			'members' => $input->members,
+			'deductions' => $input->deductions,
+			'policy' => $policy,
 			'hash' => $hash,
 			'overrides' => null,
 			'annualFrra' => $annual,
 		];
+	}
+
+	/** What a production model may read of the workspace. */
+	public function context(int $spaceId): ProductionContext {
+		return new ProductionContext($spaceId, $this->finance, $this->settings, $this->members, $this->hours);
 	}
 
 	/** The FRRA payment month of the workspace (publication settings, default 12). */
@@ -539,11 +518,6 @@ final class InputAssembler {
 		foreach (array_keys($notSettled) as $memberId) {
 			$warnings[] = ['code' => 'frra_member_not_settled', 'reference' => (string)$memberId];
 		}
-	}
-
-	/** Digest of the competence's valued entries, read again by the approval under its lock. */
-	public function entriesDigest(int $spaceId, string $competence): string {
-		return $this->entries->digest($spaceId, $competence);
 	}
 
 	/**
