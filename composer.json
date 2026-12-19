@@ -30,6 +30,8 @@
   },
   "scripts": {
     "lint": "find appinfo lib tests -type f -name '*.php' -print0 | xargs -0 -r -n 1 php -l",
-    "test:unit": "phpunit --configuration phpunit.xml --no-coverage"
+    "test:unit": "phpunit --configuration phpunit.xml --no-coverage",
+    "openapi": "@php vendor-bin/openapi-extractor/vendor/bin/generate-spec . openapi.json",
+    "openapi:check": "d=$(mktemp -d) && php vendor-bin/openapi-extractor/vendor/bin/generate-spec . \"$d/openapi.json\" >/dev/null && cmp openapi.json \"$d/openapi.json\""
   }
 }

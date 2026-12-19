@@ -39,7 +39,7 @@ final class PageController extends Controller {
 	#[FrontpageRoute(verb: 'GET', url: '/spaces/{spaceId}')]
 	public function index(int $spaceId): Response {
 		try {
-			$this->finance->requireModule($spaceId, Application::APP_ID, 'viewer');
+			$this->finance->requireModule($spaceId, Application::APP_ID, ModuleApiController::REQUIRED_ROLE);
 		} catch (DomainException) {
 			return new NotFoundResponse();
 		}

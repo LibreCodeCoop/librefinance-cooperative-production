@@ -46,6 +46,32 @@ final class DecimalTest extends TestCase {
 		}
 	}
 
+	#[TestWith(['0', '0'])]
+	#[TestWith(['000', '0'])]
+	#[TestWith(['0.0', '0'])]
+	#[TestWith(['0.', '0'])]
+	#[TestWith(['007', '7'])]
+	#[TestWith(['10', '10'])]
+	#[TestWith(['100.00', '100'])]
+	#[TestWith(['0.50', '0.5'])]
+	#[TestWith(['01.050', '1.05'])]
+	#[TestWith(['25.', '25'])]
+	public function testCanonicalDecimal(string $value, string $canonical): void {
+		self::assertSame($canonical, Decimal::canonical($value));
+	}
+
+	#[TestWith([''])]
+	#[TestWith(['.5'])]
+	#[TestWith(['-1'])]
+	#[TestWith(['+1'])]
+	#[TestWith(['1.2.3'])]
+	#[TestWith(['1,5'])]
+	#[TestWith([' 1'])]
+	#[TestWith(['1e3'])]
+	public function testCanonicalRejectsNonDecimal(string $value): void {
+		self::assertNull(Decimal::canonical($value));
+	}
+
 	public function testBrazilianDisplay(): void {
 		self::assertSame('1.234,57', Decimal::brl('1234.565'));
 	}
