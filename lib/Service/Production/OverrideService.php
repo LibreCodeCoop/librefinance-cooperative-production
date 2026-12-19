@@ -192,8 +192,12 @@ final class OverrideService {
 	 * the new competence is the revenue month of an approved run, or when the
 	 * competence changes (set, changed or cleared) and the old effective
 	 * month or the entry's natural month (booking date of an event, due date
-	 * of a document) is one. Exempt: an override that only says `distinct`,
-	 * before and after (it changes no counting).
+	 * of a document) is one. For a document the effective month before and
+	 * after (its competence, else its due month) is checked even when the
+	 * competence does not change: a treatment such as include_pending on an
+	 * unpaid document of an approved month would change what that month
+	 * counts. Exempt: an override that only says `distinct`, before and after
+	 * (it changes no counting).
 	 *
 	 * @param array<string, mixed>|null $old current override, null when none
 	 * @param array<string, mixed>|null $new new values, null when deleting
@@ -214,10 +218,23 @@ final class OverrideService {
 		if ($after !== null && isset($closed[$after])) {
 			throw new DomainException('competence_closed');
 		}
-		if ($before === $after || $closed === []) {
+		if ($closed === []) {
 			return;
 		}
-		if (($before !== null && isset($closed[$before])) || $this->naturalMonthIn($spaceId, $entityKind, $entityKey, $closed)) {
+		if ($entityKind === 'document') {
+			// A changed competence also keeps the natural (due) month closed, as for events.
+			$due = ($before === null || $after === null || $before !== $after) ? $this->documentMonth($spaceId, $entityKey) : null;
+			foreach ([$before ?? $due, $after ?? $due, $before !== $after ? $due : null] as $month) {
+				if ($month !== null && isset($closed[$month])) {
+					throw new DomainException('competence_closed');
+				}
+			}
+			return;
+		}
+		if ($before === $after) {
+			return;
+		}
+		if (($before !== null && isset($closed[$before])) || $this->eventMonthIn($spaceId, $entityKey, $before, $after, $closed)) {
 			throw new DomainException('competence_closed');
 		}
 	}
@@ -228,38 +245,54 @@ final class OverrideService {
 			&& ($values['customerContactId'] ?? null) === null && in_array($values['treatment'] ?? null, [null, 'distinct'], true));
 	}
 
+	/** The due month (YYYY-MM) of a document, null when the core does not return it. */
+	private function documentMonth(int $spaceId, string $entityKey): ?string {
+		foreach ($this->finance->documents($spaceId, Application::APP_ID, [(int)$entityKey])['documents'] ?? [] as $d) {
+			if ((int)$d['id'] === (int)$entityKey) {
+				return substr((string)$d['dueOn'], 0, 7);
+			}
+		}
+		return null;
+	}
+
 	/**
-	 * Whether the entry's own month (event booking date, document due date)
-	 * is one of the months: documents are read by id, events from the cash
-	 * events of each month.
+	 * Whether the event's booking month is one of the approved months. Only
+	 * the approved months within three months of the old and new competence
+	 * are scanned, with one cashEvents read over that range (an override
+	 * moves an entry by a few months; the booking month of an event is the
+	 * month around which it is moved).
 	 *
 	 * @param array<string, true> $months
 	 */
-	private function naturalMonthIn(int $spaceId, string $entityKind, string $entityKey, array $months): bool {
-		if ($entityKind === 'document') {
-			foreach ($this->finance->documents($spaceId, Application::APP_ID, [(int)$entityKey])['documents'] ?? [] as $d) {
-				if ((int)$d['id'] === (int)$entityKey && isset($months[substr((string)$d['dueOn'], 0, 7)])) {
-					return true;
-				}
-			}
+	private function eventMonthIn(int $spaceId, string $entityKey, ?string $before, ?string $after, array $months): bool {
+		$bounds = array_values(array_filter([$before, $after], static fn (?string $m): bool => $m !== null));
+		if ($bounds === []) {
+			return false;
+		}
+		sort($bounds);
+		$low = InputAssembler::shift($bounds[0], -3);
+		$high = InputAssembler::shift($bounds[count($bounds) - 1], 3);
+		$candidates = array_values(array_filter(array_keys($months),
+			static fn (string $m): bool => $m >= $low && $m <= $high));
+		if ($candidates === []) {
 			return false;
 		}
 		if (!method_exists($this->finance, 'cashEvents')) {
 			throw new DomainException('core_read_api_unavailable');
 		}
-		foreach (array_keys($months) as $month) {
-			$through = (new \DateTimeImmutable($month . '-01'))->format('Y-m-t');
-			$cursor = null;
-			do {
-				$page = $this->finance->cashEvents($spaceId, Application::APP_ID, $month . '-01', $through, $cursor);
-				foreach ($page['events'] as $event) {
-					if ((string)$event['eventKey'] === $entityKey) {
-						return true;
-					}
+		sort($candidates);
+		$from = $candidates[0] . '-01';
+		$through = (new \DateTimeImmutable($candidates[count($candidates) - 1] . '-01'))->format('Y-m-t');
+		$cursor = null;
+		do {
+			$page = $this->finance->cashEvents($spaceId, Application::APP_ID, $from, $through, $cursor);
+			foreach ($page['events'] as $event) {
+				if ((string)$event['eventKey'] === $entityKey && isset($months[substr((string)$event['bookedOn'], 0, 7)])) {
+					return true;
 				}
-				$cursor = $page['nextCursor'] ?? null;
-			} while ($cursor !== null);
-		}
+			}
+			$cursor = $page['nextCursor'] ?? null;
+		} while ($cursor !== null);
 		return false;
 	}
 
