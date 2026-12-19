@@ -70,7 +70,8 @@ final class InputClassifier {
 	 * @param array<int, array<string, mixed>> $documents FinanceApi::documents of the events, by id
 	 * @param list<array<string, mixed>> $dueDocuments FinanceApi::documents due in the window
 	 * @param array<int, array{kind: string, parentId: ?int}> $categories category tree by id
-	 * @param array{production: list<int>, customerCost: list<int>, internalExpense: list<int>, surplus: list<int>, capital: list<int>} $roots
+	 * @param array{production: list<int>, customerCost: list<int>, internalExpense: list<int>, surplus: list<int>, capital: list<int>,
+	 *     liquidDiscount?: list<int>, memberAdvance?: list<int>} $roots (the deduction roles only pair duplicate cash)
 	 * @param array<string, array<string, mixed>> $overrides keyed 'event:<eventKey>' or 'document:<id>': competence,
 	 *     discountPercent, treatment, customerContactId; optional 'sources' (field → LegacyFields::SOURCE_*),
 	 *     'issues' (blockers when the entry is read for the month) and 'customerIssue' (blocker when its
@@ -429,8 +430,10 @@ final class InputClassifier {
 	 * same direction and amount booked within DUPLICATE_DAYS (closest date
 	 * first, then event key: deterministic; best effort, the core has no
 	 * link to compare). Only journals whose category would count are
-	 * candidates (income inflows and expense-role movements; never capital,
-	 * uncategorized, unknown or unclassified categories). The pair blocks the
+	 * candidates (income inflows, expense-role movements and outflows on a
+	 * member deduction role, which MemberDeductions counts beside the paid
+	 * bill; never capital, uncategorized, unknown or unclassified
+	 * categories). The pair blocks the
 	 * month (possible_duplicate_cash, reference '<key>|<journal key>') when
 	 * either side counts in it, until the manager overrides one side with
 	 * 'ignore' (that side is not counted) or 'distinct' (both are distinct
@@ -523,8 +526,10 @@ final class InputClassifier {
 
 	/**
 	 * Whether a standalone journal would count (journal()): an inflow on an
-	 * income category, or a movement on an expense-role category; never
-	 * capital, uncategorized, unknown or unclassified categories.
+	 * income category, or a movement on an expense-role category; or as a
+	 * member deduction (MemberDeductions): an outflow on a liquid discount or
+	 * member advance category; never capital, uncategorized, unknown or
+	 * unclassified categories.
 	 *
 	 * @param array<string, mixed> $event
 	 */
@@ -533,7 +538,12 @@ final class InputClassifier {
 		if ($category === null || !isset($this->categories[$category]) || $this->hasRole($category, 'capital')) {
 			return false;
 		}
-		return $this->categories[$category]['kind'] === 'income' ? $event['direction'] === 'in' : $this->isExpense($category);
+		if ($this->categories[$category]['kind'] === 'income') {
+			return $event['direction'] === 'in';
+		}
+		// A deduction-role outflow counts in MemberDeductions once its customer is a member.
+		return $this->isExpense($category) || ($event['direction'] === 'out'
+			&& ($this->hasRole($category, 'liquidDiscount') || $this->hasRole($category, 'memberAdvance')));
 	}
 
 	private static function days(string $a, string $b): int {

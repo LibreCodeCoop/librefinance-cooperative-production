@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace OCA\LibreFinanceCooperativeProduction\Tests\Unit\Domain\Production;
 
+use OCA\LibreFinanceCooperativeProduction\Domain\Production\InputClassifier;
 use OCA\LibreFinanceCooperativeProduction\Domain\Production\MemberDeductions;
 use PHPUnit\Framework\TestCase;
 
@@ -222,6 +223,42 @@ final class MemberDeductionsTest extends TestCase {
 		self::assertSame(3, $selected['lines'][0]['memberId']);
 		self::assertSame([['code' => 'deduction_member_without_production', 'reference' => 'advance:document:51']],
 			$selected['warnings']);
+	}
+
+	public function testAPaidAtFaceBillAndItsUnlinkedJournalBlockUntilResolved(): void {
+		// Imported advance 'paid' without payment rows (counted at face) and its bank movement imported as a
+		// standalone journal naming the same member: the same money, deducted twice unless the manager decides.
+		$bill = InputClassifierTest::document(81, 'bill', self::ADVANCE, '2026-04-10', 5000, 0, 'paid', 0, 0, self::CONTACT_A);
+		$journal = InputClassifierTest::event('journal:82', '2026-04-11', 'out', 5000, null, self::ADVANCE);
+		$override = static fn (?string $treatment, ?int $contact = null): array => ['competence' => null,
+			'discountPercent' => null, 'treatment' => $treatment, 'customerContactId' => $contact];
+		$classify = static fn (array $overrides, array $roots): array => (new InputClassifier())->classify(self::MONTH,
+			[$journal], [], [$bill], self::categories(), $roots, $overrides, []);
+		$roots = InputClassifierTest::roots() + ['liquidDiscount' => [self::DISCOUNT_ROOT], 'memberAdvance' => [self::ADVANCE]];
+		$named = ['event:journal:82' => $override(null, self::CONTACT_A)];
+
+		self::assertSame([['code' => 'possible_duplicate_cash', 'reference' => 'document:81|journal:82']],
+			$classify($named, $roots)['blockers']);
+		self::assertSame([1 => ['liquidDiscountCents' => 0, 'advancesCents' => [5000, 5000]]],
+			self::select([$bill], [$journal], $named)['members']);
+		// Without the deduction roles nothing changes for the classifier.
+		self::assertSame([], $classify($named, InputClassifierTest::roots())['blockers']);
+
+		// 'ignore' on either side: no blocker, deducted once.
+		foreach ([['event:journal:82' => $override('ignore', self::CONTACT_A)],
+			$named + ['document:81' => $override('ignore')]] as $ignored) {
+			self::assertSame([], $classify($ignored, $roots)['blockers']);
+			self::assertSame([1 => ['liquidDiscountCents' => 0, 'advancesCents' => [5000]]],
+				self::select([$bill], [$journal], $ignored)['members']);
+		}
+		// 'distinct': both are distinct money, the pairing is acknowledged and both are deducted.
+		$distinct = ['event:journal:82' => $override('distinct', self::CONTACT_A)];
+		$acknowledged = $classify($distinct, $roots);
+		self::assertSame([], $acknowledged['blockers']);
+		self::assertSame([['code' => 'duplicate_cash_acknowledged', 'reference' => 'document:81|journal:82']],
+			$acknowledged['warnings']);
+		self::assertSame([1 => ['liquidDiscountCents' => 0, 'advancesCents' => [5000, 5000]]],
+			self::select([$bill], [$journal], $distinct)['members']);
 	}
 
 	public function testNothingIsReadWithoutTheRoles(): void {

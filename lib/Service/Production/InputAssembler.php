@@ -180,6 +180,8 @@ final class InputAssembler {
 			'internalExpense' => $roles->internalExpenseCategoryIds,
 			'surplus' => $roles->surplusCategoryIds,
 			'capital' => $roles->capitalCategoryIds,
+			'liquidDiscount' => $roles->liquidDiscountCategoryIds,
+			'memberAdvance' => $roles->memberAdvanceCategoryIds,
 		], $effective, $this->runs->appropriated($spaceId, $competence));
 		array_push($blockers, ...$classified['blockers']);
 		array_push($warnings, ...$classified['warnings']);
