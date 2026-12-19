@@ -9,6 +9,7 @@ namespace OCA\LibreFinanceCooperativeProduction\Tests\Unit\Service;
 
 use DomainException;
 use OCA\LibreFinance\PublicAPI\FinanceApi;
+use OCA\LibreFinanceCooperativeProduction\Service\Production\RunRepository;
 use OCA\LibreFinanceCooperativeProduction\Service\SectorContactService;
 use OCP\AppFramework\Utility\ITimeFactory;
 
@@ -26,7 +27,7 @@ final class SectorContactServiceTest extends DatabaseTestCase {
 	private array $contactReads = [];
 
 	protected function setUp(): void {
-		$this->tables = ['lfcp_sector_contacts' => []];
+		$this->tables = ['lfcp_sector_contacts' => [], 'lfcp_closings' => []];
 	}
 
 	private function service(): SectorContactService {
@@ -38,7 +39,8 @@ final class SectorContactServiceTest extends DatabaseTestCase {
 		});
 		$time = $this->createStub(ITimeFactory::class);
 		$time->method('getTime')->willReturnCallback(fn (): int => $this->now);
-		return new SectorContactService($this->db(), $finance, $time);
+		$db = $this->db();
+		return new SectorContactService($db, $finance, $time, new RunRepository($db));
 	}
 
 	private static function code(callable $call): string {
@@ -86,6 +88,29 @@ final class SectorContactServiceTest extends DatabaseTestCase {
 		], array_map(static fn (array $r): array => [$r['sector'], $r['contactId'], $r['updatedBy'], $r['updatedAt']], $saved));
 		self::assertSame(['begin' => 2, 'commit' => 2, 'rollBack' => 0], $this->transactions);
 		self::assertSame([], $this->service()->replace(self::SPACE, [], 'synthetic-manager'));
+	}
+
+	public function testReplaceReadsTheCurrentRowsUnderTheWorkspaceLock(): void {
+		$this->service()->replace(self::SPACE, [['taxId' => '11222333000181', 'sector' => 'north', 'contactId' => 401]],
+			'synthetic-manager');
+		// Another replace commits after our validation, before we hold the lock: its rows are read under the
+		// lock and replaced whole, never mixed with ours.
+		$done = false;
+		$this->onWrite = function (array $write) use (&$done): ?int {
+			if (!$done && $write['op'] === 'update' && $write['table'] === 'lfcp_closings'
+				&& ($write['where']['competence'] ?? null) === RunRepository::SPACE_LOCK) {
+				$done = true;
+				$this->tables['lfcp_sector_contacts'] = [['id' => 900, 'space_id' => self::SPACE, 'tax_id' => '11222333000181',
+					'sector' => 'west', 'contact_id' => 402, 'updated_by' => 'synthetic-other', 'updated_at' => 1775000030]];
+			}
+			return null;
+		};
+		$saved = $this->service()->replace(self::SPACE, [['taxId' => '11222333000181', 'sector' => 'south', 'contactId' => 402]],
+			'synthetic-manager');
+		self::assertTrue($done);
+		self::assertSame([['south', 402]], array_map(static fn (array $r): array => [$r['sector'], $r['contactId']], $saved));
+		$lock = array_values(array_filter($this->writes, static fn (array $w): bool => $w['table'] === 'lfcp_closings'));
+		self::assertSame(['space_id' => self::SPACE, 'competence' => RunRepository::SPACE_LOCK], $lock[0]['where']);
 	}
 
 	public function testReplaceValidatesEveryRowBeforeWriting(): void {

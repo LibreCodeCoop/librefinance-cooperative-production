@@ -132,7 +132,7 @@ final class InputAssemblerTest extends DatabaseTestCase {
 			new KimaiClient($this->createStub(IClientService::class)), $settings, $runs);
 		return (new InputAssembler($finance, $settings, new OverrideService($db, $finance, $time, $runs), $members,
 			$hours, $runs, new ProductionEntryService($db, $finance, $time, $settings, $runs),
-			new SectorContactService($db, $finance, $time)))->assemble(self::SPACE, $competence);
+			new SectorContactService($db, $finance, $time, new RunRepository($db))))->assemble(self::SPACE, $competence);
 	}
 
 	/** @param array<string, mixed> $assembled @return list<string> */
