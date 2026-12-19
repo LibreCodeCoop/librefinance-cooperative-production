@@ -18,7 +18,8 @@ use OCA\LibreFinanceCooperativeProduction\Domain\Calculation\Decimal;
  * the legacy `Movimentacao::loadMovimentacao` (see docs/CALCULATION.md,
  * "Inputs from LibreFinance"): payments count in their own competence (an
  * event override, which for a document payment includes the competence
- * inherited from the document's custom field, else the booking month), a
+ * inherited from the document's custom field), else, for a document
+ * payment, the document's competence, else the booking month (eventMonth), a
  * document's payments of the month are grouped, a paid document without any
  * payment and an expense document without any payment count by the
  * document's competence, "include pending" adds the unpaid remainder of a
@@ -96,8 +97,7 @@ final class InputClassifier {
 		foreach ($events as $event) {
 			$eventKey = (string)$event['eventKey'];
 			$override = $this->override('event:' . $eventKey);
-			$month = $override['competence'] ?? substr((string)$event['bookedOn'], 0, 7);
-			if ($month !== $competence) {
+			if ($this->eventMonth($event) !== $competence) {
 				continue;
 			}
 			$this->seen['event:' . $eventKey] = true;
@@ -445,7 +445,7 @@ final class InputClassifier {
 			$override = $this->override('event:' . $key);
 			$entry = ['key' => $key, 'direction' => (string)$event['direction'], 'amount' => (int)$event['amountMinor'],
 				'date' => (string)$event['bookedOn'],
-				'month' => $override['competence'] ?? substr((string)$event['bookedOn'], 0, 7),
+				'month' => $this->eventMonth($event),
 				'ignored' => ($override['treatment'] ?? null) === 'ignore',
 				'distinct' => ($override['treatment'] ?? null) === 'distinct'];
 			if (($event['source'] ?? null) === 'historical_payment' && $event['journalId'] === null) {
@@ -666,6 +666,24 @@ final class InputClassifier {
 			}
 		}
 		return isset($this->roleMemo[$role][$category]);
+	}
+
+	/**
+	 * The month a cash event counts in: its own competence (explicit
+	 * override, else its journal's custom field, else the document's custom
+	 * field it inherits), else, for a document payment, its document's
+	 * competence (explicit override, else custom field: a payment counts by
+	 * its document's values, as in the legacy), else its booking month.
+	 *
+	 * @param array<string, mixed> $event
+	 */
+	private function eventMonth(array $event): string {
+		$own = $this->override('event:' . (string)$event['eventKey'])['competence'] ?? null;
+		if ($own !== null) {
+			return (string)$own;
+		}
+		$document = $event['documentId'] === null ? null : $this->override('document:' . (int)$event['documentId']);
+		return (string)($document['competence'] ?? substr((string)$event['bookedOn'], 0, 7));
 	}
 
 	/** @return array<string, mixed>|null */

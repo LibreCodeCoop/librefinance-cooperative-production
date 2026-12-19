@@ -220,8 +220,10 @@ final class InputClassifierTest extends TestCase {
 			['entity' => 'event:alloc:1', 'field' => 'competence', 'source' => 'document_custom_field', 'value' => self::MONTH],
 			['entity' => 'event:alloc:1', 'field' => 'discountPercent', 'source' => 'document_custom_field', 'value' => '10'],
 		], $result['lines'][0]['adjustments']);
-		// Without the inherited competence the June payment is not April money.
-		self::assertSame([], self::kinds(self::classify([$payment], [1 => $doc], [$doc],
+		// Without any document competence the June payment is not April money.
+		self::assertSame([], self::kinds(self::classify([$payment], [1 => $doc], [$doc], [])));
+		// Without the value inherited by the event, the document's own competence still carries its payment.
+		self::assertSame(['document:1' => 'receipt'], self::kinds(self::classify([$payment], [1 => $doc], [$doc],
 			LegacyFields::merge([], ['document:1' => $document], []))));
 		// The payment journal's own competence wins over the document's.
 		$journal = ['entity' => 'journal:1'] + LegacyFields::defaults('journal:1', ['transaction_of_month' => '2026-06']);
@@ -239,6 +241,33 @@ final class InputClassifierTest extends TestCase {
 			LegacyFields::merge([], ['document:1' => $bad], [], ['event:alloc:1' => $bad]));
 		self::assertSame([['code' => 'invalid_custom_field_value', 'reference' => 'invoice:1|transaction_of_month']],
 			$result['blockers']);
+	}
+
+	public function testDocumentCompetenceMovesItsPayments(): void {
+		// Invoice 1 due in March, paid in June: the document's explicit competence April moves its payment
+		// (legacy: editing a document's month moved its payments).
+		$doc = self::document(1, 'invoice', self::SERVICES, '2026-03-20', 50000, 0, 'paid', 50000);
+		$payment = self::event('alloc:1', '2026-06-02', 'in', 50000, 1);
+		$document = ['document:1' => ['competence' => self::MONTH]];
+		$result = self::classify([$payment], [1 => $doc], [$doc], $document);
+		self::assertSame([], $result['blockers']);
+		self::assertSame(['document:1' => 'receipt'], self::kinds($result));
+		self::assertSame(['alloc:1'], $result['lines'][0]['eventKeys']);
+		self::assertSame('500.00', $result['receipts'][0]['amount']);
+		// Not June's money any more.
+		$full = ['document:1' => ['competence' => self::MONTH, 'discountPercent' => null, 'treatment' => null,
+			'customerContactId' => null]];
+		self::assertSame([], (new InputClassifier())->classify('2026-06', [$payment], [1 => $doc], [$doc],
+			self::categories(), self::roots(), $full, [])['lines']);
+		// The payment's own competence (explicit or its journal's custom field) wins over the document's.
+		self::assertSame([], self::kinds(self::classify([$payment], [1 => $doc], [$doc],
+			$document + ['event:alloc:1' => ['competence' => '2026-06']])));
+		// A bill's payment follows its document too.
+		$bill = self::document(2, 'bill', self::INTERNAL, '2026-03-20', 7000, 0, 'paid', 7000, 0, 900);
+		$result = self::classify([self::event('alloc:2', '2026-05-30', 'out', 7000, 2)], [2 => $bill], [$bill],
+			['document:2' => ['competence' => self::MONTH]]);
+		self::assertSame(['document:2' => 'internal_expense'], self::kinds($result));
+		self::assertDecimal('70', $result['internalExpenses']);
 	}
 
 	public function testUnreadableAdjustmentsBlockOnlyWhereTheyMatter(): void {

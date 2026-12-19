@@ -178,9 +178,9 @@ final class LegacyFieldsTest extends TestCase {
 			[], ['event:alloc:5' => $layer('invoice:2', '2026-08')]);
 		// Own months: three months apart is still read, four is not; an explicit competence is the person's choice.
 		self::assertSame([
-			['code' => 'custom_field_competence_out_of_window', 'reference' => 'document:2'],
-			['code' => 'custom_field_competence_out_of_window', 'reference' => 'event:alloc:5'],
-			['code' => 'custom_field_competence_out_of_window', 'reference' => 'event:journal:4'],
+			['code' => 'competence_out_of_window', 'reference' => 'document:2'],
+			['code' => 'competence_out_of_window', 'reference' => 'event:alloc:5'],
+			['code' => 'competence_out_of_window', 'reference' => 'event:journal:4'],
 		], LegacyFields::outOfWindow($merged, ['event:journal:4' => '2026-04', 'document:1' => '2026-04',
 			'document:2' => '2026-04', 'document:3' => '2026-04', 'event:alloc:5' => '2026-04', 'event:alloc:6' => '2026-04'], 3));
 	}

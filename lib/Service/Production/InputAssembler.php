@@ -36,11 +36,12 @@ use OCA\LibreFinanceCooperativeProduction\Service\SettingsService;
  * The entry adjustments an import keeps in core custom fields (LegacyFields)
  * are read for the documents and journals of the window and applied as
  * default overrides, below the explicit module overrides (a document's
- * fields also to its payments, below the payment journal's own fields). A
- * custom field competence more than WINDOW_MONTHS from the entry's own month
+ * fields also to its payments, below the payment journal's own fields; a
+ * payment without a competence of its own counts in its document's
+ * explicit competence). A custom field competence, or a document competence
+ * a payment counts in, more than WINDOW_MONTHS from the entry's own month
  * would never be read by the runs of that month: it blocks every run that
- * reads the entry (custom_field_competence_out_of_window) until an explicit
- * override sets the competence. The returned
+ * reads the entry (competence_out_of_window). The returned
  * 'overrides' are the explicit ones only (the approval compares them again
  * under the workspace lock); the applied adjustments, with their source, are
  * part of the lines and so of the hash.
@@ -281,12 +282,13 @@ final class InputAssembler {
 	 * and inherited by each of its cash events, except the fields the
 	 * document's explicit override sets) and journals (applied to every
 	 * cash event of the journal, above the inherited document values),
-	 * customer tax ids resolved to contacts. A custom field competence more
+	 * customer tax ids resolved to contacts. A custom field competence, or the
+	 * document competence a payment without one of its own counts in, more
 	 * than WINDOW_MONTHS from the entry's own month (booking month of an
 	 * event, due month of a document) adds the blocker
-	 * custom_field_competence_out_of_window for every entry read. A core
-	 * without the read API adds the warning custom_fields_unavailable and uses
-	 * the explicit overrides only.
+	 * competence_out_of_window for every entry read (LegacyFields::outOfWindow).
+	 * A core without the read API adds the warning custom_fields_unavailable
+	 * and uses the explicit overrides only (the payment check still applies).
 	 *
 	 * @param array<string, array{competence: ?string, discountPercent: ?string, treatment: ?string, customerContactId: ?int}> $overrides
 	 * @param list<array<string, mixed>> $events
@@ -298,10 +300,6 @@ final class InputAssembler {
 	 */
 	private function withCustomFields(int $spaceId, array $overrides, array $events, array $documents, array $due,
 		array &$blockers, array &$warnings): array {
-		if (!method_exists($this->finance, 'customFieldValues') || !method_exists($this->finance, 'contactsByTaxIds')) {
-			$warnings[] = ['code' => 'custom_fields_unavailable', 'reference' => 'core'];
-			return LegacyFields::merge($overrides, [], []);
-		}
 		$ids = ['invoice' => [], 'bill' => [], 'journal' => []];
 		$ownMonths = [];
 		$kindOf = [];
@@ -317,6 +315,7 @@ final class InputAssembler {
 		}
 		$eventsOfJournal = [];
 		$eventsOfDocument = [];
+		$documentOf = [];
 		foreach ($events as $event) {
 			$key = (string)$event['eventKey'];
 			$ownMonths['event:' . $key] = substr((string)$event['bookedOn'], 0, 7);
@@ -326,7 +325,14 @@ final class InputAssembler {
 			}
 			if ($event['documentId'] !== null) {
 				$eventsOfDocument[(int)$event['documentId']][] = $key;
+				$documentOf['event:' . $key] = 'document:' . (int)$event['documentId'];
 			}
+		}
+		if (!method_exists($this->finance, 'customFieldValues') || !method_exists($this->finance, 'contactsByTaxIds')) {
+			$warnings[] = ['code' => 'custom_fields_unavailable', 'reference' => 'core'];
+			$merged = LegacyFields::merge($overrides, [], []);
+			array_push($blockers, ...LegacyFields::outOfWindow($merged, $ownMonths, self::WINDOW_MONTHS, $documentOf));
+			return $merged;
 		}
 		$defaults = [];
 		$inherited = [];
@@ -371,7 +377,7 @@ final class InputAssembler {
 			}
 		}
 		$merged = LegacyFields::merge($overrides, $defaults, $contacts, $inherited);
-		array_push($blockers, ...LegacyFields::outOfWindow($merged, $ownMonths, self::WINDOW_MONTHS));
+		array_push($blockers, ...LegacyFields::outOfWindow($merged, $ownMonths, self::WINDOW_MONTHS, $documentOf));
 		return $merged;
 	}
 

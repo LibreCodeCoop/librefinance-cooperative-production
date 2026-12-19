@@ -529,6 +529,38 @@ final class RunServiceTest extends DatabaseTestCase {
 		self::assertSame('2026-07', $overrides->save(self::SPACE, 'document', '3', '2026-07', null, null, null, 'x')['competence']);
 	}
 
+	public function testDocumentCompetenceMovesItsPaymentsWithoutReopeningAnApprovedMonth(): void {
+		// Invoice 4 is due in February with the custom field competence March; its payment, booked in
+		// the approved revenue month April, counts in March. Invoice 5 is due in February with the custom
+		// field competence April; its payment, booked in May, counts in April.
+		$this->documents[] = C::document(4, 'invoice', C::SERVICES, '2026-02-20', 100000, 0, 'paid', 100000);
+		$this->documents[] = C::document(5, 'invoice', C::SERVICES, '2026-02-21', 200000, 0, 'paid', 200000);
+		$this->events[] = C::event('alloc:4', '2026-04-06', 'in', 100000, 4);
+		$this->events[] = C::event('alloc:5', '2026-05-06', 'in', 200000, 5);
+		$this->customFields['invoice'] = [4 => ['transaction_of_month' => '2026-03'],
+			5 => ['transaction_of_month' => '2026-04']];
+		$service = $this->service();
+		$run = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run'];
+		self::assertSame('calculated', $run['run']['status'], json_encode($run['run']['blockers']));
+		self::assertSame('2200000', self::indicators($run)['total_receipts']);
+		$lines = array_column($run['lines'], null, 'key');
+		self::assertSame('receipt', $lines['document:5']['kind']);
+		self::assertArrayNotHasKey('document:4', $lines);
+		$service->approve(self::SPACE, $run['run']['id'], false, 'synthetic-approver');
+		$overrides = $this->overrideService();
+		// Invoice 5's payment is a line of the approved run: its document's competence cannot move.
+		$this->expectDomain('competence_closed', fn () => $overrides->save(self::SPACE, 'document', '5', '2026-02',
+			null, null, null, 'x'));
+		// Invoice 4's explicit competence February moves its payment to February with the document; the
+		// payment never falls back to its booking month, the approved April.
+		self::assertSame('2026-02', $overrides->save(self::SPACE, 'document', '4', '2026-02', null, null, null,
+			'x')['competence']);
+		$again = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager');
+		self::assertFalse($again['created']);
+		self::assertSame($run['run']['id'], $again['run']['run']['id']);
+		self::assertSame('approved', $again['run']['run']['status']);
+	}
+
 	public function testEventMonthScanIsBoundedAndReadsOnce(): void {
 		$service = $this->service();
 		$run = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run'];

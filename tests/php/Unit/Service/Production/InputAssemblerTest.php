@@ -253,13 +253,55 @@ final class InputAssemblerTest extends DatabaseTestCase {
 		self::assertSame('receipt', array_column($this->assemble('2026-03')['lines'], null, 'key')['document:5']['kind']);
 	}
 
+	public function testDocumentOverrideMovesItsPaymentsAboveTheDocumentCustomField(): void {
+		// Invoice 7, due in March with the custom field competence May, is paid in June: its payment
+		// counts in May (worked April).
+		$this->documents[] = C::document(7, 'invoice', C::SERVICES, '2026-03-20', 400000, 0, 'paid', 400000);
+		$this->events[] = C::event('alloc:7', '2026-06-02', 'in', 400000, 7);
+		$this->customFields['invoice'] = [7 => ['transaction_of_month' => '2026-05']];
+		self::assertSame('receipt', array_column($this->assemble('2026-04')['lines'], null, 'key')['document:7']['kind']);
+		// An explicit document competence April supersedes the custom field for the document and its payment.
+		$this->override('7', '2026-04', null, null, 'document');
+		$april = $this->assemble('2026-03');
+		self::assertSame([], $april['blockers']);
+		$line = array_column($april['lines'], null, 'key')['document:7'];
+		self::assertSame(['receipt', 400000, ['alloc:7']], [$line['kind'], $line['amountCents'], $line['eventKeys']]);
+		self::assertSame([['entity' => 'document:7', 'field' => 'competence', 'source' => 'override', 'value' => '2026-04']],
+			$line['adjustments']);
+		self::assertArrayNotHasKey('document:7', array_column($this->assemble('2026-04')['lines'], null, 'key'));
+		// The payment journal's own custom field still wins over the document's override: June.
+		$this->customFields['journal'] = [7 => ['transaction_of_month' => '2026-06']];
+		self::assertArrayNotHasKey('document:7', array_column($this->assemble('2026-03')['lines'], null, 'key'));
+		self::assertSame('receipt', array_column($this->assemble('2026-05')['lines'], null, 'key')['document:7']['kind']);
+	}
+
+	public function testDocumentCompetenceFarFromAPaymentBlocksTheRunsThatReadThePayment(): void {
+		// Invoice 8, due in January, has the explicit competence February; its payment is booked in June,
+		// four months later: the runs of February never read it, so the runs that do read it block.
+		$this->documents[] = C::document(8, 'invoice', C::SERVICES, '2026-01-20', 300000, 0, 'paid', 300000);
+		$this->events[] = C::event('alloc:8', '2026-06-10', 'in', 300000, 8);
+		$this->override('8', '2026-02', null, null, 'document');
+		$april = $this->assemble('2026-03');
+		self::assertSame(['competence_out_of_window:event:alloc:8'], self::codes($april));
+		self::assertNull($april['input']);
+		// Worked January (revenue February, reads November to May) does not read the payment: no blocker,
+		// and the payment is not silently counted either.
+		$february = $this->assemble('2026-01');
+		self::assertSame([], self::codes($february));
+		self::assertArrayNotHasKey('document:8', array_column($february['lines'], null, 'key'));
+		// A competence of the payment itself, within the window, settles it.
+		$this->override('alloc:8', '2026-05', null);
+		self::assertSame([], self::codes($this->assemble('2026-03')));
+		self::assertSame('receipt', array_column($this->assemble('2026-04')['lines'], null, 'key')['document:8']['kind']);
+	}
+
 	public function testCustomFieldCompetenceOutOfTheWindowBlocksEveryRunThatReadsTheEntry(): void {
 		// Invoice 6 due in January with the custom field competence June (5 months later); its payment
 		// booked in January inherits it. The runs that read them block, whichever month they calculate.
 		$this->documents[] = C::document(6, 'invoice', C::SERVICES, '2026-01-20', 300000, 0, 'paid', 300000);
 		$this->events[] = C::event('alloc:6', '2026-01-25', 'in', 300000, 6);
 		$this->customFields['invoice'] = [6 => ['transaction_of_month' => '2026-06']];
-		$expected = ['custom_field_competence_out_of_window:document:6', 'custom_field_competence_out_of_window:event:alloc:6'];
+		$expected = ['competence_out_of_window:document:6', 'competence_out_of_window:event:alloc:6'];
 		foreach (['2026-03', '2025-12'] as $worked) {
 			$assembled = $this->assemble($worked);
 			self::assertSame($expected, self::codes($assembled), $worked);

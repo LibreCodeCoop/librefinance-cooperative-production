@@ -188,7 +188,12 @@ Precedence, per field: an explicit module override wins; else the entry's
 own custom field (for a cash event, its journal's); else, for a document
 payment, the document's custom field (unless the document's explicit
 override sets that field); else the entry's own data (booking or due month,
-document contact, no discount, automatic treatment). An explicit override
+document contact, no discount, automatic treatment). The competence of a
+document payment follows, in this order: the payment's explicit override,
+its journal's custom field, the document's explicit override, the
+document's custom field, the booking month. A document's competence, set by
+its override or its custom field, therefore moves its payments too (in the
+legacy, editing a document's month moved its payments). An explicit override
 that sets only the treatment keeps the custom field competence, and so on.
 The customer comes from the first of these that names a tax id: an unknown
 journal customer never falls back to the document's. One exception: a custom
@@ -218,7 +223,7 @@ matter:
 | `unknown_production_treatment` (reference `<kind>:<id>`) | a treatment label not in the list, on an entry read for the month (it could mean "ignore") |
 | `customer_cnpj_unknown` / `customer_cnpj_ambiguous` (reference `<kind>:<id>\|customer_cnpj`; tax ids are never written in references) | no contact, or more than one, has the tax id, and the customer is needed: a customer cost, a production income journal, a customer receipt of an invoice (never the document contact by accident) |
 | `customer_sector_unresolved` (reference `<kind>:<id>\|sector`) | `customer_cnpj` with a `sector`, when the customer is needed |
-| `custom_field_competence_out_of_window` (reference: the override key, `document:<id>` or `event:<eventKey>`) | the applied custom field competence (own or inherited) is more than 3 months from the entry's own month (booking month of a cash event, due month of a document): runs read only 3 months around the revenue month, so the runs of that competence would never see the entry. It blocks every run that reads the entry, whatever month it calculates, until an explicit override sets the competence (on the document for a document and the payments that inherit it) |
+| `competence_out_of_window` (reference: the override key, `document:<id>` or `event:<eventKey>`) | the applied custom field competence (own or inherited) is more than 3 months from the entry's own month (booking month of a cash event, due month of a document), or a payment without a competence of its own counts in a document competence (explicit or custom field) more than 3 months from its booking month: runs read only 3 months around the revenue month, so the runs of that competence would never see the entry. It blocks every run that reads the entry, whatever month it calculates, until the competence is brought within the window (an explicit override on the entry, or on the payment for a document's competence) |
 
 An explicit override naming the customer resolves the three customer
 blockers. A core without `customFieldValues` adds the warning
@@ -226,7 +231,7 @@ blockers. A core without `customFieldValues` adds the warning
 
 | Line | Rule | Legacy |
 | --- | --- | --- |
-| Competence of a cash event | explicit override, else its journal's custom field, else (a document payment) its document's custom field, else the month of its booking date; events are read 3 months before to 3 months after the revenue month, an override for the month whose entry was not read blocks (`override_outside_window`), a custom field competence more than 3 months from the booking month blocks every run that reads the event (`custom_field_competence_out_of_window`) | `transaction_of_month`, default paid month (`Transactions.php:217-223`); a document's payments take the document's Field Studio values |
+| Competence of a cash event | explicit override, else its journal's custom field, else (a document payment) its document's explicit override, else its document's custom field, else the month of its booking date; events are read 3 months before to 3 months after the revenue month, an override for the month whose entry was not read blocks (`override_outside_window`), a custom field or document competence more than 3 months from the booking month blocks every run that reads the event (`competence_out_of_window`) | `transaction_of_month`, default paid month (`Transactions.php:217-223`); a document's payments take the document's Field Studio values, and editing a document's month moves its payments |
 | Document payments | the month's payments of one document are one receipt (`document:<id>`); gross = subtotal × received / total, taxes = withheld × received / total | `'invoice_transaction'` rows, `Movimentacao.php:143-185`; proration of item taxes `:590-612` |
 | Standalone journal, income category | general income; with a customer override on a production category, a customer receipt (fixed discount from the override) | `'transaction'` rows `:109-141`, general income `:323-330` |
 | Expense (journal or bill payment) | customer cost (needs a customer override, else blocks `customer_cost_without_customer`), internal expense, or excluded | `getCustosPorCliente` `:663-691`, `getTotalDispendiosInternos` `:625-644`, customer reference check `:331-350` |
@@ -268,7 +273,7 @@ and:
   `unsupported_currency_precision`, `possible_duplicate_cash`,
   `invalid_custom_field_value`, `unknown_production_treatment`,
   `customer_cnpj_unknown`, `customer_cnpj_ambiguous`,
-  `customer_sector_unresolved`, `custom_field_competence_out_of_window`,
+  `customer_sector_unresolved`, `competence_out_of_window`,
   `member_terms_missing`, `member_inactive`) or the kernel
   (`no_eligible_receipts`, `administrative_base_unavailable`,
   `fee_above_base`, `customer_costs_above_receipts`, `negative_production`,

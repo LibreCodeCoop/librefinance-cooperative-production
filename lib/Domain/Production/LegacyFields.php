@@ -23,7 +23,11 @@ use OCA\LibreFinanceCooperativeProduction\Domain\Member\Competence;
  * else the entry's own custom field value; else, for a payment of a document,
  * the document's custom field value (a payment inherits its document's
  * fields, as the legacy counts a document's payments by the document's
- * values); else nothing. Every applied adjustment carries its source
+ * values) unless the document's explicit override sets that field; else
+ * nothing. The competence of a payment thus follows: its explicit override,
+ * its journal's custom field, its document's explicit override (applied by
+ * the classifier), its document's custom field, its booking month. Every
+ * applied adjustment carries its source
  * (SOURCE_OVERRIDE, SOURCE_CUSTOM_FIELD or SOURCE_DOCUMENT_CUSTOM_FIELD), so
  * the calculation memory shows where it came from. A custom field `ignore`
  * is kept even when the explicit override only acknowledges a duplicate
@@ -210,27 +214,36 @@ final class LegacyFields {
 	}
 
 	/**
-	 * Custom field competences too far from the entry's own month to be read
-	 * by the runs of that competence (reads are limited to $window months
-	 * around the revenue month): blocker custom_field_competence_out_of_window
-	 * (reference: the override key) in every run that reads the entry, until
-	 * an explicit override sets the competence.
+	 * Competences too far from the entry's own month to be read by the runs
+	 * of that competence (reads are limited to $window months around the
+	 * revenue month): blocker competence_out_of_window (reference: the
+	 * override key) in every run that reads the entry. Checked: a custom
+	 * field competence (own or inherited), until an explicit override of the
+	 * entry sets the competence; and, for a payment without a competence of
+	 * its own, the competence of its document, explicit or not (the payment
+	 * counts in it). An entry's own explicit competence is not checked here:
+	 * an override for a month whose entry is not read blocks that month
+	 * (override_outside_window).
 	 *
 	 * @param array<string, array<string, mixed>> $merged merged overrides
 	 * @param array<string, string> $ownMonths override key → entry's own month (booking or due month)
+	 * @param array<string, string> $documentOf 'event:<eventKey>' of a document payment → 'document:<id>'
 	 * @return list<array{code: string, reference: string}>
 	 */
-	public static function outOfWindow(array $merged, array $ownMonths, int $window): array {
+	public static function outOfWindow(array $merged, array $ownMonths, int $window, array $documentOf = []): array {
 		ksort($ownMonths, SORT_STRING);
 		$out = [];
 		foreach ($ownMonths as $key => $own) {
 			$entry = $merged[$key] ?? null;
-			$source = $entry['sources']['competence'] ?? null;
-			if ($source === null || $source === self::SOURCE_OVERRIDE || $entry['competence'] === null) {
+			$month = $entry['competence'] ?? null;
+			if ($month !== null && ($entry['sources']['competence'] ?? null) === self::SOURCE_OVERRIDE) {
 				continue;
 			}
-			if (abs(self::monthIndex((string)$entry['competence']) - self::monthIndex($own)) > $window) {
-				$out[] = ['code' => 'custom_field_competence_out_of_window', 'reference' => (string)$key];
+			if ($month === null && isset($documentOf[$key])) {
+				$month = $merged[$documentOf[$key]]['competence'] ?? null;
+			}
+			if ($month !== null && abs(self::monthIndex((string)$month) - self::monthIndex($own)) > $window) {
+				$out[] = ['code' => 'competence_out_of_window', 'reference' => (string)$key];
 			}
 		}
 		return $out;
