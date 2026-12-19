@@ -193,7 +193,11 @@ document payment follows, in this order: the payment's explicit override,
 its journal's custom field, the document's explicit override, the
 document's custom field, the booking month. A document's competence, set by
 its override or its custom field, therefore moves its payments too (in the
-legacy, editing a document's month moved its payments). An explicit override
+legacy, editing a document's month moved its payments). The discount and
+the customer of a document's money are always the document's (its explicit
+override, else its custom field): a payment's own discount or customer
+(an explicit override of the event or its journal's custom field) is not
+applied, and the calculation memory does not list it. An explicit override
 that sets only the treatment keeps the custom field competence, and so on.
 The customer comes from the first of these that names a tax id: an unknown
 journal customer never falls back to the document's. One exception: a custom

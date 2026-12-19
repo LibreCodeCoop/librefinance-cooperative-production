@@ -26,7 +26,9 @@ use OCA\LibreFinanceCooperativeProduction\Domain\Member\Competence;
  * values) unless the document's explicit override sets that field; else
  * nothing. The competence of a payment thus follows: its explicit override,
  * its journal's custom field, its document's explicit override (applied by
- * the classifier), its document's custom field, its booking month. Every
+ * the classifier), its document's custom field, its booking month. The
+ * discount and the customer of a document's money are the document's only
+ * (the classifier neither applies nor lists a payment's own). Every
  * applied adjustment carries its source
  * (SOURCE_OVERRIDE, SOURCE_CUSTOM_FIELD or SOURCE_DOCUMENT_CUSTOM_FIELD), so
  * the calculation memory shows where it came from. A custom field `ignore`

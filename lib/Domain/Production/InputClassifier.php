@@ -715,6 +715,14 @@ final class InputClassifier {
 			$keys[] = 'event:' . $eventKey;
 		}
 		$adjustments = LegacyFields::adjustments($keys, $this->overrides);
+		if ($line['documentId'] !== null) {
+			// A document's money takes its discount and customer from the document (receipt(), expense()):
+			// a payment's own discount or customer is not applied, so the memory does not list it. Values
+			// the payment inherited from the document's custom field are the document's and stay.
+			$adjustments = array_values(array_filter($adjustments, static fn (array $a): bool =>
+				!str_starts_with($a['entity'], 'event:') || $a['source'] === LegacyFields::SOURCE_DOCUMENT_CUSTOM_FIELD
+				|| !in_array($a['field'], ['discountPercent', 'customerContactId'], true)));
+		}
 		if ($adjustments !== []) {
 			$line['adjustments'] = $adjustments;
 		}

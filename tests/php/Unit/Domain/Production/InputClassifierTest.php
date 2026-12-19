@@ -270,6 +270,37 @@ final class InputClassifierTest extends TestCase {
 		self::assertDecimal('70', $result['internalExpenses']);
 	}
 
+	public function testDocumentPaymentTakesItsDocumentsDiscountAndCustomer(): void {
+		// Invoice 1 has the custom field discount 10; its payment's journal names another discount and
+		// customer, which a document's money never uses: the memory lists only what applies.
+		$doc = self::document(1, 'invoice', self::SERVICES, '2026-04-20', 50000, 0, 'paid', 50000);
+		$document = ['entity' => 'invoice:1'] + LegacyFields::defaults('invoice:1', ['discount_percentage' => '10']);
+		$journal = ['entity' => 'journal:1'] + LegacyFields::defaults('journal:1', ['discount_percentage' => '5',
+			'customer_cnpj' => '11.222.333/0001-81']);
+		$overrides = LegacyFields::merge([], ['document:1' => $document, 'event:alloc:1' => $journal],
+			['11222333000181' => [301]], ['event:alloc:1' => $document]);
+		self::assertSame([301, '5'], [$overrides['event:alloc:1']['customerContactId'],
+			$overrides['event:alloc:1']['discountPercent']]);
+		$result = self::classify([self::event('alloc:1', '2026-04-02', 'in', 50000, 1)], [1 => $doc], [$doc], $overrides);
+		self::assertSame([], $result['blockers']);
+		self::assertSame(['key' => 'document:1', 'customer' => (string)self::CUSTOMER, 'amount' => '500.00',
+			'gross' => '500.00000000000000000000', 'fixedDiscountPercent' => '10', 'general' => false,
+			'taxTotal' => '0.00000000000000000000'], $result['receipts'][0]);
+		self::assertSame([['entity' => 'document:1', 'field' => 'discountPercent', 'source' => 'custom_field',
+			'value' => '10']], $result['lines'][0]['adjustments']);
+		// An explicit discount on the payment is not applied either; its explicit competence is.
+		$explicit = ['event:alloc:1' => ['competence' => self::MONTH, 'discountPercent' => '7', 'treatment' => null,
+			'customerContactId' => 301]];
+		$result = self::classify([self::event('alloc:1', '2026-05-02', 'in', 50000, 1)], [1 => $doc], [$doc],
+			LegacyFields::merge($explicit, ['document:1' => $document], [], ['event:alloc:1' => $document]));
+		self::assertSame(['10', (string)self::CUSTOMER], [$result['receipts'][0]['fixedDiscountPercent'],
+			$result['receipts'][0]['customer']]);
+		self::assertSame([
+			['entity' => 'document:1', 'field' => 'discountPercent', 'source' => 'custom_field', 'value' => '10'],
+			['entity' => 'event:alloc:1', 'field' => 'competence', 'source' => 'override', 'value' => self::MONTH],
+		], $result['lines'][0]['adjustments']);
+	}
+
 	public function testUnreadableAdjustmentsBlockOnlyWhereTheyMatter(): void {
 		$unknown = ['code' => 'customer_cnpj_unknown', 'reference' => 'journal:6|customer_cnpj'];
 		$overrides = [
