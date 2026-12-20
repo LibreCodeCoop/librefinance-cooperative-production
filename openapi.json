@@ -5437,7 +5437,7 @@
                         }
                     },
                     "409": {
-                        "description": "Concurrent change, or an approved run read the entry or has the old, new or natural month as revenue month (competence_closed)",
+                        "description": "Concurrent change, an approved run read the entry or has the old, new or natural month as revenue month (competence_closed), or the LibreCode app owns the overrides (librecode_managed_by_app)",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -5572,7 +5572,7 @@
                         }
                     },
                     "409": {
-                        "description": "An approved run read the entry or closes its month (competence_closed), or concurrent change",
+                        "description": "An approved run read the entry or closes its month (competence_closed), concurrent change, or the LibreCode app owns the overrides (librecode_managed_by_app)",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -7585,7 +7585,7 @@
                         }
                     },
                     "409": {
-                        "description": "Concurrent change",
+                        "description": "Concurrent change, or the LibreCode app owns the sector contacts (librecode_managed_by_app)",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -7716,6 +7716,16 @@
                     },
                     "404": {
                         "description": "Workspace, module or mapping not found",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "The LibreCode app owns the sector contacts (librecode_managed_by_app)",
                         "content": {
                             "application/json": {
                                 "schema": {
