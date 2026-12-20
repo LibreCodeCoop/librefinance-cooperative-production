@@ -60,7 +60,7 @@ abstract class ModuleApiController extends Controller {
 			'override_not_found', 'publication_not_found', 'invoice_not_found', 'capital_retention_not_found',
 			'account_not_found', 'module_journals_not_found' => 404,
 			'member_conflict', 'version_not_after_latest', 'concurrent_change', 'competence_closed',
-			'kimai_user_conflict', 'kimai_managed_by_connector', 'run_blocked', 'run_already_approved', 'run_superseded', 'inputs_changed',
+			'kimai_user_conflict', 'kimai_managed_by_connector', 'librecode_managed_by_app', 'run_blocked', 'run_already_approved', 'run_superseded', 'inputs_changed',
 			'competence_already_approved', 'import_conflict', 'over_appropriated', 'run_not_approved', 'run_imported',
 			'competence_already_published', 'idempotency_conflict', 'invoice_number_conflict', 'fiscal_period_closed',
 			'invoice_not_cancellable', 'invoice_has_dependents', 'tax_year_boundary',
