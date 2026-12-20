@@ -35,7 +35,7 @@ request; the first registration of an id wins.
 | `assemble(ProductionContext, competence)` | On every calculation and again at approval; returns a `ProductionInput` |
 | `calculate(ProductionContext, ProductionInput)` | Only when the input has no blockers; returns a `ProductionOutcome` |
 | `approvalDigest(ProductionContext, competence)` | At approval, under the competence lock, compared with `ProductionInput::$approvalDigest` (`inputs_changed` when it differs) |
-| `assertApprovable(ProductionContext, runId)` | At approval, under the lock; a `DomainException` refuses it with its message |
+| `assertApprovable(ProductionContext, runId)` | At approval, under the lock, after the module checks that no document is appropriated over its face value; a `DomainException` refuses it with its message |
 
 The module adds to the input the annual FRRA release lines of the
 settlement month, hashes `hashHead`, the lines, blockers and warnings,

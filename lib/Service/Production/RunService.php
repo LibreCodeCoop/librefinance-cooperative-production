@@ -228,11 +228,9 @@ final class RunService {
 				throw new DomainException('concurrent_change');
 			}
 			$this->runs->close($spaceId, $competence, $closing['version'], $runId);
-			if ($provider !== null) {
-				$provider->assertApprovable($assembled['context'], $runId);
-			} else {
-				$this->requireWithinFace($spaceId, $competence, $runId);
-			}
+			// Never appropriate more than a document's face value, whatever the model.
+			$this->requireWithinFace($spaceId, $competence, $runId);
+			$provider?->assertApprovable($assembled['context'], $runId);
 			$this->db->commit();
 		} catch (Throwable $e) {
 			$this->db->rollBack();
