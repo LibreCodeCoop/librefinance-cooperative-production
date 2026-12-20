@@ -93,7 +93,7 @@ Deviations from the legacy (intended):
 Revenue filter on external hours (legacy `clientesContabilizaveis`,
 `ProducaoCooperativista.php:299-309`, used at line 390: `c.vat_id IN
 (contabilizaveis)`): reproduced by the run assembler
-(`lib/Service/Production/InputAssembler.php`). External customers count hours
+(`lib/Service/Production/Model/RevenueDistributionModel.php`). External customers count hours
 only when they have a customer receipt (not general income) in the revenue
 month after the appropriation; internal customers always count. The hours
 import keeps storing every external customer's countable hours; the excluded

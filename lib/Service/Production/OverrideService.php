@@ -15,6 +15,7 @@ use OCA\LibreFinanceCooperativeProduction\Domain\Member\Competence;
 use OCA\LibreFinanceCooperativeProduction\Domain\Production\InputClassifier;
 use OCA\LibreFinanceCooperativeProduction\Domain\Production\LegacyFields;
 use OCA\LibreFinanceCooperativeProduction\ResponseDefinitions;
+use OCA\LibreFinanceCooperativeProduction\Service\Production\Model\RevenueDistributionModel;
 use OCP\AppFramework\Utility\ITimeFactory;
 use OCP\DB\QueryBuilder\IQueryBuilder;
 use OCP\IDBConnection;
@@ -507,7 +508,7 @@ final class OverrideService {
 			}
 			$document = $event['documentId'] === null ? null : 'document:' . (int)$event['documentId'];
 			if ($document !== null && isset($defaults[$document])) {
-				$inherited[$key] = InputAssembler::withoutExplicit($defaults[$document], $explicit[$document] ?? null);
+				$inherited[$key] = RevenueDistributionModel::withoutExplicit($defaults[$document], $explicit[$document] ?? null);
 			}
 		}
 		$merged = LegacyFields::merge($explicit, $defaults, [], $inherited);

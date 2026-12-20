@@ -41,9 +41,12 @@ The module adds to the input the annual FRRA release lines of the
 settlement month, hashes `hashHead`, the lines, blockers and warnings,
 `hashTail` and the FRRA sources (the run's `inputHash`: equal inputs return
 the same run), settles each member of the outcome with the member terms of
-the input and stores the outcome's memory followed by `distributed_total`,
-`capital_total` and, when a member has any, `liquid_discount_total` and
-`advances_total`. A `DomainException` of `calculate()` stores a blocked run.
+the input and stores the outcome's `memory` followed by `distributed_total`,
+`capital_total`, `liquid_discount_total` and `advances_total` (these two when
+a member has any, or always with `deductionTotals`), then the outcome's
+`memoryAfter`. `lineDetails` (by index in `ProductionInput::$lines`) adds
+fields to the detail of the stored input lines. A `DomainException` of
+`calculate()` stores a blocked run.
 
 A model reads only through `ProductionContext` (workspace settings, member
 terms of the competence, imported hours, and the LibreFinance core readers
@@ -51,9 +54,14 @@ with the module's id, after the module gate); it never writes. A workspace
 whose model has no provider (app missing or disabled, or written for
 another contract version) gets blocked runs: `production_model_unavailable`.
 
-The module registers its own `valued_entries` model this way
-(`ValuedEntriesModel`, see [PRODUCTION-ENTRIES.md](PRODUCTION-ENTRIES.md)).
-`revenue_distribution` is still built into the module.
+The module registers its own models this way: `revenue_distribution`
+(`RevenueDistributionModel`, the LibreCode kernel, see
+[CALCULATION.md](CALCULATION.md); its approval digest covers the explicit
+overrides) and `valued_entries` (`ValuedEntriesModel`, see
+[PRODUCTION-ENTRIES.md](PRODUCTION-ENTRIES.md)). They are registered before
+the event is dispatched, so another app's model of the same id never
+replaces them. Being part of the module, the revenue model still reads the overrides, sector contacts and earlier
+appropriations through the module's own services.
 
 ## Hours sources and settings screens
 

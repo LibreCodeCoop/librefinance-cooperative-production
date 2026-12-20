@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace OCA\LibreFinanceCooperativeProduction\Service\Production;
 
+use OCA\LibreFinanceCooperativeProduction\Listener\ProductionProvidersListener;
 use OCA\LibreFinanceCooperativeProduction\PublicAPI\ProductionModel;
 use OCA\LibreFinanceCooperativeProduction\PublicAPI\RegisterProductionProvidersEvent;
 use OCA\LibreFinanceCooperativeProduction\PublicAPI\SettingsContribution;
@@ -24,8 +25,13 @@ use OCP\EventDispatcher\IEventDispatcher;
 final class ProviderRegistry {
 	private ?RegisterProductionProvidersEvent $event = null;
 
+	/**
+	 * @param ?ProductionProvidersListener $own The module's own providers, registered before the
+	 *     event is dispatched so another app's provider of the same id never replaces them
+	 */
 	public function __construct(
 		private IEventDispatcher $dispatcher,
+		private ?ProductionProvidersListener $own = null,
 	) {
 	}
 
@@ -47,6 +53,7 @@ final class ProviderRegistry {
 	private function event(): RegisterProductionProvidersEvent {
 		if ($this->event === null) {
 			$this->event = new RegisterProductionProvidersEvent();
+			$this->own?->handle($this->event);
 			$this->dispatcher->dispatchTyped($this->event);
 		}
 		return $this->event;

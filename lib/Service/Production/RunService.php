@@ -9,8 +9,6 @@ namespace OCA\LibreFinanceCooperativeProduction\Service\Production;
 
 use DomainException;
 use OCA\LibreFinanceCooperativeProduction\AppInfo\Dependencies;
-use OCA\LibreFinanceCooperativeProduction\Domain\Calculation\CompetenceCalculator;
-use OCA\LibreFinanceCooperativeProduction\Domain\Calculation\CompetenceResult;
 use OCA\LibreFinanceCooperativeProduction\Domain\Member\Competence;
 use OCA\LibreFinanceCooperativeProduction\Domain\Production\Formulas;
 use OCA\LibreFinanceCooperativeProduction\Domain\Production\KernelFailure;
@@ -40,16 +38,12 @@ use Throwable;
  */
 final class RunService {
 	private const DEDUCTION_KINDS = [MemberDeductions::KIND_LIQUID_DISCOUNT, MemberDeductions::KIND_ADVANCE];
-	private const UNITS = ['reference_percent' => 'percent', 'effective_percent' => 'percent',
-		'worked_seconds' => 'seconds', 'member_count' => 'count', 'business_days' => 'count', 'possible_hours' => 'hours'];
 
 	public function __construct(
 		private IDBConnection $db,
 		private ITimeFactory $time,
 		private InputAssembler $assembler,
 		private RunRepository $runs,
-		private OverrideService $overrides,
-		private CompetenceCalculator $calculator = new CompetenceCalculator(),
 		private MemberSettlement $settlement = new MemberSettlement(),
 	) {
 	}
@@ -83,32 +77,23 @@ final class RunService {
 		}
 
 		$blockers = array_map(static fn (array $b): array => $b + ['message' => null], $assembled['blockers']);
-		$result = null;
 		$statements = [];
 		$memory = null;
+		$details = [];
 		$provider = $assembled['provider'];
 		if ($provider !== null && $blockers === []) {
 			try {
 				$outcome = $provider->calculate($assembled['context'], $assembled['provided']);
 				$statements = $this->providedStatements($competence, $outcome, $assembled);
-				$memory = array_merge($outcome->memory, self::settlementTotals($statements));
+				$memory = array_merge($outcome->memory, self::settlementTotals($statements, $outcome->deductionTotals),
+					$outcome->memoryAfter);
+				$details = $outcome->lineDetails;
 			} catch (DomainException $e) {
 				$blockers[] = ['code' => KernelFailure::code($e->getMessage()), 'reference' => $competence,
 					'message' => $e->getMessage()];
 				$statements = [];
 				$memory = null;
-			}
-		} elseif ($blockers === [] && $assembled['input'] !== null) {
-			try {
-				$result = $this->calculator->calculate($assembled['input']);
-				$statements = $this->statements($competence, $result, $assembled);
-				$memory = $this->memoryRows($result, $statements);
-			} catch (DomainException $e) {
-				$blockers[] = ['code' => KernelFailure::code($e->getMessage()), 'reference' => $competence,
-					'message' => $e->getMessage()];
-				$result = null;
-				$statements = [];
-				$memory = null;
+				$details = [];
 			}
 		}
 		if ($memory !== null && ($assembled['annualFrra'] ?? null) !== null) {
@@ -147,7 +132,7 @@ final class RunService {
 						['status' => RunRepository::SUPERSEDED, 'superseded_by' => $runId, 'superseded_at' => $now]);
 				}
 			}
-			$this->runs->insertRows('lfcp_run_lines', $spaceId, $runId, $this->lineRows($assembled['lines'], $result));
+			$this->runs->insertRows('lfcp_run_lines', $spaceId, $runId, $this->lineRows($assembled['lines'], $details));
 			if ($memory !== null) {
 				$this->runs->insertRows('lfcp_run_memory', $spaceId, $runId, $memory);
 				$this->runs->insertRows('lfcp_run_members', $spaceId, $runId, $statements);
@@ -177,8 +162,9 @@ final class RunService {
 	 * The approved state is read and changed inside one transaction that holds
 	 * the workspace lock and the competence's guard row (lfcp_closings), so two
 	 * approvals or imports never close the same competence twice; the
-	 * overrides are read again under that lock (inputs_changed when they
-	 * differ from the assembled ones); the
+	 * model's approval digest is read again under that lock (inputs_changed
+	 * when it differs from the assembled one: the revenue model's overrides,
+	 * the valued model's entries); the
 	 * appropriation of other competences is read again under that lock and no
 	 * receipt identity may end above its face value (over_appropriated).
 	 *
@@ -198,13 +184,8 @@ final class RunService {
 			$this->runs->lock($spaceId, RunRepository::SPACE_LOCK);
 			$closing = $this->runs->lock($spaceId, $competence);
 			self::requireCalculated($this->runs->run($spaceId, $runId));
-			// Override changes take the workspace lock too: one saved between
-			// the assembly and this lock changes the inputs.
-			if ($assembled['overrides'] !== null && $this->overrides->forClassifier($spaceId) !== $assembled['overrides']) {
-				throw new DomainException('inputs_changed');
-			}
-			// The model's inputs changed between the assembly and this lock (valued entries:
-			// posts and deletions take the competence's guard row held here).
+			// The model's inputs changed between the assembly and this lock (overrides take the
+			// workspace lock held here; valued entries' posts and deletions the competence's guard row).
 			$provider = $assembled['provider'];
 			if ($provider !== null && $assembled['approvalDigest'] !== null && !hash_equals($assembled['approvalDigest'],
 				(string)$provider->approvalDigest($assembled['context'], $competence))) {
@@ -410,37 +391,6 @@ final class RunService {
 	}
 
 	/**
-	 * Member statements: production base (with surplus share) settled with the
-	 * LibreCode policy and the INSS/IRPF tables of the worked month.
-	 *
-	 * @param array<string, mixed> $assembled
-	 * @return list<array<string, mixed>> lfcp_run_members rows
-	 */
-	private function statements(string $competence, CompetenceResult $result, array $assembled): array {
-		[$year, $month] = array_map('intval', explode('-', $competence));
-		$policy = new SettlementPolicy($assembled['policy']['frraDivisor'], $assembled['policy']['allowancePercent']);
-		$seconds = [];
-		foreach ($assembled['input']->work as $row) {
-			$seconds[(int)$row['member']] = ($seconds[(int)$row['member']] ?? 0) + (int)$row['seconds'];
-		}
-		$releases = self::releases($assembled['lines']);
-		$ids = array_unique(array_merge(array_keys($seconds), array_map('intval', array_keys($result->memberBasesCents))));
-		sort($ids);
-		$out = [];
-		foreach ($ids as $memberId) {
-			$terms = $assembled['members'][$memberId] ?? null;
-			if ($terms === null) {
-				throw new DomainException('Cooperado sem termos vigentes na competência.');
-			}
-			$out[] = $this->settle($memberId, $terms, (int)($result->memberBasesCents[(string)$memberId] ?? 0),
-				(int)($result->surplusSharesCents[(string)$memberId] ?? 0), $seconds[$memberId] ?? 0, null,
-				$year, $month, $policy, $assembled['deductions'][$memberId] ?? null, $assembled['annualFrra'] ?? null,
-				$releases[$memberId] ?? 0);
-		}
-		return $out;
-	}
-
-	/**
 	 * Member statements of a provided production model: each member the
 	 * model lists, in its order, settled with the terms of the worked month
 	 * (settle()), the member's deductions and, in the FRRA settlement month,
@@ -562,14 +512,14 @@ final class RunService {
 	}
 
 	/**
-	 * The module's totals after a provided model's memory: distributed
-	 * production and capital, and the liquid discounts and advances when a
-	 * member has any.
+	 * The module's totals after a model's memory: distributed production
+	 * and capital, and the liquid discounts and advances when a member has
+	 * any or the model lists them always (ProductionOutcome::$deductionTotals).
 	 *
 	 * @param list<array<string, mixed>> $statements
 	 * @return list<array{indicator: string, value: string, unit: string}>
 	 */
-	private static function settlementTotals(array $statements): array {
+	private static function settlementTotals(array $statements, bool $deductionTotals): array {
 		$rows = [
 			['indicator' => 'distributed_total',
 				'value' => (string)array_sum(array_column($statements, 'production_cents')), 'unit' => 'cents'],
@@ -578,7 +528,7 @@ final class RunService {
 		];
 		$discounts = array_sum(array_column($statements, 'liquid_discount_cents'));
 		$advances = array_sum(array_column($statements, 'advances_cents'));
-		if ($discounts !== 0 || $advances !== 0) {
+		if ($deductionTotals || $discounts !== 0 || $advances !== 0) {
 			$rows[] = ['indicator' => 'liquid_discount_total', 'value' => (string)$discounts, 'unit' => 'cents'];
 			$rows[] = ['indicator' => 'advances_total', 'value' => (string)$advances, 'unit' => 'cents'];
 		}
@@ -586,41 +536,11 @@ final class RunService {
 	}
 
 	/**
-	 * @param list<array<string, mixed>> $statements
-	 * @return list<array{indicator: string, value: string, unit: string}>
-	 */
-	private function memoryRows(CompetenceResult $result, array $statements): array {
-		$rows = [];
-		foreach ($result->indicators as $key => $cents) {
-			$rows[] = ['indicator' => $key, 'value' => (string)$cents, 'unit' => 'cents'];
-		}
-		$rows[] = ['indicator' => 'distributed_total',
-			'value' => (string)array_sum(array_column($statements, 'production_cents')), 'unit' => 'cents'];
-		$rows[] = ['indicator' => 'capital_total',
-			'value' => (string)array_sum(array_column($statements, 'capital_cents')), 'unit' => 'cents'];
-		$rows[] = ['indicator' => 'liquid_discount_total',
-			'value' => (string)array_sum(array_column($statements, 'liquid_discount_cents')), 'unit' => 'cents'];
-		$rows[] = ['indicator' => 'advances_total',
-			'value' => (string)array_sum(array_column($statements, 'advances_cents')), 'unit' => 'cents'];
-		$values = [
-			'reference_percent' => $result->referencePercent,
-			'effective_percent' => $result->effectivePercent,
-			'worked_seconds' => $result->workedSeconds,
-			'member_count' => (string)$result->memberCount,
-			'business_days' => (string)$result->businessDays,
-			'possible_hours' => (string)$result->possibleHours,
-		];
-		foreach ($values as $key => $value) {
-			$rows[] = ['indicator' => $key, 'value' => self::trim((string)$value), 'unit' => self::UNITS[$key]];
-		}
-		return $rows;
-	}
-
-	/**
 	 * @param list<array<string, mixed>> $lines
+	 * @param array<int, array<string, mixed>> $details ProductionOutcome::$lineDetails
 	 * @return list<array<string, mixed>> lfcp_run_lines rows
 	 */
-	private function lineRows(array $lines, ?CompetenceResult $result): array {
+	private function lineRows(array $lines, array $details): array {
 		$rows = [];
 		foreach ($lines as $i => $line) {
 			$detail = array_filter([
@@ -633,12 +553,8 @@ final class RunService {
 				'taxTotal' => isset($line['taxTotal']) ? self::trim($line['taxTotal']) : null,
 				'adjustments' => $line['adjustments'] ?? null,
 			], static fn (mixed $v): bool => $v !== null) + ($line['detail'] ?? []);
-			$base = $result?->receiptBases[$line['key']] ?? null;
-			if ($base !== null && in_array($line['kind'], ['receipt', 'general_income'], true)) {
-				$detail['allocatedCostCents'] = $base['allocatedCostCents'];
-				$detail['discountPercent'] = self::trim((string)$base['discountPercent']);
-				$detail['base'] = self::trim((string)$base['base']);
-				$detail['baseCents'] = $base['baseCents'];
+			foreach ($details[$i] ?? [] as $key => $value) {
+				$detail[$key] = $value;
 			}
 			$rows[] = [
 				'line_no' => $i + 1,
