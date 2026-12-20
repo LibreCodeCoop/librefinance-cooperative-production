@@ -63,11 +63,38 @@ the event is dispatched, so another app's model of the same id never
 replaces them. Being part of the module, the revenue model still reads the overrides, sector contacts and earlier
 appropriations through the module's own services.
 
-## Hours sources and settings screens
+## Hours sources
 
-`WorkHoursSource` (hours per member and client contact of a competence)
-and `SettingsContribution` (screens an app adds) can be registered already;
-the module does not use them yet.
+`WorkHoursSource` reads the hours worked per member and client contact of a
+competence. The module registers its own: `csv` (`CsvHoursSource`, the
+uploaded file of `POST /hours/{competence}/csv`, option `csv`) and `kimai`
+(`KimaiHoursSource`, `POST /hours/{competence}/kimai`, option `contracted`).
+An import of a source (`HoursImportService::import`):
+
+1. refuses a closed competence (`competence_closed`) before calling the source;
+2. calls `fetch(spaceId, competence, options)`; returned `errors` refuse the
+   whole import (`invalid_import`, 422 with the rows);
+3. refuses hours of a member that is not an active member of the competence
+   (column `member`) and negative seconds;
+4. checks that every contact of the hours and of the returned `contracts` is
+   an active LibreFinance contact (`contact_not_found`);
+5. replaces, in one transaction, the competence's hours of that source (and
+   its contracts, when `contracts` is not null) and records a batch.
+
+Hours are stored under the source id, which must have 1..8 characters
+`[a-z0-9_]` (others are not offered); the other sources' rows stay, and the
+production model reads them all. A manual contract takes precedence over a
+source's; between sources, the lowest id. The module's own sources are
+registered before the event, so another app's source of the same id never
+replaces them.
+
+## Settings screens and capabilities
+
+`SettingsContribution` names the screens an app adds (`capabilities(spaceId)`,
+ids `[a-z0-9_]`, up to 32 characters). `GET /api/spaces/{spaceId}/capabilities`
+returns, behind the module gate, the offered model ids, the hours source ids
+and each contribution's screens, sorted by id, so the pages show only what is
+installed.
 
 ## Gate
 
