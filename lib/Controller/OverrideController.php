@@ -7,9 +7,9 @@ declare(strict_types=1);
 
 namespace OCA\LibreFinanceCooperativeProduction\Controller;
 
+use DomainException;
 use OCA\LibreFinance\PublicAPI\FinanceApi;
 use OCA\LibreFinanceCooperativeProduction\ResponseDefinitions;
-use DomainException;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\OverrideService;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\ProviderRegistry;
 use OCP\AppFramework\Http;
