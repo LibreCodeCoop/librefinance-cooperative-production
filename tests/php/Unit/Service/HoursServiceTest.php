@@ -10,6 +10,7 @@ namespace OCA\LibreFinanceCooperativeProduction\Tests\Unit\Service;
 use DomainException;
 use OCA\LibreFinance\PublicAPI\FinanceApi;
 use OCA\LibreFinanceCooperativeProduction\Domain\Hours\ContractedHours;
+use OCA\LibreFinanceCooperativeProduction\Domain\Hours\ImportErrors;
 use OCA\LibreFinanceCooperativeProduction\Service\CustomerMappingService;
 use OCA\LibreFinanceCooperativeProduction\Service\HoursService;
 use OCA\LibreFinanceCooperativeProduction\Service\Kimai\KimaiClient;
@@ -260,5 +261,76 @@ final class HoursServiceTest extends DatabaseTestCase {
 		self::assertSame(['begin' => 1, 'commit' => 0, 'rollBack' => 1], $this->transactions);
 		self::assertArrayNotHasKey(self::HOURS, array_filter($this->tables));
 		self::assertArrayNotHasKey('lfcp_hour_batches', array_filter($this->tables));
+	}
+
+	/**
+	 * Pins the results of the CSV and Kimai imports (returned import, stored
+	 * rows, batches and summary), so moving the imports behind
+	 * WorkHoursSource changes nothing.
+	 */
+	public function testCsvAndKimaiImportResultsArePinned(): void {
+		$service = $this->service();
+		$csv = "member_id,customer_contact_id,date,seconds\n1," . self::EXTERNAL . ",2026-03-02,3600\n1,"
+			. self::EXTERNAL . ",2026-03-03,1800\n1," . self::INTERNAL_B . ",2026-03-04,7200\n";
+		self::assertSame(['batchId' => 1, 'competence' => self::MONTH, 'source' => 'csv', 'rowCount' => 2, 'entryCount' => 3,
+			'skippedCount' => 0, 'totalSeconds' => 12600, 'replacedRows' => 0, 'contractedCustomers' => null],
+			$service->importCsv(self::SPACE, self::MONTH, $csv, 'synthetic-manager'));
+		self::assertSame(['batchId' => 4, 'competence' => self::MONTH, 'source' => 'kimai', 'rowCount' => 2, 'entryCount' => 2,
+			'skippedCount' => 0, 'totalSeconds' => 3 * self::H, 'replacedRows' => 0, 'contractedCustomers' => 1],
+			$service->importKimai(self::SPACE, self::MONTH, true, 'synthetic-manager'));
+		self::assertSame(['batchId' => 8, 'competence' => self::MONTH, 'source' => 'csv', 'rowCount' => 2, 'entryCount' => 3,
+			'skippedCount' => 0, 'totalSeconds' => 12600, 'replacedRows' => 2, 'contractedCustomers' => null],
+			$service->importCsv(self::SPACE, self::MONTH, $csv, 'synthetic-manager'));
+		self::assertSame([
+			['space_id' => self::SPACE, 'competence' => self::MONTH, 'member_id' => 1, 'contact_id' => self::EXTERNAL,
+				'seconds' => 2 * self::H, 'entry_count' => 1, 'source' => 'kimai', 'batch_id' => 4],
+			['space_id' => self::SPACE, 'competence' => self::MONTH, 'member_id' => 1, 'contact_id' => self::INTERNAL_A,
+				'seconds' => self::H, 'entry_count' => 1, 'source' => 'kimai', 'batch_id' => 4],
+			['space_id' => self::SPACE, 'competence' => self::MONTH, 'member_id' => 1, 'contact_id' => self::EXTERNAL,
+				'seconds' => 5400, 'entry_count' => 2, 'source' => 'csv', 'batch_id' => 8],
+			['space_id' => self::SPACE, 'competence' => self::MONTH, 'member_id' => 1, 'contact_id' => self::INTERNAL_B,
+				'seconds' => 7200, 'entry_count' => 1, 'source' => 'csv', 'batch_id' => 8],
+		], array_map(static fn (array $r): array => array_diff_key($r, ['id' => true]), $this->tables[self::HOURS]));
+		$summary = $service->summary(self::SPACE, self::MONTH);
+		self::assertSame(23400, $summary['totalSeconds']);
+		// Batch IDs left out: the in-memory database does not order the latest batch first.
+		self::assertSame([['source' => 'csv', 'rowCount' => 2, 'entryCount' => 3, 'skippedCount' => 0,
+			'totalSeconds' => 12600, 'createdBy' => 'synthetic-manager', 'createdAt' => 1767225600],
+			['source' => 'kimai', 'rowCount' => 2, 'entryCount' => 2, 'skippedCount' => 0,
+				'totalSeconds' => 3 * self::H, 'createdBy' => 'synthetic-manager', 'createdAt' => 1767225600]],
+			array_map(static fn (array $b): array => array_diff_key($b, ['id' => true]), $summary['batches']));
+		self::assertSame([['memberId' => 1, 'seconds' => 23400]], $summary['members']);
+		self::assertEqualsCanonicalizing(['csv', 'csv', 'kimai', 'kimai'], array_column($summary['rows'], 'source'));
+	}
+
+	/** Pins the rejected rows of both imports. */
+	public function testCsvAndKimaiImportErrorsArePinned(): void {
+		$service = $this->service();
+		try {
+			$service->importCsv(self::SPACE, self::MONTH, "member_tax_id,customer_ref,date,seconds\n"
+				. "98765432100,unknown-ref,2026-03-02,3600\n12345678909,unknown-ref,2026-03-03,60\n", 'synthetic-manager');
+			self::fail('expected invalid_import');
+		} catch (ImportErrors $e) {
+			self::assertSame('invalid_import', $e->getMessage());
+			self::assertSame([
+				['row' => 2, 'column' => 'member_tax_id', 'code' => 'member_not_found'],
+				['row' => 2, 'column' => 'customer_ref', 'code' => 'customer_not_mapped'],
+				['row' => 3, 'column' => 'customer_ref', 'code' => 'customer_not_mapped'],
+			], $e->errors);
+		}
+		$this->timesheets[] = KimaiTimesheetMapperTest::sheet(3, 11, 100, 1000, self::H);
+		$this->timesheets[] = KimaiTimesheetMapperTest::sheet(4, 11, 100, 1000, self::H);
+		$this->timesheets[] = KimaiTimesheetMapperTest::sheet(5, 10, 300, 3000, self::H);
+		try {
+			$service->importKimai(self::SPACE, self::MONTH, true, 'synthetic-manager');
+			self::fail('expected invalid_import');
+		} catch (ImportErrors $e) {
+			self::assertSame('invalid_import', $e->getMessage());
+			self::assertSame([
+				['row' => 3, 'column' => 'user', 'code' => 'kimai_user_not_linked', 'reference' => '11'],
+				['row' => 5, 'column' => 'customer', 'code' => 'customer_not_mapped', 'reference' => '3000'],
+			], $e->errors);
+		}
+		self::assertSame([], array_filter([$this->tables[self::HOURS] ?? [], $this->tables['lfcp_hour_batches'] ?? []]));
 	}
 }
