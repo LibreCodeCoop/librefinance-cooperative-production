@@ -594,11 +594,7 @@
                         "format": "int64"
                     },
                     "source": {
-                        "type": "string",
-                        "enum": [
-                            "csv",
-                            "kimai"
-                        ]
+                        "type": "string"
                     },
                     "rowCount": {
                         "type": "integer",
@@ -649,11 +645,7 @@
                     },
                     "contractSource": {
                         "type": "string",
-                        "nullable": true,
-                        "enum": [
-                            "manual",
-                            "kimai"
-                        ]
+                        "nullable": true
                     }
                 }
             },
@@ -679,11 +671,7 @@
                         "type": "string"
                     },
                     "source": {
-                        "type": "string",
-                        "enum": [
-                            "csv",
-                            "kimai"
-                        ]
+                        "type": "string"
                     },
                     "rowCount": {
                         "type": "integer",
@@ -749,11 +737,7 @@
                         "format": "int64"
                     },
                     "source": {
-                        "type": "string",
-                        "enum": [
-                            "csv",
-                            "kimai"
-                        ]
+                        "type": "string"
                     },
                     "seconds": {
                         "type": "integer",

@@ -9,10 +9,8 @@ namespace OCA\LibreFinanceCooperativeProduction\Tests\Unit\Service\Production;
 
 use DateTime;
 use OCA\LibreFinance\PublicAPI\FinanceApi;
-use OCA\LibreFinanceCooperativeProduction\Service\CustomerMappingService;
+use OCA\LibreFinanceCooperativeProduction\Service\Hours\ActiveMembers;
 use OCA\LibreFinanceCooperativeProduction\Service\HoursService;
-use OCA\LibreFinanceCooperativeProduction\Service\Kimai\KimaiClient;
-use OCA\LibreFinanceCooperativeProduction\Service\KimaiSettingsService;
 use OCA\LibreFinanceCooperativeProduction\Service\MemberService;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\InputAssembler;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\Model\RevenueDistributionModel;
@@ -25,8 +23,6 @@ use OCA\LibreFinanceCooperativeProduction\Service\SettingsService;
 use OCA\LibreFinanceCooperativeProduction\Tests\Unit\Domain\Production\InputClassifierTest as C;
 use OCA\LibreFinanceCooperativeProduction\Tests\Unit\Service\DatabaseTestCase;
 use OCP\AppFramework\Utility\ITimeFactory;
-use OCP\Http\Client\IClientService;
-use OCP\Security\ICredentialsManager;
 
 /**
  * Assembly of one worked competence from a fake LibreFinance read API:
@@ -130,9 +126,7 @@ final class InputAssemblerTest extends DatabaseTestCase {
 		$members = new MemberService($db, $finance, $time);
 		$settings = new SettingsService($db, $finance, $time);
 		$runs = new RunRepository($db);
-		$hours = new HoursService($db, $finance, $time, $members, new CustomerMappingService($db, $finance, $time),
-			new KimaiSettingsService($db, $this->createStub(ICredentialsManager::class), $time),
-			new KimaiClient($this->createStub(IClientService::class)), $settings, $runs);
+		$hours = new HoursService($db, $finance, $time, new ActiveMembers($members), $settings, $runs);
 		$this->overrideService = new OverrideService($db, $finance, $time, $runs);
 		return (new InputAssembler($finance, $settings, $members, $hours, $runs,
 			ProviderRegistryTest::registry(new RevenueDistributionModel($finance, $settings, $this->overrideService, $members,

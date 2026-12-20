@@ -11,6 +11,7 @@ use DomainException;
 use OCA\LibreFinance\PublicAPI\FinanceApi;
 use OCA\LibreFinanceCooperativeProduction\Domain\Hours\HoursCsvParser;
 use OCA\LibreFinanceCooperativeProduction\ResponseDefinitions;
+use OCA\LibreFinanceCooperativeProduction\Service\Hours\HoursImportService;
 use OCA\LibreFinanceCooperativeProduction\Service\HoursService;
 use OCP\AppFramework\Http;
 use OCP\AppFramework\Http\Attribute\FrontpageRoute;
@@ -33,6 +34,7 @@ final class HoursController extends ModuleApiController {
 		FinanceApi $finance,
 		IUserSession $session,
 		private HoursService $hours,
+		private HoursImportService $imports,
 	) {
 		parent::__construct($appName, $request, $finance, $session);
 	}
@@ -78,7 +80,7 @@ final class HoursController extends ModuleApiController {
 	#[NoAdminRequired]
 	#[FrontpageRoute(verb: 'POST', url: '/api/spaces/{spaceId}/hours/{competence}/csv')]
 	public function importCsv(int $spaceId, string $competence, ?string $csv = null): JSONResponse {
-		return $this->gated($spaceId, fn (string $uid): array => $this->hours->importCsv($spaceId, $competence,
+		return $this->gated($spaceId, fn (string $uid): array => $this->imports->importCsv($spaceId, $competence,
 			$csv ?? $this->uploadedCsv(), $uid), 201);
 	}
 
@@ -104,7 +106,7 @@ final class HoursController extends ModuleApiController {
 	#[NoAdminRequired]
 	#[FrontpageRoute(verb: 'POST', url: '/api/spaces/{spaceId}/hours/{competence}/kimai')]
 	public function importKimai(int $spaceId, string $competence, bool $contracted = true): JSONResponse {
-		return $this->gated($spaceId, fn (string $uid): array => $this->hours->importKimai($spaceId, $competence,
+		return $this->gated($spaceId, fn (string $uid): array => $this->imports->importKimai($spaceId, $competence,
 			$contracted, $uid), 201);
 	}
 

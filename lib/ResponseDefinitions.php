@@ -94,7 +94,7 @@ namespace OCA\LibreFinanceCooperativeProduction;
  * @psalm-type LibreFinanceCooperativeProductionHoursImport = array{
  *     batchId: int,
  *     competence: string,
- *     source: 'csv'|'kimai',
+ *     source: string,
  *     rowCount: int,
  *     entryCount: int,
  *     skippedCount: int,
@@ -105,7 +105,7 @@ namespace OCA\LibreFinanceCooperativeProduction;
  *
  * @psalm-type LibreFinanceCooperativeProductionHoursBatch = array{
  *     id: int,
- *     source: 'csv'|'kimai',
+ *     source: string,
  *     rowCount: int,
  *     entryCount: int,
  *     skippedCount: int,
@@ -117,7 +117,7 @@ namespace OCA\LibreFinanceCooperativeProduction;
  * @psalm-type LibreFinanceCooperativeProductionHoursRow = array{
  *     memberId: int,
  *     contactId: int,
- *     source: 'csv'|'kimai',
+ *     source: string,
  *     seconds: int,
  *     entryCount: int,
  *     batchId: int,
@@ -132,7 +132,7 @@ namespace OCA\LibreFinanceCooperativeProduction;
  *     contactId: int,
  *     seconds: int,
  *     contractedSeconds: ?int,
- *     contractSource: 'manual'|'kimai'|null,
+ *     contractSource: ?string,
  * }
  *
  * @psalm-type LibreFinanceCooperativeProductionHoursSummary = array{

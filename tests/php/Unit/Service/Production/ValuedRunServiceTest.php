@@ -17,10 +17,8 @@ use OCA\LibreFinanceCooperativeProduction\PublicAPI\ProductionContext;
 use OCA\LibreFinanceCooperativeProduction\PublicAPI\ProductionInput;
 use OCA\LibreFinanceCooperativeProduction\PublicAPI\ProductionModel;
 use OCA\LibreFinanceCooperativeProduction\PublicAPI\ProductionOutcome;
-use OCA\LibreFinanceCooperativeProduction\Service\CustomerMappingService;
+use OCA\LibreFinanceCooperativeProduction\Service\Hours\ActiveMembers;
 use OCA\LibreFinanceCooperativeProduction\Service\HoursService;
-use OCA\LibreFinanceCooperativeProduction\Service\Kimai\KimaiClient;
-use OCA\LibreFinanceCooperativeProduction\Service\KimaiSettingsService;
 use OCA\LibreFinanceCooperativeProduction\Service\MemberService;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\InputAssembler;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\Model\RevenueDistributionModel;
@@ -34,8 +32,6 @@ use OCA\LibreFinanceCooperativeProduction\Service\SettingsService;
 use OCA\LibreFinanceCooperativeProduction\Tests\Unit\Domain\Production\ValuedEntriesTest;
 use OCA\LibreFinanceCooperativeProduction\Tests\Unit\Service\DatabaseTestCase;
 use OCP\AppFramework\Utility\ITimeFactory;
-use OCP\Http\Client\IClientService;
-use OCP\Security\ICredentialsManager;
 
 /**
  * Runs of a workspace with the production model valued_entries: production =
@@ -97,9 +93,7 @@ final class ValuedRunServiceTest extends DatabaseTestCase {
 		$members = new MemberService($db, $finance, $time);
 		$settings = new SettingsService($db, $finance, $time);
 		$this->repository = new RunRepository($db);
-		$hours = new HoursService($db, $finance, $time, $members, new CustomerMappingService($db, $finance, $time),
-			new KimaiSettingsService($db, $this->createStub(ICredentialsManager::class), $time),
-			new KimaiClient($this->createStub(IClientService::class)), $settings, $this->repository);
+		$hours = new HoursService($db, $finance, $time, new ActiveMembers($members), $settings, $this->repository);
 		$overrides = new OverrideService($db, $finance, $time, $this->repository);
 		$this->entries = new ProductionEntryService($db, $finance, $time, $settings, $this->repository);
 		$revenue = new RevenueDistributionModel($finance, $settings, $overrides, $members, $hours, $this->repository,

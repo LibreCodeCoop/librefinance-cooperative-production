@@ -12,8 +12,9 @@ namespace OCA\LibreFinanceCooperativeProduction\Domain\Hours;
  * (lfcp_contracted_hours). No I/O.
  *
  * A customer can have one contract per source: `manual` (entered by a
- * manager) and `kimai` (derived at the Kimai import, {@see LegacyHoursRules::contracts}).
- * The manual one takes precedence; the Kimai one is kept underneath, so
+ * manager) and one per hours source that derives contracts, such as `kimai`
+ * ({@see LegacyHoursRules::contracts}). The manual one takes precedence (then
+ * the source with the lowest id); the others are kept underneath, so
  * clearing the manual contract brings the Kimai one back without a new import.
  */
 final class ContractedHours {
@@ -31,14 +32,16 @@ final class ContractedHours {
 	 * Effective contract per contact.
 	 *
 	 * @param list<array<string, mixed>> $rows stored rows with contact_id, source and seconds
-	 * @return array<int, array{seconds: int, source: 'manual'|'kimai'}> contact ID → contract, ordered by contact ID
+	 * @return array<int, array{seconds: int, source: string}> contact ID → contract, ordered by contact ID
 	 */
 	public static function effective(array $rows): array {
 		$effective = [];
 		foreach ($rows as $row) {
 			$contactId = (int)$row['contact_id'];
-			$source = (string)$row['source'] === self::KIMAI ? self::KIMAI : self::MANUAL;
-			if (isset($effective[$contactId]) && $effective[$contactId]['source'] === self::MANUAL) {
+			$source = (string)$row['source'];
+			$current = $effective[$contactId]['source'] ?? null;
+			if ($current !== null && ($current === self::MANUAL
+				|| ($source !== self::MANUAL && strcmp($source, $current) >= 0))) {
 				continue;
 			}
 			$effective[$contactId] = ['seconds' => (int)$row['seconds'], 'source' => $source];
