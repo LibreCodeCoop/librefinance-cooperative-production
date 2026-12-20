@@ -8,6 +8,7 @@ declare(strict_types=1);
 namespace OCA\LibreFinanceCooperativeProduction\Service\Hours;
 
 use DomainException;
+use OCA\LibreFinanceCooperativeProduction\Domain\Hours\Duration;
 use OCA\LibreFinanceCooperativeProduction\Domain\Hours\ImportErrors;
 use OCA\LibreFinanceCooperativeProduction\Domain\Member\Competence;
 use OCA\LibreFinanceCooperativeProduction\ResponseDefinitions;
@@ -53,7 +54,8 @@ final class HoursImportService {
 		}
 		$result = $source->fetch($spaceId, $competence, $options);
 		ImportErrors::throwIfAny($result['errors']);
-		// Whatever the source checked: only active members of the competence get hours.
+		// Whatever the source checked: only active members of the competence get hours, and each
+		// entry stays within the bound of one entry of the module's own sources.
 		$members = $this->members->of($spaceId, $competence);
 		$errors = [];
 		foreach ($result['hours'] as $h) {
@@ -61,7 +63,7 @@ final class HoursImportService {
 				$errors[] = ['row' => $h['row'], 'column' => 'member', 'code' => 'member_not_found', 'reference' => (string)$h['memberId']];
 			} elseif (!$members[$h['memberId']]['active']) {
 				$errors[] = ['row' => $h['row'], 'column' => 'member', 'code' => 'member_inactive', 'reference' => (string)$h['memberId']];
-			} elseif ($h['seconds'] < 0) {
+			} elseif ($h['seconds'] < 0 || $h['seconds'] > Duration::MAX_SECONDS) {
 				$errors[] = ['row' => $h['row'], 'column' => 'seconds', 'code' => 'invalid_seconds'];
 			}
 		}

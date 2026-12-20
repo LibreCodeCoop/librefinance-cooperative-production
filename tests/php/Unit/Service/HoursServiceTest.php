@@ -10,6 +10,7 @@ namespace OCA\LibreFinanceCooperativeProduction\Tests\Unit\Service;
 use DomainException;
 use OCA\LibreFinance\PublicAPI\FinanceApi;
 use OCA\LibreFinanceCooperativeProduction\Domain\Hours\ContractedHours;
+use OCA\LibreFinanceCooperativeProduction\Domain\Hours\Duration;
 use OCA\LibreFinanceCooperativeProduction\Domain\Hours\ImportErrors;
 use OCA\LibreFinanceCooperativeProduction\PublicAPI\WorkHoursSource;
 use OCA\LibreFinanceCooperativeProduction\Service\CustomerMappingService;
@@ -382,6 +383,15 @@ final class HoursServiceTest extends DatabaseTestCase {
 			self::fail('expected invalid_import');
 		} catch (ImportErrors $e) {
 			self::assertSame([['row' => 7, 'column' => 'member', 'code' => 'member_not_found', 'reference' => '99']], $e->errors);
+		}
+		$this->foreignHours = [['row' => 7, 'memberId' => 1, 'contactId' => self::EXTERNAL, 'seconds' => -1, 'contactColumn' => 'client'],
+			['row' => 8, 'memberId' => 1, 'contactId' => self::EXTERNAL, 'seconds' => Duration::MAX_SECONDS + 1, 'contactColumn' => 'client']];
+		try {
+			$this->imports->import(self::SPACE, self::MONTH, 'synth', [], 'synthetic-manager');
+			self::fail('expected invalid_import');
+		} catch (ImportErrors $e) {
+			self::assertSame([['row' => 7, 'column' => 'seconds', 'code' => 'invalid_seconds'],
+				['row' => 8, 'column' => 'seconds', 'code' => 'invalid_seconds']], $e->errors);
 		}
 		$this->foreignHours = [['row' => 7, 'memberId' => 1, 'contactId' => self::EXTERNAL, 'seconds' => 60, 'contactColumn' => 'client'],
 			['row' => 8, 'memberId' => 1, 'contactId' => self::EXTERNAL, 'seconds' => 40, 'contactColumn' => 'client']];

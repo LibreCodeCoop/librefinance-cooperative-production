@@ -75,7 +75,8 @@ An import of a source (`HoursImportService::import`):
 2. calls `fetch(spaceId, competence, options)`; returned `errors` refuse the
    whole import (`invalid_import`, 422 with the rows);
 3. refuses hours of a member that is not an active member of the competence
-   (column `member`) and negative seconds;
+   (column `member`) and entries with negative seconds or more than one
+   entry's bound (`invalid_seconds`);
 4. checks that every contact of the hours and of the returned `contracts` is
    an active LibreFinance contact (`contact_not_found`);
 5. replaces, in one transaction, the competence's hours of that source (and
