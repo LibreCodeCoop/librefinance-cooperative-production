@@ -95,6 +95,16 @@ final class ProviderRegistryTest extends TestCase {
 		self::assertNull($registry->model('future_model'));
 	}
 
+	public function testTheModulesOwnModelsWinOverAnotherAppsOfTheSameId(): void {
+		$valued = new ValuedEntriesModel((new \ReflectionClass(ProductionEntryService::class))->newInstanceWithoutConstructor());
+		$revenue = (new \ReflectionClass(RevenueDistributionModel::class))->newInstanceWithoutConstructor();
+		$foreign = self::model('revenue_distribution');
+		$registry = new ProviderRegistry(self::dispatcher([$foreign, self::model('valued_entries')]),
+			new ProductionProvidersListener($revenue, $valued));
+		self::assertSame($revenue, $registry->model('revenue_distribution'));
+		self::assertSame($valued, $registry->model('valued_entries'));
+	}
+
 	public function testTheAppRegistersItsOwnModels(): void {
 		$revenue = (new \ReflectionClass(RevenueDistributionModel::class))->newInstanceWithoutConstructor();
 		$valued = new ValuedEntriesModel((new \ReflectionClass(ProductionEntryService::class))->newInstanceWithoutConstructor());

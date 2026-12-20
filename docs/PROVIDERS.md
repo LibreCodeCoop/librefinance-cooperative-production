@@ -58,8 +58,9 @@ The module registers its own models this way: `revenue_distribution`
 (`RevenueDistributionModel`, the LibreCode kernel, see
 [CALCULATION.md](CALCULATION.md); its approval digest covers the explicit
 overrides) and `valued_entries` (`ValuedEntriesModel`, see
-[PRODUCTION-ENTRIES.md](PRODUCTION-ENTRIES.md)). Being part of the module,
-the revenue model still reads the overrides, sector contacts and earlier
+[PRODUCTION-ENTRIES.md](PRODUCTION-ENTRIES.md)). They are registered before
+the event is dispatched, so another app's model of the same id never
+replaces them. Being part of the module, the revenue model still reads the overrides, sector contacts and earlier
 appropriations through the module's own services.
 
 ## Hours sources and settings screens
