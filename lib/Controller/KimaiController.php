@@ -7,10 +7,12 @@ declare(strict_types=1);
 
 namespace OCA\LibreFinanceCooperativeProduction\Controller;
 
+use DomainException;
 use OCA\LibreFinance\PublicAPI\FinanceApi;
 use OCA\LibreFinanceCooperativeProduction\ResponseDefinitions;
 use OCA\LibreFinanceCooperativeProduction\Service\KimaiSettingsService;
 use OCA\LibreFinanceCooperativeProduction\Service\MemberService;
+use OCA\LibreFinanceCooperativeProduction\Service\Production\ProviderRegistry;
 use OCP\AppFramework\Http;
 use OCP\AppFramework\Http\Attribute\FrontpageRoute;
 use OCP\AppFramework\Http\Attribute\NoAdminRequired;
@@ -33,6 +35,7 @@ final class KimaiController extends ModuleApiController {
 		IUserSession $session,
 		private KimaiSettingsService $kimai,
 		private MemberService $members,
+		private ProviderRegistry $providers,
 	) {
 		parent::__construct($appName, $request, $finance, $session);
 	}
@@ -68,7 +71,7 @@ final class KimaiController extends ModuleApiController {
 	 * 401: Authentication required
 	 * 403: Manager role required or module disabled
 	 * 404: Workspace or module not found
-	 * 409: Concurrent first save
+	 * 409: Concurrent first save, or the Kimai connector app manages the connection
 	 * 422: Invalid base URL, user field or token, or a new base URL without a token
 	 */
 	#[OpenAPI(scope: OpenAPI::SCOPE_DEFAULT)]
@@ -76,8 +79,10 @@ final class KimaiController extends ModuleApiController {
 	#[FrontpageRoute(verb: 'PUT', url: '/api/spaces/{spaceId}/kimai')]
 	public function update(int $spaceId, string $baseUrl, string $userField = 'id',
 		#[\SensitiveParameter] ?string $token = null): JSONResponse {
-		return $this->gated($spaceId, fn (string $uid): array => $this->kimai->save($spaceId, $baseUrl, $userField,
-			$token, $uid));
+		return $this->gated($spaceId, function (string $uid) use ($spaceId, $baseUrl, $userField, $token): array {
+			$this->requireOwnKimai();
+			return $this->kimai->save($spaceId, $baseUrl, $userField, $token, $uid);
+		});
 	}
 
 	/**
@@ -110,7 +115,7 @@ final class KimaiController extends ModuleApiController {
 	 * 401: Authentication required
 	 * 403: Manager role required or module disabled
 	 * 404: Workspace, module or member not found
-	 * 409: Kimai user already linked to another member
+	 * 409: Kimai user already linked to another member, or the Kimai connector app manages the links
 	 * 422: Invalid Kimai user
 	 */
 	#[OpenAPI(scope: OpenAPI::SCOPE_DEFAULT)]
@@ -118,8 +123,16 @@ final class KimaiController extends ModuleApiController {
 	#[FrontpageRoute(verb: 'PUT', url: '/api/spaces/{spaceId}/members/{memberId}/kimai')]
 	public function link(int $spaceId, int $memberId, ?string $kimaiUser = null): JSONResponse {
 		return $this->gated($spaceId, function (string $uid) use ($spaceId, $memberId, $kimaiUser): array {
+			$this->requireOwnKimai();
 			$this->members->get($spaceId, $memberId);
 			return $this->kimai->link($spaceId, $memberId, $kimaiUser, $uid);
 		});
+	}
+
+	/** @throws DomainException kimai_managed_by_connector when the Kimai connector app owns the connection */
+	private function requireOwnKimai(): void {
+		if ($this->providers->kimaiFromConnector()) {
+			throw new DomainException('kimai_managed_by_connector');
+		}
 	}
 }

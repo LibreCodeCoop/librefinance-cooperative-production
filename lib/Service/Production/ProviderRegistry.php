@@ -12,6 +12,7 @@ use OCA\LibreFinanceCooperativeProduction\PublicAPI\ProductionModel;
 use OCA\LibreFinanceCooperativeProduction\PublicAPI\RegisterProductionProvidersEvent;
 use OCA\LibreFinanceCooperativeProduction\PublicAPI\SettingsContribution;
 use OCA\LibreFinanceCooperativeProduction\PublicAPI\WorkHoursSource;
+use OCA\LibreFinanceCooperativeProduction\Service\Hours\KimaiHoursSource;
 use OCP\EventDispatcher\IEventDispatcher;
 
 /**
@@ -21,7 +22,9 @@ use OCP\EventDispatcher\IEventDispatcher;
  * written for another ProductionModel::CONTRACT_VERSION is not offered: a
  * workspace using it blocks its runs (production_model_unavailable) instead
  * of calculating with a contract it does not know. The module's own
- * providers are registered before the event, so they keep their ids.
+ * providers are registered before the event, so they keep their ids; only
+ * its kimai hours source is registered after it, as a fallback for when the
+ * Kimai connector app is not installed.
  */
 final class ProviderRegistry {
 	private const SOURCE_ID = '/^[a-z0-9_]{1,8}$/';
@@ -72,6 +75,16 @@ final class ProviderRegistry {
 			ARRAY_FILTER_USE_BOTH);
 	}
 
+	/**
+	 * Whether the kimai hours source comes from another app (the Kimai
+	 * connector), which then owns the Kimai connection, user links and
+	 * customer mappings.
+	 */
+	public function kimaiFromConnector(): bool {
+		$source = $this->event()->hoursSources()[KimaiHoursSource::ID] ?? null;
+		return $source !== null && !$source instanceof KimaiHoursSource;
+	}
+
 	/** @return array<string, SettingsContribution> */
 	public function settingsContributions(): array {
 		return $this->event()->settingsContributions();
@@ -82,6 +95,7 @@ final class ProviderRegistry {
 			$this->event = new RegisterProductionProvidersEvent();
 			$this->own?->handle($this->event);
 			$this->dispatcher->dispatchTyped($this->event);
+			$this->own?->registerFallbacks($this->event);
 		}
 		return $this->event;
 	}

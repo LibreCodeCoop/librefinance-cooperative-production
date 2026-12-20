@@ -12,6 +12,7 @@ use OCA\LibreFinance\PublicAPI\FinanceApi;
 use OCA\LibreFinanceCooperativeProduction\Domain\Hours\ContractedHours;
 use OCA\LibreFinanceCooperativeProduction\Domain\Hours\Duration;
 use OCA\LibreFinanceCooperativeProduction\Domain\Hours\ImportErrors;
+use OCA\LibreFinanceCooperativeProduction\PublicAPI\TimeTrackerRules;
 use OCA\LibreFinanceCooperativeProduction\PublicAPI\WorkHoursSource;
 use OCA\LibreFinanceCooperativeProduction\Service\CustomerMappingService;
 use OCA\LibreFinanceCooperativeProduction\Service\Hours\ActiveMembers;
@@ -124,7 +125,7 @@ final class HoursServiceTest extends DatabaseTestCase {
 				}
 			},
 			new KimaiHoursSource($members, $mappings, new KimaiSettingsService($db, $credentials, $time),
-				new KimaiClient($clients), $settings),
+				new KimaiClient($clients), new TimeTrackerRules($settings)),
 		]), $members);
 		return $hours;
 	}

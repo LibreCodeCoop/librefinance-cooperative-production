@@ -151,7 +151,7 @@ final class ProviderRegistryTest extends TestCase {
 		$event = new RegisterProductionProvidersEvent();
 		(new ProductionProvidersListener($revenue, $valued, ...self::ownSources()))->handle($event);
 		self::assertSame(['revenue_distribution' => $revenue, 'valued_entries' => $valued], $event->models());
-		self::assertSame(['csv', 'kimai'], array_keys($event->hoursSources()));
+		self::assertSame(['csv'], array_keys($event->hoursSources()));
 		self::assertSame(['lfcp-kernel-1', 'lfcp-valued-1'], [$revenue->kernelVersion(), $valued->kernelVersion()]);
 		self::assertSame([ProductionModel::CONTRACT_VERSION, ProductionModel::CONTRACT_VERSION],
 			[$revenue->contractVersion(), $valued->contractVersion()]);
@@ -187,12 +187,27 @@ final class ProviderRegistryTest extends TestCase {
 		self::assertNull($registry->hoursSource('csv'));
 	}
 
-	public function testTheModulesOwnHoursSourcesWinOverAnotherAppsOfTheSameId(): void {
+	public function testTheModulesCsvSourceWinsAndTheConnectorsKimaiSourceReplacesTheModulesOwn(): void {
 		[$csv, $kimai] = self::ownSources();
+		$foreign = self::source('kimai');
+		$registry = new ProviderRegistry(self::dispatcher([], sources: [$foreign, self::source('csv')]),
+			self::ownListener($csv, $kimai));
+		self::assertSame(['csv' => $csv, 'kimai' => $foreign], $registry->hoursSources());
+		self::assertTrue($registry->kimaiFromConnector());
+	}
+
+	public function testWithoutAConnectorTheModulesKimaiSourceIsUsed(): void {
+		[$csv, $kimai] = self::ownSources();
+		$registry = new ProviderRegistry(self::dispatcher([], sources: [self::source('synth')]), self::ownListener($csv, $kimai));
+		self::assertSame(['csv', 'synth', 'kimai'], array_keys($registry->hoursSources()));
+		self::assertSame($kimai, $registry->hoursSource('kimai'));
+		self::assertFalse($registry->kimaiFromConnector());
+		self::assertFalse(self::withSources([])->kimaiFromConnector());
+	}
+
+	private static function ownListener(CsvHoursSource $csv, KimaiHoursSource $kimai): ProductionProvidersListener {
 		$revenue = (new \ReflectionClass(RevenueDistributionModel::class))->newInstanceWithoutConstructor();
 		$valued = new ValuedEntriesModel((new \ReflectionClass(ProductionEntryService::class))->newInstanceWithoutConstructor());
-		$registry = new ProviderRegistry(self::dispatcher([], sources: [self::source('kimai'), self::source('csv')]),
-			new ProductionProvidersListener($revenue, $valued, $csv, $kimai));
-		self::assertSame(['csv' => $csv, 'kimai' => $kimai], $registry->hoursSources());
+		return new ProductionProvidersListener($revenue, $valued, $csv, $kimai);
 	}
 }

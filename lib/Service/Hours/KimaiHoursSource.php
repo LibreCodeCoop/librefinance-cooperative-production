@@ -8,12 +8,11 @@ declare(strict_types=1);
 namespace OCA\LibreFinanceCooperativeProduction\Service\Hours;
 
 use OCA\LibreFinanceCooperativeProduction\Domain\Hours\KimaiTimesheetMapper;
-use OCA\LibreFinanceCooperativeProduction\Domain\Hours\LegacyHoursRules;
+use OCA\LibreFinanceCooperativeProduction\PublicAPI\TimeTrackerRules;
 use OCA\LibreFinanceCooperativeProduction\PublicAPI\WorkHoursSource;
 use OCA\LibreFinanceCooperativeProduction\Service\CustomerMappingService;
 use OCA\LibreFinanceCooperativeProduction\Service\Kimai\KimaiClient;
 use OCA\LibreFinanceCooperativeProduction\Service\KimaiSettingsService;
-use OCA\LibreFinanceCooperativeProduction\Service\SettingsService;
 
 /**
  * Hours from the competence's Kimai timesheets (option contracted, default
@@ -33,7 +32,7 @@ final class KimaiHoursSource implements WorkHoursSource {
 		private CustomerMappingService $mappings,
 		private KimaiSettingsService $kimai,
 		private KimaiClient $client,
-		private SettingsService $settings,
+		private TimeTrackerRules $rules,
 	) {
 	}
 
@@ -61,33 +60,21 @@ final class KimaiHoursSource implements WorkHoursSource {
 		if ($errors !== []) {
 			return ['hours' => [], 'skipped' => 0, 'contracts' => null, 'errors' => $errors];
 		}
-		// Legacy parity (LegacyHoursRules): external customers count only the
-		// hours of budgeted projects active in the month; internal ones all.
-		$internal = array_fill_keys($this->settings->settings($spaceId)->internalContactIds, true);
-		$projects = [];
-		foreach ($mapped['entries'] as $e) {
-			if (!isset($internal[$e['contactId']]) && !isset($projects[$e['projectId']])) {
-				$projects[$e['projectId']] = $this->client->project($connection['baseUrl'], $connection['token'], $e['projectId']);
-			}
-		}
-		$countable = LegacyHoursRules::countable($mapped['entries'], $internal, $projects, $competence);
+		// Which entries count and the contracts: the workspace's time tracker rules (LegacyHoursRules).
+		$base = $connection['baseUrl'];
+		$token = $connection['token'];
+		$counted = $this->rules->apply($spaceId, $competence, array_map(static function (array $e): array {
+			$e['customerId'] = $e['kimaiCustomerId'];
+			unset($e['kimaiCustomerId']);
+			return $e;
+		}, $mapped['entries']),
+			fn (int $id): array => $this->client->project($base, $token, $id),
+			fn (int $id): array => $this->client->customer($base, $token, $id), $contracted);
 		$hours = array_map(static fn (array $e): array => [
 			'row' => $e['row'], 'memberId' => $e['memberId'], 'contactId' => $e['contactId'], 'seconds' => $e['seconds'],
-			'contactColumn' => 'customer'], $countable['entries']);
-		$contracts = null;
-		if ($contracted) {
-			$projectBudgets = array_map(static fn (array $p): int => LegacyHoursRules::budget($p['timeBudget'] ?? null), $projects);
-			$customerBudgets = [];
-			foreach ($countable['entries'] as $e) {
-				if (!isset($internal[$e['contactId']]) && !isset($customerBudgets[$e['kimaiCustomerId']])) {
-					$customer = $this->client->customer($connection['baseUrl'], $connection['token'], $e['kimaiCustomerId']);
-					$customerBudgets[$e['kimaiCustomerId']] = LegacyHoursRules::budget($customer['timeBudget'] ?? null);
-				}
-			}
-			$contracts = array_filter(LegacyHoursRules::contracts($countable['entries'], $internal, $projectBudgets, $customerBudgets),
-				static fn (int $seconds): bool => $seconds > 0);
-		}
-		return ['hours' => $hours, 'skipped' => $mapped['skipped'] + $countable['dropped'], 'contracts' => $contracts,
+			'contactColumn' => 'customer'], $counted['entries']);
+		$contracts = $counted['contracts'];
+		return ['hours' => $hours, 'skipped' => $mapped['skipped'] + $counted['dropped'], 'contracts' => $contracts,
 			'errors' => []];
 	}
 }
