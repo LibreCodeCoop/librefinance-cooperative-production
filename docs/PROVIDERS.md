@@ -22,7 +22,11 @@ $context->registerEventListener(RegisterProductionProvidersEvent::class, MyProvi
 
 and in the listener call `registerModel()`, `registerHoursSource()` or
 `registerSettings()`. The module dispatches the event at most once per
-request; the first registration of an id wins.
+request; the first registration of an id wins. A model id the module owns
+(`revenue_distribution`) is accepted only from its owners: the module's own
+class and the LibreCode model app (classes under
+`OCA\LibreFinanceCoopLibreCode\`); another app's model of that id is
+ignored, and so is any anonymous class.
 
 ## Production model
 
@@ -58,10 +62,19 @@ The module registers its own models this way: `revenue_distribution`
 (`RevenueDistributionModel`, the LibreCode kernel, see
 [CALCULATION.md](CALCULATION.md); its approval digest covers the explicit
 overrides) and `valued_entries` (`ValuedEntriesModel`, see
-[PRODUCTION-ENTRIES.md](PRODUCTION-ENTRIES.md)). They are registered before
-the event is dispatched, so another app's model of the same id never
-replaces them. Being part of the module, the revenue model still reads the overrides, sector contacts and earlier
-appropriations through the module's own services.
+[PRODUCTION-ENTRIES.md](PRODUCTION-ENTRIES.md)). `valued_entries` is
+registered before the event is dispatched, so another app's model of that id
+never replaces it. `revenue_distribution` is registered after the event, only
+when the LibreCode model app (`librefinance_coop_librecode`) did not register
+it: that app's model has the same kernel version, hashes the same inputs and
+calculates the same results, so runs calculated before it was installed keep
+their hash. While the app is installed it owns the entry overrides and the
+sector contacts (copied once from the module when it is installed), and the
+module's own routes that change them (`PUT`/`DELETE /overrides`,
+`PUT`/`DELETE /settings/sector-contacts`) answer `409 librecode_managed_by_app`;
+reading them keeps working. Without the app the module's own model reads the
+overrides, sector contacts and earlier appropriations through the module's
+own services.
 
 ## Hours sources
 
@@ -110,6 +123,25 @@ through two services of `lib/PublicAPI`, always after `ProductionGate`:
   module's `kimai` source applies them (today the legacy LibreCode rules, see
   [CALCULATION.md](CALCULATION.md)). Project and customer details are read
   through the callbacks the connector passes, once each.
+
+## Model services
+
+A production model of another app reads its own inputs and checks the
+module's through these services of `lib/PublicAPI`, always after
+`ProductionGate`, and never calls `FinanceApi` itself:
+
+- `ProductionContexts::of(spaceId)`: the `ProductionContext` of a workspace
+  outside a run (the one the model gets when it calculates), for the app's
+  screens; `ProductionContext::roles()` gives the category roles of the
+  settings.
+- `ProductionRuns`: `lockWorkspace()` (the lock of the module's runs, taken
+  before a change that must not race an approval), `inApprovedRun()`,
+  `approvedRevenueMonths()` and `appropriated()` (what approved runs of other
+  competences took of each receipt), and `concurrent()` to report a lost
+  race as `concurrent_change`.
+- `ProductionRules`: `businessDays()`, `taxTablesReference()`, `shift()`,
+  `taxIdDigits()` and `memberDeductions()`, the rules the module's own
+  revenue model uses.
 
 ## Settings screens and capabilities
 
