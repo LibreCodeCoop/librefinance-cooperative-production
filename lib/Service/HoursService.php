@@ -11,14 +11,10 @@ use DomainException;
 use OCA\LibreFinance\PublicAPI\FinanceApi;
 use OCA\LibreFinanceCooperativeProduction\AppInfo\Application;
 use OCA\LibreFinanceCooperativeProduction\Domain\Hours\ContractedHours;
-use OCA\LibreFinanceCooperativeProduction\Domain\Hours\HoursCsvParser;
 use OCA\LibreFinanceCooperativeProduction\Domain\Hours\ImportErrors;
-use OCA\LibreFinanceCooperativeProduction\Domain\Hours\KimaiTimesheetMapper;
-use OCA\LibreFinanceCooperativeProduction\Domain\Hours\LegacyHoursRules;
 use OCA\LibreFinanceCooperativeProduction\Domain\Member\Competence;
-use OCA\LibreFinanceCooperativeProduction\Domain\Member\TaxId;
 use OCA\LibreFinanceCooperativeProduction\ResponseDefinitions;
-use OCA\LibreFinanceCooperativeProduction\Service\Kimai\KimaiClient;
+use OCA\LibreFinanceCooperativeProduction\Service\Hours\ActiveMembers;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\RunRepository;
 use OCP\AppFramework\Utility\ITimeFactory;
 use OCP\DB\Exception as DbException;
@@ -33,14 +29,14 @@ use Throwable;
  * module gate first.
  *
  * An import replaces, atomically, every row of its competence from the same
- * source (csv or kimai); rows of the other source stay. Every row is validated
- * before anything is written: one error refuses the whole competence.
+ * source (a WorkHoursSource id: csv, kimai or another app's); rows of the
+ * other sources stay. Every row is validated before anything is written: one
+ * error refuses the whole competence ({@see Hours\HoursImportService}).
  *
  * @psalm-import-type LibreFinanceCooperativeProductionHoursImport from ResponseDefinitions
  * @psalm-import-type LibreFinanceCooperativeProductionHoursSummary from ResponseDefinitions
  */
 final class HoursService {
-	public const SOURCES = ['csv', 'kimai'];
 	public const MAX_CONTRACTS = 500;
 	private const HOURS = 'lfcp_work_hours';
 	private const BATCHES = 'lfcp_hour_batches';
@@ -50,10 +46,7 @@ final class HoursService {
 		private IDBConnection $db,
 		private FinanceApi $finance,
 		private ITimeFactory $time,
-		private MemberService $members,
-		private CustomerMappingService $mappings,
-		private KimaiSettingsService $kimai,
-		private KimaiClient $client,
+		private ActiveMembers $members,
 		private SettingsService $settings,
 		private RunRepository $runs,
 	) {
@@ -68,99 +61,23 @@ final class HoursService {
 		return $this->runs->isApproved($spaceId, $competence);
 	}
 
-	/** @return LibreFinanceCooperativeProductionHoursImport */
-	public function importCsv(int $spaceId, string $competence, string $csv, string $uid): array {
-		$competence = Competence::parse($competence);
-		$this->requireOpen($spaceId, $competence);
-		$entries = HoursCsvParser::parse($csv, $competence);
-		$members = $this->activeMembers($spaceId, $competence);
-		$byTax = [];
-		foreach ($members as $id => $m) {
-			$byTax[$m['taxId']] = $id;
-		}
-		$customerRefs = $this->mappings->contactsByExternal($spaceId, 'csv');
-		$errors = [];
-		$resolved = [];
-		foreach ($entries as $e) {
-			$memberId = $e['memberId'] ?? ($e['memberTaxId'] !== null ? ($byTax[$e['memberTaxId']] ?? null) : null);
-			$column = $e['memberId'] !== null ? 'member_id' : 'member_tax_id';
-			if ($memberId === null || !isset($members[$memberId])) {
-				$errors[] = ['row' => $e['row'], 'column' => $column, 'code' => 'member_not_found'];
-			} elseif (!$members[$memberId]['active']) {
-				$errors[] = ['row' => $e['row'], 'column' => $column, 'code' => 'member_inactive'];
-			}
-			$contactId = $e['contactId'] ?? ($e['customerRef'] !== null ? ($customerRefs[$e['customerRef']] ?? null) : null);
-			if ($contactId === null) {
-				$errors[] = ['row' => $e['row'], 'column' => 'customer_ref', 'code' => 'customer_not_mapped'];
-			}
-			$resolved[] = ['row' => $e['row'], 'memberId' => (int)$memberId, 'contactId' => (int)$contactId,
-				'seconds' => $e['seconds'], 'contactColumn' => $e['contactId'] !== null ? 'customer_contact_id' : 'customer_ref'];
-		}
-		ImportErrors::throwIfAny($errors);
-		$this->requireContacts($spaceId, $resolved);
-		return $this->store($spaceId, $competence, 'csv', $resolved, 0, $uid);
-	}
-
 	/**
-	 * Fetch the competence's timesheets from Kimai and replace its Kimai rows.
-	 * As the legacy ETL, entries of external customers on projects without a
-	 * time budget or inactive in the month are skipped (counted in
-	 * skippedCount). With $contracted, the contracted hours of the imported
-	 * external customers are derived per project from the Kimai time budgets
-	 * and worked time ({@see LegacyHoursRules::contracts}) and replace the
-	 * competence's Kimai contracts; a manual contract of the same customer
-	 * takes precedence ({@see ContractedHours}). Kimai's budgetType is
-	 * ignored, as in the legacy.
+	 * Replace the competence's hours (and, with $contracts, contracts) of a
+	 * source with what an import read ({@see Hours\HoursImportService}): each
+	 * distinct customer and each contract's customer must be an active
+	 * contact of the workspace.
 	 *
+	 * @param list<array{row: int, memberId: int, contactId: int, seconds: int, contactColumn: string}> $entries
+	 * @param array<int, int>|null $contracts contact ID → contracted seconds of the source, or null to keep them
 	 * @return LibreFinanceCooperativeProductionHoursImport
 	 */
-	public function importKimai(int $spaceId, string $competence, bool $contracted, string $uid): array {
-		$competence = Competence::parse($competence);
-		$this->requireOpen($spaceId, $competence);
-		$connection = $this->kimai->connection($spaceId);
-		$members = $this->activeMembers($spaceId, $competence);
-		$timesheets = $this->client->timesheets($connection['baseUrl'], $connection['token'], $competence);
-		$mapped = KimaiTimesheetMapper::map($timesheets, $competence, $connection['userField'],
-			$this->kimai->memberByKimaiUser($spaceId), $this->mappings->contactsByExternal($spaceId, 'kimai'));
-		$errors = [];
-		foreach ($mapped['entries'] as $e) {
-			if (!isset($members[$e['memberId']])) {
-				$errors[] = ['row' => $e['row'], 'column' => 'user', 'code' => 'member_not_found', 'reference' => (string)$e['memberId']];
-			} elseif (!$members[$e['memberId']]['active']) {
-				$errors[] = ['row' => $e['row'], 'column' => 'user', 'code' => 'member_inactive', 'reference' => (string)$e['memberId']];
-			}
-		}
-		ImportErrors::throwIfAny(array_values(array_intersect_key($errors,
-			array_unique(array_map(static fn (array $e): string => $e['code'] . $e['reference'], $errors)))));
-		// Legacy parity (LegacyHoursRules): external customers count only the
-		// hours of budgeted projects active in the month; internal ones all.
-		$internal = $this->internalContacts($spaceId);
-		$projects = [];
-		foreach ($mapped['entries'] as $e) {
-			if (!isset($internal[$e['contactId']]) && !isset($projects[$e['projectId']])) {
-				$projects[$e['projectId']] = $this->client->project($connection['baseUrl'], $connection['token'], $e['projectId']);
-			}
-		}
-		$countable = LegacyHoursRules::countable($mapped['entries'], $internal, $projects, $competence);
-		$entries = array_map(static fn (array $e): array => [
-			'row' => $e['row'], 'memberId' => $e['memberId'], 'contactId' => $e['contactId'], 'seconds' => $e['seconds'],
-			'contactColumn' => 'customer'], $countable['entries']);
+	public function replaceSource(int $spaceId, string $competence, string $source, array $entries, int $skipped,
+		?array $contracts, string $uid): array {
 		$this->requireContacts($spaceId, $entries);
-		$contracts = null;
-		if ($contracted) {
-			$projectBudgets = array_map(static fn (array $p): int => LegacyHoursRules::budget($p['timeBudget'] ?? null), $projects);
-			$customerBudgets = [];
-			foreach ($countable['entries'] as $e) {
-				if (!isset($internal[$e['contactId']]) && !isset($customerBudgets[$e['kimaiCustomerId']])) {
-					$customer = $this->client->customer($connection['baseUrl'], $connection['token'], $e['kimaiCustomerId']);
-					$customerBudgets[$e['kimaiCustomerId']] = LegacyHoursRules::budget($customer['timeBudget'] ?? null);
-				}
-			}
-			$contracts = array_filter(LegacyHoursRules::contracts($countable['entries'], $internal, $projectBudgets, $customerBudgets),
-				static fn (int $seconds): bool => $seconds > 0);
+		if ($contracts !== null) {
+			$this->requireContractContacts($spaceId, $entries, $contracts);
 		}
-		return $this->store($spaceId, $competence, 'kimai', $entries, $mapped['skipped'] + $countable['dropped'], $uid,
-			$contracts);
+		return $this->store($spaceId, $competence, $source, $entries, $skipped, $uid, $contracts);
 	}
 
 	/**
@@ -233,7 +150,7 @@ final class HoursService {
 			$total += $seconds;
 			$perMember[$memberId] = ($perMember[$memberId] ?? 0) + $seconds;
 			$perCustomer[$contactId] = ($perCustomer[$contactId] ?? 0) + $seconds;
-			$out[] = ['memberId' => $memberId, 'contactId' => $contactId, 'source' => self::sourceOf((string)$r['source']),
+			$out[] = ['memberId' => $memberId, 'contactId' => $contactId, 'source' => (string)$r['source'],
 				'seconds' => $seconds, 'entryCount' => (int)$r['entry_count'], 'batchId' => (int)$r['batch_id']];
 		}
 		ksort($perMember);
@@ -274,7 +191,7 @@ final class HoursService {
 	 */
 	public function kernelWork(int $spaceId, string $competence): array {
 		$competence = Competence::parse($competence);
-		$members = $this->activeMembers($spaceId, $competence);
+		$members = $this->members->of($spaceId, $competence);
 		$rows = $this->hourRows($spaceId, $competence);
 		$byContact = [];
 		foreach ($rows as $r) {
@@ -295,27 +212,11 @@ final class HoursService {
 		return array_values($work);
 	}
 
-	private function requireOpen(int $spaceId, string $competence): void {
+	/** @throws DomainException competence_closed */
+	public function requireOpen(int $spaceId, string $competence): void {
 		if ($this->isCompetenceClosed($spaceId, $competence)) {
 			throw new DomainException('competence_closed');
 		}
-	}
-
-	/**
-	 * Members of the workspace with their terms valid in the competence.
-	 *
-	 * @return array<int, array{taxId: string, active: bool, weight: string}>
-	 */
-	private function activeMembers(int $spaceId, string $competence): array {
-		$members = [];
-		foreach ($this->members->list($spaceId, $competence)['members'] as $entry) {
-			$members[$entry['member']['id']] = [
-				'taxId' => TaxId::parse($entry['member']['taxId'])->digits,
-				'active' => $entry['active'],
-				'weight' => $entry['version']['weight'] ?? '1',
-			];
-		}
-		return $members;
 	}
 
 	/**
@@ -340,6 +241,32 @@ final class HoursService {
 				}
 				$errors[] = ['row' => $e['row'], 'column' => $e['contactColumn'], 'code' => 'contact_not_found',
 					'reference' => (string)$e['contactId']];
+			}
+		}
+		ImportErrors::throwIfAny($errors);
+	}
+
+	/**
+	 * A source's contract of a customer without hours in the import must
+	 * also name an active contact (row 0: no entry of the source).
+	 *
+	 * @param list<array{row: int, memberId: int, contactId: int, seconds: int, contactColumn: string}> $entries
+	 * @param array<int, int> $contracts
+	 */
+	private function requireContractContacts(int $spaceId, array $entries, array $contracts): void {
+		$known = array_fill_keys(array_column($entries, 'contactId'), true);
+		$errors = [];
+		foreach ($contracts as $contactId => $seconds) {
+			if (isset($known[$contactId])) {
+				continue;
+			}
+			try {
+				$this->finance->requireActiveContact($spaceId, Application::APP_ID, $contactId);
+			} catch (DomainException $ex) {
+				if ($ex->getMessage() !== 'contact_not_found') {
+					throw $ex;
+				}
+				$errors[] = ['row' => 0, 'column' => 'contract', 'code' => 'contact_not_found', 'reference' => (string)$contactId];
 			}
 		}
 		ImportErrors::throwIfAny($errors);
@@ -413,7 +340,7 @@ final class HoursService {
 		return [
 			'batchId' => $batchId,
 			'competence' => $competence,
-			'source' => self::sourceOf($source),
+			'source' => $source,
 			'rowCount' => count($aggregate),
 			'entryCount' => count($entries),
 			'skippedCount' => $skipped,
@@ -466,7 +393,7 @@ final class HoursService {
 		return $q->executeQuery()->fetchAllAssociative();
 	}
 
-	/** @return array<int, array{seconds: int, source: 'manual'|'kimai'}> contact ID → effective contract */
+	/** @return array<int, array{seconds: int, source: string}> contact ID → effective contract */
 	private function contractRows(int $spaceId, string $competence): array {
 		$q = $this->db->getQueryBuilder();
 		$q->select('*')->from(self::CONTRACTED)
@@ -475,31 +402,32 @@ final class HoursService {
 		return ContractedHours::effective($q->executeQuery()->fetchAllAssociative());
 	}
 
-	/** @return list<array{id: int, source: 'csv'|'kimai', rowCount: int, entryCount: int, skippedCount: int, totalSeconds: int, createdBy: string, createdAt: int}> */
+	/**
+	 * The latest batch of each source of the competence, by source.
+	 *
+	 * @return list<array{id: int, source: string, rowCount: int, entryCount: int, skippedCount: int, totalSeconds: int, createdBy: string, createdAt: int}>
+	 */
 	private function currentBatches(int $spaceId, string $competence): array {
-		$batches = [];
-		foreach (self::SOURCES as $source) {
-			$q = $this->db->getQueryBuilder();
-			$q->select('*')->from(self::BATCHES)
-				->where($q->expr()->eq('space_id', $q->createNamedParameter($spaceId, IQueryBuilder::PARAM_INT)))
-				->andWhere($q->expr()->eq('competence', $q->createNamedParameter($competence)))
-				->andWhere($q->expr()->eq('source', $q->createNamedParameter($source)))
-				->orderBy('id', 'DESC')
-				->setMaxResults(1);
-			$r = $q->executeQuery()->fetchAssociative();
-			if ($r !== false) {
-				$batches[] = ['id' => (int)$r['id'], 'source' => self::sourceOf((string)$r['source']),
-					'rowCount' => (int)$r['row_count'], 'entryCount' => (int)$r['entry_count'],
-					'skippedCount' => (int)$r['skipped_count'], 'totalSeconds' => (int)$r['total_seconds'],
-					'createdBy' => (string)$r['created_by'], 'createdAt' => (int)$r['created_at']];
+		$q = $this->db->getQueryBuilder();
+		$q->select('*')->from(self::BATCHES)
+			->where($q->expr()->eq('space_id', $q->createNamedParameter($spaceId, IQueryBuilder::PARAM_INT)))
+			->andWhere($q->expr()->eq('competence', $q->createNamedParameter($competence)));
+		$latest = [];
+		foreach ($q->executeQuery()->fetchAllAssociative() as $r) {
+			$source = (string)$r['source'];
+			if (!isset($latest[$source]) || (int)$r['id'] > (int)$latest[$source]['id']) {
+				$latest[$source] = $r;
 			}
 		}
+		ksort($latest, SORT_STRING);
+		$batches = [];
+		foreach ($latest as $r) {
+			$batches[] = ['id' => (int)$r['id'], 'source' => (string)$r['source'],
+				'rowCount' => (int)$r['row_count'], 'entryCount' => (int)$r['entry_count'],
+				'skippedCount' => (int)$r['skipped_count'], 'totalSeconds' => (int)$r['total_seconds'],
+				'createdBy' => (string)$r['created_by'], 'createdAt' => (int)$r['created_at']];
+		}
 		return $batches;
-	}
-
-	/** @return 'csv'|'kimai' */
-	private static function sourceOf(string $source): string {
-		return $source === 'kimai' ? 'kimai' : 'csv';
 	}
 
 	/** @return array<int, true> */

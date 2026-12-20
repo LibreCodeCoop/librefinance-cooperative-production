@@ -20,9 +20,12 @@ use OCP\EventDispatcher\IEventDispatcher;
  * use (the container shares this service within a request). A model
  * written for another ProductionModel::CONTRACT_VERSION is not offered: a
  * workspace using it blocks its runs (production_model_unavailable) instead
- * of calculating with a contract it does not know.
+ * of calculating with a contract it does not know. The module's own
+ * providers are registered before the event, so they keep their ids.
  */
 final class ProviderRegistry {
+	private const SOURCE_ID = '/^[a-z0-9_]{1,8}$/';
+
 	private ?RegisterProductionProvidersEvent $event = null;
 
 	/**
@@ -40,9 +43,33 @@ final class ProviderRegistry {
 		return $model !== null && $model->contractVersion() === ProductionModel::CONTRACT_VERSION ? $model : null;
 	}
 
-	/** @return array<string, WorkHoursSource> */
+	/**
+	 * The ids of the models offered (registered for this contract version), sorted.
+	 *
+	 * @return list<string>
+	 */
+	public function modelIds(): array {
+		$ids = array_keys(array_filter($this->event()->models(),
+			static fn (ProductionModel $model): bool => $model->contractVersion() === ProductionModel::CONTRACT_VERSION));
+		sort($ids, SORT_STRING);
+		return array_map('strval', $ids);
+	}
+
+	/** An hours source, if one is registered under this id. */
+	public function hoursSource(string $id): ?WorkHoursSource {
+		return $this->hoursSources()[$id] ?? null;
+	}
+
+	/**
+	 * The hours sources whose id can be stored with the hours (1..8
+	 * characters [a-z0-9_]); others are not offered.
+	 *
+	 * @return array<string, WorkHoursSource>
+	 */
 	public function hoursSources(): array {
-		return $this->event()->hoursSources();
+		return array_filter($this->event()->hoursSources(),
+			static fn (WorkHoursSource $source, string $id): bool => preg_match(self::SOURCE_ID, $id) === 1,
+			ARRAY_FILTER_USE_BOTH);
 	}
 
 	/** @return array<string, SettingsContribution> */

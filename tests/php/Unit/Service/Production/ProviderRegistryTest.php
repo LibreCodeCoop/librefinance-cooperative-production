@@ -13,6 +13,10 @@ use OCA\LibreFinanceCooperativeProduction\PublicAPI\ProductionInput;
 use OCA\LibreFinanceCooperativeProduction\PublicAPI\ProductionModel;
 use OCA\LibreFinanceCooperativeProduction\PublicAPI\ProductionOutcome;
 use OCA\LibreFinanceCooperativeProduction\PublicAPI\RegisterProductionProvidersEvent;
+use OCA\LibreFinanceCooperativeProduction\PublicAPI\SettingsContribution;
+use OCA\LibreFinanceCooperativeProduction\PublicAPI\WorkHoursSource;
+use OCA\LibreFinanceCooperativeProduction\Service\Hours\CsvHoursSource;
+use OCA\LibreFinanceCooperativeProduction\Service\Hours\KimaiHoursSource;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\Model\RevenueDistributionModel;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\Model\ValuedEntriesModel;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\ProductionEntryService;
@@ -24,14 +28,44 @@ use PHPUnit\Framework\TestCase;
 final class ProviderRegistryTest extends TestCase {
 	/** A registry whose event registers these models (test double of the dispatcher). */
 	public static function registry(ProductionModel ...$models): ProviderRegistry {
-		return new ProviderRegistry(self::dispatcher($models));
+		return new ProviderRegistry(self::dispatcher(array_values($models)));
 	}
 
-	/** @param list<ProductionModel> $models */
-	private static function dispatcher(array $models, int &$dispatched = 0): IEventDispatcher {
-		return new class($models, $dispatched) implements IEventDispatcher {
-			/** @param list<ProductionModel> $models */
-			public function __construct(private array $models, private int &$dispatched) {
+	/**
+	 * A registry whose event registers these hours sources.
+	 *
+	 * @param list<WorkHoursSource> $sources
+	 */
+	public static function withSources(array $sources): ProviderRegistry {
+		return new ProviderRegistry(self::dispatcher([], sources: $sources));
+	}
+
+	/**
+	 * A registry whose event registers these models, hours sources and settings screens.
+	 *
+	 * @param list<ProductionModel> $models
+	 * @param list<WorkHoursSource> $sources
+	 * @param list<SettingsContribution> $settings
+	 */
+	public static function withProviders(array $models, array $sources, array $settings): ProviderRegistry {
+		return new ProviderRegistry(self::dispatcher($models, sources: $sources, settings: $settings));
+	}
+
+	/**
+	 * @param list<ProductionModel> $models
+	 * @param list<WorkHoursSource> $sources
+	 * @param list<SettingsContribution> $settings
+	 */
+	private static function dispatcher(array $models, int &$dispatched = 0, array $sources = [],
+		array $settings = []): IEventDispatcher {
+		return new class($models, $dispatched, $sources, $settings) implements IEventDispatcher {
+			/**
+			 * @param list<ProductionModel> $models
+			 * @param list<WorkHoursSource> $sources
+			 * @param list<SettingsContribution> $settings
+			 */
+			public function __construct(private array $models, private int &$dispatched, private array $sources,
+				private array $settings) {
 			}
 
 			public function dispatchTyped(Event $event): void {
@@ -40,12 +74,18 @@ final class ProviderRegistryTest extends TestCase {
 					foreach ($this->models as $model) {
 						$event->registerModel($model);
 					}
+					foreach ($this->sources as $source) {
+						$event->registerHoursSource($source);
+					}
+					foreach ($this->settings as $contribution) {
+						$event->registerSettings($contribution);
+					}
 				}
 			}
 		};
 	}
 
-	private static function model(string $id, int $contract = ProductionModel::CONTRACT_VERSION): ProductionModel {
+	public static function model(string $id, int $contract = ProductionModel::CONTRACT_VERSION): ProductionModel {
 		return new class($id, $contract) implements ProductionModel {
 			public function __construct(private string $id, private int $contract) {
 			}
@@ -100,7 +140,7 @@ final class ProviderRegistryTest extends TestCase {
 		$revenue = (new \ReflectionClass(RevenueDistributionModel::class))->newInstanceWithoutConstructor();
 		$foreign = self::model('revenue_distribution');
 		$registry = new ProviderRegistry(self::dispatcher([$foreign, self::model('valued_entries')]),
-			new ProductionProvidersListener($revenue, $valued));
+			new ProductionProvidersListener($revenue, $valued, ...self::ownSources()));
 		self::assertSame($revenue, $registry->model('revenue_distribution'));
 		self::assertSame($valued, $registry->model('valued_entries'));
 	}
@@ -109,10 +149,50 @@ final class ProviderRegistryTest extends TestCase {
 		$revenue = (new \ReflectionClass(RevenueDistributionModel::class))->newInstanceWithoutConstructor();
 		$valued = new ValuedEntriesModel((new \ReflectionClass(ProductionEntryService::class))->newInstanceWithoutConstructor());
 		$event = new RegisterProductionProvidersEvent();
-		(new ProductionProvidersListener($revenue, $valued))->handle($event);
+		(new ProductionProvidersListener($revenue, $valued, ...self::ownSources()))->handle($event);
 		self::assertSame(['revenue_distribution' => $revenue, 'valued_entries' => $valued], $event->models());
+		self::assertSame(['csv', 'kimai'], array_keys($event->hoursSources()));
 		self::assertSame(['lfcp-kernel-1', 'lfcp-valued-1'], [$revenue->kernelVersion(), $valued->kernelVersion()]);
 		self::assertSame([ProductionModel::CONTRACT_VERSION, ProductionModel::CONTRACT_VERSION],
 			[$revenue->contractVersion(), $valued->contractVersion()]);
+	}
+
+	/** @return array{CsvHoursSource, KimaiHoursSource} the module's own hours sources (their id needs no dependency) */
+	private static function ownSources(): array {
+		return [(new \ReflectionClass(CsvHoursSource::class))->newInstanceWithoutConstructor(),
+			(new \ReflectionClass(KimaiHoursSource::class))->newInstanceWithoutConstructor()];
+	}
+
+	public static function source(string $id): WorkHoursSource {
+		return new class($id) implements WorkHoursSource {
+			public function __construct(private string $id) {
+			}
+
+			public function id(): string {
+				return $this->id;
+			}
+
+			public function fetch(int $spaceId, string $competence, array $options): array {
+				return ['hours' => [], 'skipped' => 0, 'contracts' => null, 'errors' => []];
+			}
+		};
+	}
+
+	public function testOnlyHoursSourcesWithAStorableIdAreOffered(): void {
+		$ok = self::source('synth_8c');
+		$registry = self::withSources([$ok, self::source('too_long_9'), self::source('Bad-Id'), self::source('')]);
+		self::assertSame(['synth_8c' => $ok], $registry->hoursSources());
+		self::assertSame($ok, $registry->hoursSource('synth_8c'));
+		self::assertNull($registry->hoursSource('too_long_9'));
+		self::assertNull($registry->hoursSource('csv'));
+	}
+
+	public function testTheModulesOwnHoursSourcesWinOverAnotherAppsOfTheSameId(): void {
+		[$csv, $kimai] = self::ownSources();
+		$revenue = (new \ReflectionClass(RevenueDistributionModel::class))->newInstanceWithoutConstructor();
+		$valued = new ValuedEntriesModel((new \ReflectionClass(ProductionEntryService::class))->newInstanceWithoutConstructor());
+		$registry = new ProviderRegistry(self::dispatcher([], sources: [self::source('kimai'), self::source('csv')]),
+			new ProductionProvidersListener($revenue, $valued, $csv, $kimai));
+		self::assertSame(['csv' => $csv, 'kimai' => $kimai], $registry->hoursSources());
 	}
 }

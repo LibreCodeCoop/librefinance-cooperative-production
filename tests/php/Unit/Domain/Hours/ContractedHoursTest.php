@@ -29,6 +29,15 @@ final class ContractedHoursTest extends TestCase {
 		self::assertSame($expected, ContractedHours::effective(array_reverse($rows)));
 	}
 
+	public function testAnotherSourceRanksAfterManualThenByLowestIdInAnyRowOrder(): void {
+		$rows = [self::row(50, 'zsynth', 600), self::row(50, 'kimai', 3600), self::row(51, 'zsynth', 900),
+			self::row(52, 'zsynth', 300), self::row(52, 'manual', 1200)];
+		$expected = [50 => ['seconds' => 3600, 'source' => 'kimai'], 51 => ['seconds' => 900, 'source' => 'zsynth'],
+			52 => ['seconds' => 1200, 'source' => 'manual']];
+		self::assertSame($expected, ContractedHours::effective($rows));
+		self::assertSame($expected, ContractedHours::effective(array_reverse($rows)));
+	}
+
 	public function testClearingTheManualContractBringsTheKimaiOneBack(): void {
 		$kimai = [self::row(50, 'kimai', 90000)];
 		self::assertSame([50 => ['seconds' => 7200, 'source' => 'manual']],

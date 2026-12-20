@@ -13,10 +13,8 @@ use OCA\LibreFinance\PublicAPI\FinanceApi;
 use OCA\LibreFinanceCooperativeProduction\Domain\Settlement\AnnualFrra;
 use OCA\LibreFinanceCooperativeProduction\Domain\Settlement\MemberSettlement;
 use OCA\LibreFinanceCooperativeProduction\Domain\Settlement\SettlementInput;
-use OCA\LibreFinanceCooperativeProduction\Service\CustomerMappingService;
+use OCA\LibreFinanceCooperativeProduction\Service\Hours\ActiveMembers;
 use OCA\LibreFinanceCooperativeProduction\Service\HoursService;
-use OCA\LibreFinanceCooperativeProduction\Service\Kimai\KimaiClient;
-use OCA\LibreFinanceCooperativeProduction\Service\KimaiSettingsService;
 use OCA\LibreFinanceCooperativeProduction\Service\MemberService;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\HistoricalClosingService;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\InputAssembler;
@@ -31,8 +29,6 @@ use OCA\LibreFinanceCooperativeProduction\Service\SettingsService;
 use OCA\LibreFinanceCooperativeProduction\Tests\Unit\Domain\Production\InputClassifierTest as C;
 use OCA\LibreFinanceCooperativeProduction\Tests\Unit\Service\DatabaseTestCase;
 use OCP\AppFramework\Utility\ITimeFactory;
-use OCP\Http\Client\IClientService;
-use OCP\Security\ICredentialsManager;
 
 /**
  * Runs against an in-memory database and a fake LibreFinance read API:
@@ -145,9 +141,7 @@ final class RunServiceTest extends DatabaseTestCase {
 		$members = new MemberService($db, $finance, $time);
 		$settings = new SettingsService($db, $finance, $time);
 		$this->repository = new RunRepository($db);
-		$this->hours = new HoursService($db, $finance, $time, $members, new CustomerMappingService($db, $finance, $time),
-			new KimaiSettingsService($db, $this->createStub(ICredentialsManager::class), $time),
-			new KimaiClient($this->createStub(IClientService::class)), $settings, $this->repository);
+		$this->hours = new HoursService($db, $finance, $time, new ActiveMembers($members), $settings, $this->repository);
 		$overrides = new OverrideService($db, $finance, $time, $this->repository);
 		$assembler = new InputAssembler($finance, $settings, $members, $this->hours, $this->repository,
 			ProviderRegistryTest::registry(new RevenueDistributionModel($finance, $settings, $overrides, $members, $this->hours,
