@@ -7,6 +7,7 @@ declare(strict_types=1);
 
 namespace OCA\LibreFinanceCooperativeProduction\Tests\Unit\Service\Production;
 
+use OCA\LibreFinanceCoopLibreCode\Tests\Fixtures\LibreCodeRevenueModel;
 use OCA\LibreFinanceCooperativeProduction\Listener\ProductionProvidersListener;
 use OCA\LibreFinanceCooperativeProduction\PublicAPI\ProductionContext;
 use OCA\LibreFinanceCooperativeProduction\PublicAPI\ProductionInput;
@@ -149,12 +150,48 @@ final class ProviderRegistryTest extends TestCase {
 		$revenue = (new \ReflectionClass(RevenueDistributionModel::class))->newInstanceWithoutConstructor();
 		$valued = new ValuedEntriesModel((new \ReflectionClass(ProductionEntryService::class))->newInstanceWithoutConstructor());
 		$event = new RegisterProductionProvidersEvent();
-		(new ProductionProvidersListener($revenue, $valued, ...self::ownSources()))->handle($event);
-		self::assertSame(['revenue_distribution' => $revenue, 'valued_entries' => $valued], $event->models());
+		$listener = new ProductionProvidersListener($revenue, $valued, ...self::ownSources());
+		$listener->handle($event);
+		self::assertSame(['valued_entries' => $valued], $event->models());
 		self::assertSame(['csv'], array_keys($event->hoursSources()));
+		$listener->registerFallbacks($event);
+		self::assertSame(['valued_entries' => $valued, 'revenue_distribution' => $revenue], $event->models());
+		self::assertSame(['csv', 'kimai'], array_keys($event->hoursSources()));
 		self::assertSame(['lfcp-kernel-1', 'lfcp-valued-1'], [$revenue->kernelVersion(), $valued->kernelVersion()]);
 		self::assertSame([ProductionModel::CONTRACT_VERSION, ProductionModel::CONTRACT_VERSION],
 			[$revenue->contractVersion(), $valued->contractVersion()]);
+	}
+
+	public function testTheLibreCodeAppsRevenueModelReplacesTheModulesOwn(): void {
+		require_once dirname(__DIR__, 3) . '/Fixtures/LibreCodeRevenueModel.php';
+		$revenue = (new \ReflectionClass(RevenueDistributionModel::class))->newInstanceWithoutConstructor();
+		$valued = new ValuedEntriesModel((new \ReflectionClass(ProductionEntryService::class))->newInstanceWithoutConstructor());
+		$librecode = new LibreCodeRevenueModel();
+		// Another app's model of the id is ignored whether it registers before or after the LibreCode app's.
+		foreach ([[self::model('revenue_distribution'), $librecode], [$librecode, self::model('revenue_distribution')]] as $models) {
+			$registry = new ProviderRegistry(self::dispatcher($models),
+				new ProductionProvidersListener($revenue, $valued, ...self::ownSources()));
+			self::assertSame($librecode, $registry->model('revenue_distribution'));
+			self::assertSame($valued, $registry->model('valued_entries'));
+			self::assertTrue($registry->revenueFromApp());
+		}
+	}
+
+	public function testWithoutTheLibreCodeAppTheModulesRevenueModelIsUsed(): void {
+		$revenue = (new \ReflectionClass(RevenueDistributionModel::class))->newInstanceWithoutConstructor();
+		$valued = new ValuedEntriesModel((new \ReflectionClass(ProductionEntryService::class))->newInstanceWithoutConstructor());
+		$registry = new ProviderRegistry(self::dispatcher([self::model('revenue_distribution')]),
+			new ProductionProvidersListener($revenue, $valued, ...self::ownSources()));
+		self::assertSame($revenue, $registry->model('revenue_distribution'));
+		self::assertFalse($registry->revenueFromApp());
+		self::assertFalse(self::registry()->revenueFromApp());
+	}
+
+	public function testAnOwnedModelIdIsAcceptedOnlyFromItsOwners(): void {
+		$event = new RegisterProductionProvidersEvent(['synthetic_model' => ['OCA\\LibreFinanceCoopLibreCode\\']]);
+		$event->registerModel(self::model('synthetic_model'));
+		$event->registerModel(self::model('open_model'));
+		self::assertSame(['open_model'], array_keys($event->models()));
 	}
 
 	/** @return array{CsvHoursSource, KimaiHoursSource} the module's own hours sources (their id needs no dependency) */

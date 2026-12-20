@@ -9,6 +9,7 @@ namespace OCA\LibreFinanceCooperativeProduction\PublicAPI;
 
 use OCA\LibreFinance\PublicAPI\FinanceApi;
 use OCA\LibreFinanceCooperativeProduction\AppInfo\Application;
+use OCA\LibreFinanceCooperativeProduction\Domain\Configuration\CategoryRoles;
 use OCA\LibreFinanceCooperativeProduction\Domain\Configuration\ModuleSettings;
 use OCA\LibreFinanceCooperativeProduction\Service\HoursService;
 use OCA\LibreFinanceCooperativeProduction\Service\MemberService;
@@ -42,6 +43,11 @@ final class ProductionContext {
 
 	public function settings(): ModuleSettings {
 		return $this->settings->settings($this->spaceId);
+	}
+
+	/** The category roles of the workspace (customer costs, internal expenses, surplus, capital, deductions). */
+	public function roles(): CategoryRoles {
+		return $this->settings->roles($this->spaceId);
 	}
 
 	/**

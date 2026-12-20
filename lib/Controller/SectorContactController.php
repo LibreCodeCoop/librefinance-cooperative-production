@@ -9,6 +9,8 @@ namespace OCA\LibreFinanceCooperativeProduction\Controller;
 
 use OCA\LibreFinance\PublicAPI\FinanceApi;
 use OCA\LibreFinanceCooperativeProduction\ResponseDefinitions;
+use DomainException;
+use OCA\LibreFinanceCooperativeProduction\Service\Production\ProviderRegistry;
 use OCA\LibreFinanceCooperativeProduction\Service\SectorContactService;
 use OCP\AppFramework\Http;
 use OCP\AppFramework\Http\Attribute\FrontpageRoute;
@@ -29,6 +31,7 @@ final class SectorContactController extends ModuleApiController {
 		FinanceApi $finance,
 		IUserSession $session,
 		private SectorContactService $sectors,
+		private ProviderRegistry $providers,
 	) {
 		parent::__construct($appName, $request, $finance, $session);
 	}
@@ -64,15 +67,17 @@ final class SectorContactController extends ModuleApiController {
 	 * 401: Authentication required
 	 * 403: Manager role required or module disabled
 	 * 404: Workspace, module or contact not found
-	 * 409: Concurrent change
+	 * 409: Concurrent change, or the LibreCode app owns the sector contacts (librecode_managed_by_app)
 	 * 422: Missing or invalid list (invalid_sector_contacts), more than 1000 rows (too_many_sector_contacts), invalid tax id (invalid_tax_id) or sector (invalid_sector), or a (tax id, sector) pair repeated (duplicate_sector_contact)
 	 */
 	#[OpenAPI(scope: OpenAPI::SCOPE_DEFAULT)]
 	#[NoAdminRequired]
 	#[FrontpageRoute(verb: 'PUT', url: '/api/spaces/{spaceId}/settings/sector-contacts')]
 	public function replace(int $spaceId, ?array $sectorContacts = null): JSONResponse {
-		return $this->gated($spaceId, fn (string $uid): array => ['sectorContacts' => $this->sectors->replace($spaceId,
-			$sectorContacts, $uid)]);
+		return $this->gated($spaceId, function (string $uid) use ($spaceId, $sectorContacts): array {
+			$this->requireOwn();
+			return ['sectorContacts' => $this->sectors->replace($spaceId, $sectorContacts, $uid)];
+		});
 	}
 
 	/**
@@ -81,12 +86,13 @@ final class SectorContactController extends ModuleApiController {
 	 * @param int $spaceId Workspace identifier
 	 * @param string $taxId Tax id, punctuation and case ignored
 	 * @param string $sector Sector, surrounding spaces and case ignored
-	 * @return JSONResponse<Http::STATUS_OK, array{deleted: bool}, array{}>|JSONResponse<Http::STATUS_UNAUTHORIZED|Http::STATUS_FORBIDDEN|Http::STATUS_NOT_FOUND|Http::STATUS_UNPROCESSABLE_ENTITY, LibreFinanceCooperativeProductionError, array{}>
+	 * @return JSONResponse<Http::STATUS_OK, array{deleted: bool}, array{}>|JSONResponse<Http::STATUS_UNAUTHORIZED|Http::STATUS_FORBIDDEN|Http::STATUS_NOT_FOUND|Http::STATUS_CONFLICT|Http::STATUS_UNPROCESSABLE_ENTITY, LibreFinanceCooperativeProductionError, array{}>
 	 *
 	 * 200: Sector contact removed
 	 * 401: Authentication required
 	 * 403: Manager role required or module disabled
 	 * 404: Workspace, module or mapping not found
+	 * 409: The LibreCode app owns the sector contacts (librecode_managed_by_app)
 	 * 422: Invalid tax id or sector
 	 */
 	#[OpenAPI(scope: OpenAPI::SCOPE_DEFAULT)]
@@ -94,8 +100,16 @@ final class SectorContactController extends ModuleApiController {
 	#[FrontpageRoute(verb: 'DELETE', url: '/api/spaces/{spaceId}/settings/sector-contacts')]
 	public function delete(int $spaceId, string $taxId = '', string $sector = ''): JSONResponse {
 		return $this->gated($spaceId, function () use ($spaceId, $taxId, $sector): array {
+			$this->requireOwn();
 			$this->sectors->delete($spaceId, $taxId, $sector);
 			return ['deleted' => true];
 		});
+	}
+
+	/** @throws DomainException librecode_managed_by_app when the LibreCode app owns the sector contacts */
+	private function requireOwn(): void {
+		if ($this->providers->revenueFromApp()) {
+			throw new DomainException('librecode_managed_by_app');
+		}
 	}
 }

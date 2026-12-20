@@ -9,7 +9,9 @@ namespace OCA\LibreFinanceCooperativeProduction\Controller;
 
 use OCA\LibreFinance\PublicAPI\FinanceApi;
 use OCA\LibreFinanceCooperativeProduction\ResponseDefinitions;
+use DomainException;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\OverrideService;
+use OCA\LibreFinanceCooperativeProduction\Service\Production\ProviderRegistry;
 use OCP\AppFramework\Http;
 use OCP\AppFramework\Http\Attribute\FrontpageRoute;
 use OCP\AppFramework\Http\Attribute\NoAdminRequired;
@@ -30,6 +32,7 @@ final class OverrideController extends ModuleApiController {
 		FinanceApi $finance,
 		IUserSession $session,
 		private OverrideService $overrides,
+		private ProviderRegistry $providers,
 	) {
 		parent::__construct($appName, $request, $finance, $session);
 	}
@@ -70,7 +73,7 @@ final class OverrideController extends ModuleApiController {
 	 * 401: Authentication required
 	 * 403: Manager role required or module disabled
 	 * 404: Workspace, module or customer contact not found
-	 * 409: Concurrent change, or an approved run read the entry or has the old, new or natural month as revenue month (competence_closed)
+	 * 409: Concurrent change, an approved run read the entry or has the old, new or natural month as revenue month (competence_closed), or the LibreCode app owns the overrides (librecode_managed_by_app)
 	 * 422: Invalid kind, key, competence, discount, treatment or an empty override
 	 */
 	#[OpenAPI(scope: OpenAPI::SCOPE_DEFAULT)]
@@ -78,8 +81,12 @@ final class OverrideController extends ModuleApiController {
 	#[FrontpageRoute(verb: 'PUT', url: '/api/spaces/{spaceId}/overrides')]
 	public function save(int $spaceId, string $entityKind, string $entityKey, ?string $competence = null,
 		?string $discountPercent = null, ?string $treatment = null, ?int $customerContactId = null): JSONResponse {
-		return $this->gated($spaceId, fn (string $uid): array => $this->overrides->save($spaceId, $entityKind,
-			$entityKey, $competence, $discountPercent, $treatment, $customerContactId, $uid));
+		return $this->gated($spaceId, function (string $uid) use ($spaceId, $entityKind, $entityKey, $competence,
+			$discountPercent, $treatment, $customerContactId): array {
+			$this->requireOwn();
+			return $this->overrides->save($spaceId, $entityKind, $entityKey, $competence, $discountPercent, $treatment,
+				$customerContactId, $uid);
+		});
 	}
 
 	/**
@@ -95,7 +102,7 @@ final class OverrideController extends ModuleApiController {
 	 * 401: Authentication required
 	 * 403: Manager role required or module disabled
 	 * 404: Workspace, module or override not found
-	 * 409: An approved run read the entry or closes its month (competence_closed), or concurrent change
+	 * 409: An approved run read the entry or closes its month (competence_closed), concurrent change, or the LibreCode app owns the overrides (librecode_managed_by_app)
 	 * 422: The core read API for modules is unavailable (core_read_api_unavailable)
 	 */
 	#[OpenAPI(scope: OpenAPI::SCOPE_DEFAULT)]
@@ -103,8 +110,16 @@ final class OverrideController extends ModuleApiController {
 	#[FrontpageRoute(verb: 'DELETE', url: '/api/spaces/{spaceId}/overrides/{overrideId}')]
 	public function delete(int $spaceId, int $overrideId): JSONResponse {
 		return $this->gated($spaceId, function () use ($spaceId, $overrideId): array {
+			$this->requireOwn();
 			$this->overrides->delete($spaceId, $overrideId);
 			return ['deleted' => true];
 		});
+	}
+
+	/** @throws DomainException librecode_managed_by_app when the LibreCode app owns the overrides */
+	private function requireOwn(): void {
+		if ($this->providers->revenueFromApp()) {
+			throw new DomainException('librecode_managed_by_app');
+		}
 	}
 }

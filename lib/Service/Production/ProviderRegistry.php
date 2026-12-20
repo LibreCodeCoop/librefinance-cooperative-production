@@ -7,12 +7,14 @@ declare(strict_types=1);
 
 namespace OCA\LibreFinanceCooperativeProduction\Service\Production;
 
+use OCA\LibreFinanceCooperativeProduction\Domain\Configuration\ModuleSettings;
 use OCA\LibreFinanceCooperativeProduction\Listener\ProductionProvidersListener;
 use OCA\LibreFinanceCooperativeProduction\PublicAPI\ProductionModel;
 use OCA\LibreFinanceCooperativeProduction\PublicAPI\RegisterProductionProvidersEvent;
 use OCA\LibreFinanceCooperativeProduction\PublicAPI\SettingsContribution;
 use OCA\LibreFinanceCooperativeProduction\PublicAPI\WorkHoursSource;
 use OCA\LibreFinanceCooperativeProduction\Service\Hours\KimaiHoursSource;
+use OCA\LibreFinanceCooperativeProduction\Service\Production\Model\RevenueDistributionModel;
 use OCP\EventDispatcher\IEventDispatcher;
 
 /**
@@ -23,11 +25,15 @@ use OCP\EventDispatcher\IEventDispatcher;
  * workspace using it blocks its runs (production_model_unavailable) instead
  * of calculating with a contract it does not know. The module's own
  * providers are registered before the event, so they keep their ids; only
- * its kimai hours source is registered after it, as a fallback for when the
- * Kimai connector app is not installed.
+ * its kimai hours source and its revenue_distribution model are registered
+ * after it, as fallbacks for when the Kimai connector app or the LibreCode
+ * app is not installed. revenue_distribution is accepted only from the
+ * LibreCode app (or the module itself): another app cannot take it.
  */
 final class ProviderRegistry {
 	private const SOURCE_ID = '/^[a-z0-9_]{1,8}$/';
+	/** Namespace of the LibreCode app, the only other owner of revenue_distribution. */
+	public const LIBRECODE_NAMESPACE = 'OCA\\LibreFinanceCoopLibreCode\\';
 
 	private ?RegisterProductionProvidersEvent $event = null;
 
@@ -85,6 +91,15 @@ final class ProviderRegistry {
 		return $source !== null && !$source instanceof KimaiHoursSource;
 	}
 
+	/**
+	 * Whether the revenue_distribution model comes from the LibreCode app,
+	 * which then owns the overrides and sector contacts.
+	 */
+	public function revenueFromApp(): bool {
+		$model = $this->event()->models()[ModuleSettings::REVENUE_DISTRIBUTION] ?? null;
+		return $model !== null && str_starts_with($model::class, self::LIBRECODE_NAMESPACE);
+	}
+
 	/** @return array<string, SettingsContribution> */
 	public function settingsContributions(): array {
 		return $this->event()->settingsContributions();
@@ -92,7 +107,9 @@ final class ProviderRegistry {
 
 	private function event(): RegisterProductionProvidersEvent {
 		if ($this->event === null) {
-			$this->event = new RegisterProductionProvidersEvent();
+			$this->event = new RegisterProductionProvidersEvent([
+				ModuleSettings::REVENUE_DISTRIBUTION => [self::LIBRECODE_NAMESPACE, RevenueDistributionModel::class],
+			]);
 			$this->own?->handle($this->event);
 			$this->dispatcher->dispatchTyped($this->event);
 			$this->own?->registerFallbacks($this->event);

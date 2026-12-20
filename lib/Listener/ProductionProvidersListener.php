@@ -18,9 +18,9 @@ use OCP\EventDispatcher\IEventListener;
 /**
  * The module's own providers: the production models revenue distribution
  * and valued entries, and the hours sources csv (uploaded file) and kimai.
- * The kimai source is a fallback ({@see self::registerFallbacks()}): the
- * Kimai connector app registers its own source under that id and replaces
- * it.
+ * The revenue distribution model and the kimai source are fallbacks
+ * ({@see self::registerFallbacks()}): the LibreCode app and the Kimai
+ * connector app register their own under those ids and replace them.
  *
  * @template-implements IEventListener<RegisterProductionProvidersEvent>
  */
@@ -35,14 +35,18 @@ final class ProductionProvidersListener implements IEventListener {
 
 	public function handle(Event $event): void {
 		if ($event instanceof RegisterProductionProvidersEvent) {
-			$event->registerModel($this->revenue);
 			$event->registerModel($this->valued);
 			$event->registerHoursSource($this->csv);
 		}
 	}
 
-	/** After the other apps registered theirs: the module's kimai source, unless a connector registered one. */
+	/**
+	 * After the other apps registered theirs: the module's revenue
+	 * distribution model, unless the LibreCode app registered one, and its
+	 * kimai source, unless a connector registered one.
+	 */
 	public function registerFallbacks(RegisterProductionProvidersEvent $event): void {
+		$event->registerModel($this->revenue);
 		$event->registerHoursSource($this->kimai);
 	}
 }
