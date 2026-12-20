@@ -43,6 +43,18 @@ final class ProviderRegistry {
 		return $model !== null && $model->contractVersion() === ProductionModel::CONTRACT_VERSION ? $model : null;
 	}
 
+	/**
+	 * The ids of the models offered (registered for this contract version), sorted.
+	 *
+	 * @return list<string>
+	 */
+	public function modelIds(): array {
+		$ids = array_keys(array_filter($this->event()->models(),
+			static fn (ProductionModel $model): bool => $model->contractVersion() === ProductionModel::CONTRACT_VERSION));
+		sort($ids, SORT_STRING);
+		return array_map('strval', $ids);
+	}
+
 	/** An hours source, if one is registered under this id. */
 	public function hoursSource(string $id): ?WorkHoursSource {
 		return $this->hoursSources()[$id] ?? null;

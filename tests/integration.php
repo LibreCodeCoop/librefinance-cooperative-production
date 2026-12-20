@@ -50,6 +50,10 @@ $alphaCnpj = $checkDigits('LF' . substr($seed, 0, 6) . '0001');
 $alphaInput = strtolower(substr($alphaCnpj, 0, 2) . '.' . substr($alphaCnpj, 2, 3) . '.' . substr($alphaCnpj, 5, 3)
 	. '/' . substr($alphaCnpj, 8, 4) . '-' . substr($alphaCnpj, 12));
 
+$t->checkModule('capabilities list the module\'s own models and hours sources', $a, $app, 'GET', $base . '/capabilities', null, 200,
+	static fn (array $v): bool => ($v['models'] ?? null) === ['revenue_distribution', 'valued_entries']
+		&& ($v['hoursSources'] ?? null) === ['csv', 'kimai'] && ($v['settings'] ?? null) === []);
+$t->checkModule('capabilities of unknown workspace', $a, $app, 'GET', '/spaces/99999999/capabilities', null, 404);
 $t->checkModule('settings default to the legacy policy', $a, $app, 'GET', $base . '/settings', null, 200,
 	static fn (array $v): bool => ($v['configured'] ?? null) === false && ($v['referencePercent'] ?? null) === '25'
 		&& ($v['capMultiplier'] ?? null) === '2' && ($v['hoursPerDay'] ?? null) === 8
@@ -322,24 +326,29 @@ $t->checkModule('unknown member', $a, $app, 'GET', $base . '/members/99999999', 
 $t->checkModule('unknown workspace', $a, $app, 'GET', '/spaces/99999999/members', null, 404);
 $t->checkModule('non-member user cannot see hours', $b, $app, 'GET', $hours . '/2026-05', null, 404);
 $t->checkModule('non-member user cannot see the workspace', $b, $app, 'GET', $base . '/settings', null, 404);
+$t->checkModule('non-member user cannot see the capabilities', $b, $app, 'GET', $base . '/capabilities', null, 404);
 $t->check('grant B viewer', $a, 'POST', $base . '/members', ['uid' => $b, 'role' => 'viewer'], 200);
 $t->checkModule('viewer cannot read members', $b, $app, 'GET', $base . '/members', null, 403);
 $t->checkModule('viewer cannot read hours', $b, $app, 'GET', $hours . '/2026-05', null, 403);
 $t->checkModule('viewer cannot import hours', $b, $app, 'POST', $hours . '/2026-05/csv', ['csv' => $csv], 403);
 $t->checkModule('viewer cannot read the Kimai connection', $b, $app, 'GET', $base . '/kimai', null, 403);
 $t->checkModule('viewer cannot read settings', $b, $app, 'GET', $base . '/settings', null, 403);
+$t->checkModule('viewer cannot read the capabilities', $b, $app, 'GET', $base . '/capabilities', null, 403);
 $t->checkModule('viewer cannot change settings', $b, $app, 'PUT', $base . '/settings', $settings, 403);
 $t->checkModule('viewer cannot add versions', $b, $app, 'POST', $member . '/versions',
 	['effectiveFrom' => '2026-12', 'weight' => '1', 'contractedHours' => 1, 'activeFrom' => '2026-01'], 403);
 $t->check('grant B operator', $a, 'POST', $base . '/members', ['uid' => $b, 'role' => 'operator'], 200);
 $t->checkModule('operator cannot read member pay terms', $b, $app, 'GET', $member, null, 403);
 $t->checkModule('operator cannot import hours', $b, $app, 'POST', $hours . '/2026-05/csv', ['csv' => $csv], 403);
+$t->checkModule('operator cannot read the capabilities', $b, $app, 'GET', $base . '/capabilities', null, 403);
 $t->checkModule('operator cannot map customers', $b, $app, 'PUT', $base . '/customer-mappings',
 	['source' => 'csv', 'externalId' => 'X', 'contactId' => $cA], 403);
 $t->check('grant B manager', $a, 'POST', $base . '/members', ['uid' => $b, 'role' => 'manager'], 200);
 $t->checkModule('manager can read members', $b, $app, 'GET', $member . '/competences/2026-06', null, 200);
+$t->checkModule('manager can read the capabilities', $b, $app, 'GET', $base . '/capabilities', null, 200);
 $t->check('disable cooperative production', $a, 'PUT', $base . '/modules/' . $app, ['enabled' => false], 200);
 $t->checkModule('disabled module denies access', $a, $app, 'GET', $base . '/members', null, 403);
+$t->checkModule('disabled module denies the capabilities', $a, $app, 'GET', $base . '/capabilities', null, 403);
 $t->checkModule('disabled module denies hours import', $a, $app, 'POST', $hours . '/2026-05/csv', ['csv' => $csv], 403);
 $t->check('reactivate cooperative production', $a, 'PUT', $base . '/modules/' . $app, ['enabled' => true], 200);
 

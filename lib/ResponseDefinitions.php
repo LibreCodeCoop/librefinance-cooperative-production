@@ -491,6 +491,17 @@ namespace OCA\LibreFinanceCooperativeProduction;
  *     entryCount: int,
  *     amountCents: int,
  * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionSettingsContribution = array{
+ *     key: string,
+ *     capabilities: list<string>,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionCapabilities = array{
+ *     models: list<string>,
+ *     hoursSources: list<string>,
+ *     settings: list<LibreFinanceCooperativeProductionSettingsContribution>,
+ * }
  */
 final class ResponseDefinitions {
 }
