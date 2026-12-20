@@ -13,6 +13,7 @@ use OCA\LibreFinanceCooperativeProduction\PublicAPI\ProductionInput;
 use OCA\LibreFinanceCooperativeProduction\PublicAPI\ProductionModel;
 use OCA\LibreFinanceCooperativeProduction\PublicAPI\ProductionOutcome;
 use OCA\LibreFinanceCooperativeProduction\PublicAPI\RegisterProductionProvidersEvent;
+use OCA\LibreFinanceCooperativeProduction\Service\Production\Model\RevenueDistributionModel;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\Model\ValuedEntriesModel;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\ProductionEntryService;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\ProviderRegistry;
@@ -94,11 +95,14 @@ final class ProviderRegistryTest extends TestCase {
 		self::assertNull($registry->model('future_model'));
 	}
 
-	public function testTheAppRegistersTheValuedEntriesModel(): void {
+	public function testTheAppRegistersItsOwnModels(): void {
+		$revenue = (new \ReflectionClass(RevenueDistributionModel::class))->newInstanceWithoutConstructor();
 		$valued = new ValuedEntriesModel((new \ReflectionClass(ProductionEntryService::class))->newInstanceWithoutConstructor());
 		$event = new RegisterProductionProvidersEvent();
-		(new ProductionProvidersListener($valued))->handle($event);
-		self::assertSame(['valued_entries' => $valued], $event->models());
-		self::assertSame('lfcp-valued-1', $valued->kernelVersion());
+		(new ProductionProvidersListener($revenue, $valued))->handle($event);
+		self::assertSame(['revenue_distribution' => $revenue, 'valued_entries' => $valued], $event->models());
+		self::assertSame(['lfcp-kernel-1', 'lfcp-valued-1'], [$revenue->kernelVersion(), $valued->kernelVersion()]);
+		self::assertSame([ProductionModel::CONTRACT_VERSION, ProductionModel::CONTRACT_VERSION],
+			[$revenue->contractVersion(), $valued->contractVersion()]);
 	}
 }

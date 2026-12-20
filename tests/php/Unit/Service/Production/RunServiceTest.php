@@ -20,6 +20,7 @@ use OCA\LibreFinanceCooperativeProduction\Service\KimaiSettingsService;
 use OCA\LibreFinanceCooperativeProduction\Service\MemberService;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\HistoricalClosingService;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\InputAssembler;
+use OCA\LibreFinanceCooperativeProduction\Service\Production\Model\RevenueDistributionModel;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\Model\ValuedEntriesModel;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\OverrideService;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\ProductionEntryService;
@@ -148,11 +149,11 @@ final class RunServiceTest extends DatabaseTestCase {
 			new KimaiSettingsService($db, $this->createStub(ICredentialsManager::class), $time),
 			new KimaiClient($this->createStub(IClientService::class)), $settings, $this->repository);
 		$overrides = new OverrideService($db, $finance, $time, $this->repository);
-		$assembler = new InputAssembler($finance, $settings, $overrides, $members, $this->hours, $this->repository,
-			new SectorContactService($db, $finance, $time, new RunRepository($db)),
-			ProviderRegistryTest::registry(new ValuedEntriesModel(new ProductionEntryService($db, $finance, $time, $settings,
-				$this->repository))));
-		return new RunService($db, $time, $assembler, $this->repository, $overrides);
+		$assembler = new InputAssembler($finance, $settings, $members, $this->hours, $this->repository,
+			ProviderRegistryTest::registry(new RevenueDistributionModel($finance, $settings, $overrides, $members, $this->hours,
+				$this->repository, new SectorContactService($db, $finance, $time, new RunRepository($db))),
+				new ValuedEntriesModel(new ProductionEntryService($db, $finance, $time, $settings, $this->repository))));
+		return new RunService($db, $time, $assembler, $this->repository);
 	}
 
 	/** @param array<string, mixed> $detail @return array<int, array<string, mixed>> */

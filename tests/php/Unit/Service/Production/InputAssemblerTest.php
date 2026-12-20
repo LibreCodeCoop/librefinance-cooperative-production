@@ -15,6 +15,7 @@ use OCA\LibreFinanceCooperativeProduction\Service\Kimai\KimaiClient;
 use OCA\LibreFinanceCooperativeProduction\Service\KimaiSettingsService;
 use OCA\LibreFinanceCooperativeProduction\Service\MemberService;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\InputAssembler;
+use OCA\LibreFinanceCooperativeProduction\Service\Production\Model\RevenueDistributionModel;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\Model\ValuedEntriesModel;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\OverrideService;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\ProductionEntryService;
@@ -49,6 +50,7 @@ final class InputAssemblerTest extends DatabaseTestCase {
 	private array $taxContacts = [];
 	/** @var list<array{string, list<int>}> customFieldValues reads (kind, ids) */
 	private array $customFieldReads = [];
+	private ?OverrideService $overrideService = null;
 
 	protected function setUp(): void {
 		$this->tables = [
@@ -131,10 +133,12 @@ final class InputAssemblerTest extends DatabaseTestCase {
 		$hours = new HoursService($db, $finance, $time, $members, new CustomerMappingService($db, $finance, $time),
 			new KimaiSettingsService($db, $this->createStub(ICredentialsManager::class), $time),
 			new KimaiClient($this->createStub(IClientService::class)), $settings, $runs);
-		return (new InputAssembler($finance, $settings, new OverrideService($db, $finance, $time, $runs), $members,
-			$hours, $runs, new SectorContactService($db, $finance, $time, new RunRepository($db)),
-			ProviderRegistryTest::registry(new ValuedEntriesModel(new ProductionEntryService($db, $finance, $time, $settings,
-				$runs)))))->assemble(self::SPACE, $competence);
+		$this->overrideService = new OverrideService($db, $finance, $time, $runs);
+		return (new InputAssembler($finance, $settings, $members, $hours, $runs,
+			ProviderRegistryTest::registry(new RevenueDistributionModel($finance, $settings, $this->overrideService, $members,
+				$hours, $runs, new SectorContactService($db, $finance, $time, new RunRepository($db))),
+				new ValuedEntriesModel(new ProductionEntryService($db, $finance, $time, $settings, $runs)))))
+			->assemble(self::SPACE, $competence);
 	}
 
 	/** @param array<string, mixed> $assembled @return list<string> */
@@ -147,7 +151,7 @@ final class InputAssemblerTest extends DatabaseTestCase {
 		self::assertSame([], $assembled['blockers']);
 		self::assertSame('2026-04', $assembled['revenueCompetence']);
 		self::assertSame([['member' => 1, 'customer' => C::CUSTOMER]], array_map(static fn (array $w): array =>
-			['member' => (int)$w['member'], 'customer' => (int)$w['customer']], $assembled['input']->work));
+			['member' => (int)$w['member'], 'customer' => (int)$w['customer']], $assembled['provided']->payload->work));
 		$work = array_values(array_filter($assembled['lines'], static fn (array $l): bool => str_starts_with($l['key'], 'work:')));
 		self::assertSame(['work:300:1' => null, 'work:301:1' => 'no_countable_income'],
 			array_column($work, 'reason', 'key'));
@@ -169,7 +173,7 @@ final class InputAssemblerTest extends DatabaseTestCase {
 		self::assertNotContains('foreign_currency_event:hist:8', self::codes($assembled));
 		self::assertSame(['foreign_currency_event_overridden:hist:7', 'foreign_currency_event_overridden:hist:8'],
 			self::codes($assembled, 'warnings'));
-		self::assertNull($assembled['input']);
+		self::assertNull($assembled['provided']->payload);
 	}
 
 	public function testMoreSkippedRowsThanKeysBlock(): void {
@@ -184,7 +188,7 @@ final class InputAssemblerTest extends DatabaseTestCase {
 			$this->page['currencyPrecision'] = $precision;
 			$assembled = $this->assemble('2026-03');
 			self::assertSame(['unsupported_currency_precision:BRL'], self::codes($assembled), var_export($precision, true));
-			self::assertNull($assembled['input']);
+			self::assertNull($assembled['provided']->payload);
 		}
 	}
 
@@ -217,9 +221,11 @@ final class InputAssemblerTest extends DatabaseTestCase {
 		self::assertSame([['entity' => 'event:journal:1', 'field' => 'customerContactId', 'source' => 'override',
 			'value' => C::CUSTOMER]], $lines['journal:1']['adjustments']);
 		self::assertContains(['journal', [1, 3]], $this->customFieldReads);
-		// The returned overrides are the explicit ones only (compared again at approval).
-		self::assertSame(['event:journal:1', 'event:journal:2'], array_keys($assembled['overrides']));
-		self::assertArrayNotHasKey('sources', $assembled['overrides']['event:journal:1']);
+		// The approval digest covers the explicit overrides only (compared again at approval).
+		$explicit = $this->overrideService->forClassifier(self::SPACE);
+		self::assertSame(['event:journal:1', 'event:journal:2'], array_keys($explicit));
+		self::assertArrayNotHasKey('sources', $explicit['event:journal:1']);
+		self::assertSame(RevenueDistributionModel::digestOf($explicit), $assembled['approvalDigest']);
 
 		// A custom field changed later changes the hash; an unknown customer blocks.
 		$hash = $assembled['hash'];
@@ -227,7 +233,7 @@ final class InputAssemblerTest extends DatabaseTestCase {
 		$changed = $this->assemble('2026-03');
 		self::assertNotSame($hash, $changed['hash']);
 		self::assertSame(['customer_cnpj_unknown:journal:3|customer_cnpj'], self::codes($changed));
-		self::assertNull($changed['input']);
+		self::assertNull($changed['provided']->payload);
 	}
 
 	public function testSectorCustomerResolvesThroughTheSectorContacts(): void {
@@ -238,7 +244,7 @@ final class InputAssemblerTest extends DatabaseTestCase {
 			'taxId' => '11.222.333/0001-81', 'normalizedTaxId' => '11222333000181', 'active' => true]];
 		$blocked = $this->assemble('2026-03');
 		self::assertSame(['customer_sector_unresolved:journal:3|sector'], self::codes($blocked));
-		self::assertNull($blocked['input']);
+		self::assertNull($blocked['provided']->payload);
 
 		$this->tables['lfcp_sector_contacts'] = [['id' => 1, 'space_id' => self::SPACE, 'tax_id' => '11222333000181',
 			'sector' => 'north office', 'contact_id' => C::CUSTOMER, 'updated_by' => 'synthetic-manager',
@@ -334,7 +340,7 @@ final class InputAssemblerTest extends DatabaseTestCase {
 		$this->override('8', '2026-02', null, null, 'document');
 		$april = $this->assemble('2026-03');
 		self::assertSame(['competence_out_of_window:event:alloc:8'], self::codes($april));
-		self::assertNull($april['input']);
+		self::assertNull($april['provided']->payload);
 		// Worked January (revenue February, reads November to May) does not read the payment: no blocker,
 		// and the payment is not silently counted either.
 		$february = $this->assemble('2026-01');
@@ -357,7 +363,7 @@ final class InputAssemblerTest extends DatabaseTestCase {
 		foreach (['2026-03', '2025-12'] as $worked) {
 			$assembled = $this->assemble($worked);
 			self::assertSame($expected, self::codes($assembled), $worked);
-			self::assertNull($assembled['input']);
+			self::assertNull($assembled['provided']->payload);
 		}
 		// Worked May (revenue June, reads March to September) does not read them: no blocker, and the
 		// payment is not silently counted either.

@@ -23,6 +23,7 @@ use OCA\LibreFinanceCooperativeProduction\Service\Kimai\KimaiClient;
 use OCA\LibreFinanceCooperativeProduction\Service\KimaiSettingsService;
 use OCA\LibreFinanceCooperativeProduction\Service\MemberService;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\InputAssembler;
+use OCA\LibreFinanceCooperativeProduction\Service\Production\Model\RevenueDistributionModel;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\Model\ValuedEntriesModel;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\OverrideService;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\ProductionEntryService;
@@ -101,10 +102,12 @@ final class ValuedRunServiceTest extends DatabaseTestCase {
 			new KimaiClient($this->createStub(IClientService::class)), $settings, $this->repository);
 		$overrides = new OverrideService($db, $finance, $time, $this->repository);
 		$this->entries = new ProductionEntryService($db, $finance, $time, $settings, $this->repository);
-		$assembler = new InputAssembler($finance, $settings, $overrides, $members, $hours, $this->repository,
-			new SectorContactService($db, $finance, $time, new RunRepository($db)),
-			ProviderRegistryTest::registry(...($this->withProvider ? [$this->model ?? new ValuedEntriesModel($this->entries)] : [])));
-		return new RunService($db, $time, $assembler, $this->repository, $overrides);
+		$revenue = new RevenueDistributionModel($finance, $settings, $overrides, $members, $hours, $this->repository,
+			new SectorContactService($db, $finance, $time, new RunRepository($db)));
+		$assembler = new InputAssembler($finance, $settings, $members, $hours, $this->repository,
+			ProviderRegistryTest::registry($revenue,
+				...($this->withProvider ? [$this->model ?? new ValuedEntriesModel($this->entries)] : [])));
+		return new RunService($db, $time, $assembler, $this->repository);
 	}
 
 	private function post(array $entries, string $source = 'source-app', bool $replace = false): void {
