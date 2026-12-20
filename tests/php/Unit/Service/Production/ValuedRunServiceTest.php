@@ -13,12 +13,17 @@ use OCA\LibreFinance\PublicAPI\FinanceApi;
 use OCA\LibreFinanceCooperativeProduction\Domain\Settlement\MemberSettlement;
 use OCA\LibreFinanceCooperativeProduction\Domain\Settlement\SettlementInput;
 use OCA\LibreFinanceCooperativeProduction\Domain\Settlement\SettlementPolicy;
+use OCA\LibreFinanceCooperativeProduction\PublicAPI\ProductionContext;
+use OCA\LibreFinanceCooperativeProduction\PublicAPI\ProductionInput;
+use OCA\LibreFinanceCooperativeProduction\PublicAPI\ProductionModel;
+use OCA\LibreFinanceCooperativeProduction\PublicAPI\ProductionOutcome;
 use OCA\LibreFinanceCooperativeProduction\Service\CustomerMappingService;
 use OCA\LibreFinanceCooperativeProduction\Service\HoursService;
 use OCA\LibreFinanceCooperativeProduction\Service\Kimai\KimaiClient;
 use OCA\LibreFinanceCooperativeProduction\Service\KimaiSettingsService;
 use OCA\LibreFinanceCooperativeProduction\Service\MemberService;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\InputAssembler;
+use OCA\LibreFinanceCooperativeProduction\Service\Production\Model\ValuedEntriesModel;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\OverrideService;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\ProductionEntryService;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\RunRepository;
@@ -47,6 +52,8 @@ final class ValuedRunServiceTest extends DatabaseTestCase {
 	private array $contacts = [40, 41];
 	private ProductionEntryService $entries;
 	private RunRepository $repository;
+	private bool $withProvider = true;
+	private ?ProductionModel $model = null;
 
 	protected function setUp(): void {
 		$version = static fn (int $id, int $member, int $dependents, int $capital, ?string $through = null): array => [
@@ -94,8 +101,9 @@ final class ValuedRunServiceTest extends DatabaseTestCase {
 			new KimaiClient($this->createStub(IClientService::class)), $settings, $this->repository);
 		$overrides = new OverrideService($db, $finance, $time, $this->repository);
 		$this->entries = new ProductionEntryService($db, $finance, $time, $settings, $this->repository);
-		$assembler = new InputAssembler($finance, $settings, $overrides, $members, $hours, $this->repository, $this->entries,
-			new SectorContactService($db, $finance, $time, new RunRepository($db)));
+		$assembler = new InputAssembler($finance, $settings, $overrides, $members, $hours, $this->repository,
+			new SectorContactService($db, $finance, $time, new RunRepository($db)),
+			ProviderRegistryTest::registry(...($this->withProvider ? [$this->model ?? new ValuedEntriesModel($this->entries)] : [])));
 		return new RunService($db, $time, $assembler, $this->repository, $overrides);
 	}
 
@@ -242,6 +250,100 @@ final class ValuedRunServiceTest extends DatabaseTestCase {
 			self::assertSame('revenue read in the valued model', $e->getMessage());
 		}
 	}
+
+	/**
+	 * Input hashes and stored results pinned from the module before the
+	 * valued model became a provider: runs calculated by earlier versions
+	 * keep matching their inputs (no spurious inputs_changed) and the
+	 * provider stores the same memory, lines and statements.
+	 */
+	public function testHashesAndResultsMatchTheRunsOfEarlierVersions(): void {
+		$service = $this->service();
+		$fingerprint = static fn (array $detail): array => [$detail['run']['inputHash'], $detail['run']['kernelVersion'],
+			hash('sha256', json_encode([$detail['run']['status'], $detail['run']['blockers'], $detail['run']['warnings'],
+				$detail['indicators'], $detail['lines'], $detail['members']], JSON_THROW_ON_ERROR))];
+		$pins = [];
+		$pins['blocked'] = $fingerprint($service->calculate(self::SPACE, self::WORKED, 'x')['run']);
+		$this->post(self::batch());
+		$pins['calculated'] = $fingerprint($service->calculate(self::SPACE, self::WORKED, 'x')['run']);
+		// The FRRA settlement month (worked October, payment month December).
+		$this->entries->post(self::SPACE, '2026-10', 'settlement-app', self::batch(), false, 'synthetic-manager');
+		$pins['settlement'] = $fingerprint($service->calculate(self::SPACE, '2026-10', 'x')['run']);
+		self::assertSame(self::PINS, $pins);
+	}
+
+	public function testWithoutTheModelsProviderTheRunIsBlocked(): void {
+		$this->withProvider = false;
+		$service = $this->service();
+		$this->post(self::batch());
+		$run = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run'];
+		self::assertSame('blocked', $run['run']['status']);
+		self::assertSame(['production_model_unavailable:valued_entries'], self::codes($run));
+		self::assertSame('unavailable', $run['run']['kernelVersion']);
+		self::assertSame([], $run['lines']);
+		self::assertSame([], $run['members']);
+		// Same inputs: the blocked run is returned, not stored again.
+		self::assertFalse($service->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['created']);
+		$this->expectDomain('run_blocked', fn () => $service->approve(self::SPACE, $run['run']['id'], false, 'x'));
+	}
+
+	public function testAProvidedModelIsSettledByTheModuleWithItsDeductions(): void {
+		$this->model = new class implements ProductionModel {
+			public function id(): string {
+				return 'valued_entries';
+			}
+
+			public function contractVersion(): int {
+				return ProductionModel::CONTRACT_VERSION;
+			}
+
+			public function kernelVersion(): string {
+				return 'synthetic-model-1';
+			}
+
+			public function assemble(ProductionContext $context, string $competence): ProductionInput {
+				return new ProductionInput('2026-04', [], [], [], [1 => ['taxId' => '12345678909', 'dependents' => 0,
+					'weight' => '1', 'capitalDeductionMinor' => 0]], ['model' => 'synthetic', 'competence' => $competence],
+					deductions: [1 => ['liquidDiscountCents' => 1000, 'advancesCents' => [2000]]]);
+			}
+
+			public function calculate(ProductionContext $context, ProductionInput $input): ProductionOutcome {
+				return new ProductionOutcome([['memberId' => 1, 'productionCents' => 300000, 'seconds' => 3600]],
+					[['indicator' => 'synthetic_total', 'value' => '300000', 'unit' => 'cents']]);
+			}
+
+			public function approvalDigest(ProductionContext $context, string $competence): ?string {
+				return null;
+			}
+
+			public function assertApprovable(ProductionContext $context, int $runId): void {
+				throw new DomainException('synthetic_refusal');
+			}
+		};
+		$service = $this->service();
+		$run = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run'];
+		self::assertSame('calculated', $run['run']['status']);
+		self::assertSame('synthetic-model-1', $run['run']['kernelVersion']);
+		self::assertSame(['advances_total' => '2000', 'capital_total' => '0', 'distributed_total' => '300000',
+			'liquid_discount_total' => '1000', 'synthetic_total' => '300000'], self::indicators($run));
+		$member = $run['members'][0];
+		$plain = (new MemberSettlement())->settle(new SettlementInput(taxId: '12345678909', baseCents: 300000, workYear: 2026,
+			workMonth: 3, dependents: 0), new SettlementPolicy(12, '20'));
+		self::assertSame([3600, $plain->grossCents, $plain->inssCents, $plain->irpfCents, $plain->netCents - 3000],
+			[$member['seconds'], $member['grossCents'], $member['inssCents'], $member['irpfCents'], $member['netCents']]);
+		// The model's own checks run under the approval lock and refuse it.
+		$this->expectDomain('synthetic_refusal', fn () => $service->approve(self::SPACE, $run['run']['id'], false, 'x'));
+		self::assertSame('calculated', $service->get(self::SPACE, $run['run']['id'])['run']['status']);
+	}
+
+	private const PINS = [
+		'blocked' => ['70fcd1c3d25041abc66ae365be50309b5f82e483ac569b044bc0800da7169f99', 'lfcp-valued-1',
+			'e3208cfa26cb342219ec19420a962c03a6f0fdce1fb1aa7efe6f85965b9a2716'],
+		'calculated' => ['83621d1b44cbcb4243e769f699215c393afbe677f7ac8d3475f8565ca9da9e32', 'lfcp-valued-1',
+			'945519361679870a0c0998d913d4a660851dd4604c103e15700f221b3ea5c73e'],
+		'settlement' => ['37b1383cedb02b16bdad5e4758e66da1d8ae4fbba151a06959b36b562c41b0c7', 'lfcp-valued-1',
+			'9bbd2abf7337d9cc732189fe174c432c22dca25429131311806d7ab974fc0072'],
+	];
 
 	/** @param array<string, mixed> $detail @return list<string> */
 	private static function codes(array $detail): array {

@@ -141,6 +141,25 @@ namespace OCP\AppFramework {
 	}
 }
 
+namespace OCP\EventDispatcher {
+	if (!class_exists(Event::class)) {
+		class Event {
+		}
+	}
+
+	if (!interface_exists(IEventDispatcher::class)) {
+		interface IEventDispatcher {
+			public function dispatchTyped(Event $event): void;
+		}
+	}
+
+	if (!interface_exists(IEventListener::class)) {
+		interface IEventListener {
+			public function handle(Event $event): void;
+		}
+	}
+}
+
 namespace OCP\AppFramework\Utility {
 	if (!interface_exists(ITimeFactory::class)) {
 		interface ITimeFactory {

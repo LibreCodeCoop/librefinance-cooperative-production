@@ -9,6 +9,8 @@ namespace OCA\LibreFinanceCooperativeProduction\AppInfo;
 
 use OCA\LibreFinance\PublicAPI\RegisterModulesEvent;
 use OCA\LibreFinanceCooperativeProduction\Listener\ModuleRegistrationListener;
+use OCA\LibreFinanceCooperativeProduction\Listener\ProductionProvidersListener;
+use OCA\LibreFinanceCooperativeProduction\PublicAPI\RegisterProductionProvidersEvent;
 use OCA\LibreFinanceCooperativeProduction\SetupCheck\DependenciesSetupCheck;
 use OCP\AppFramework\App;
 use OCP\AppFramework\Bootstrap\IBootContext;
@@ -32,6 +34,7 @@ final class Application extends App implements IBootstrap {
 		}
 		$context->registerSetupCheck(DependenciesSetupCheck::class);
 		$context->registerEventListener(RegisterModulesEvent::class, ModuleRegistrationListener::class);
+		$context->registerEventListener(RegisterProductionProvidersEvent::class, ProductionProvidersListener::class);
 	}
 
 	public function boot(IBootContext $context): void {

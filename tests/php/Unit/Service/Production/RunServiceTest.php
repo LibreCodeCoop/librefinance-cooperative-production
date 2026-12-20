@@ -20,6 +20,7 @@ use OCA\LibreFinanceCooperativeProduction\Service\KimaiSettingsService;
 use OCA\LibreFinanceCooperativeProduction\Service\MemberService;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\HistoricalClosingService;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\InputAssembler;
+use OCA\LibreFinanceCooperativeProduction\Service\Production\Model\ValuedEntriesModel;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\OverrideService;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\ProductionEntryService;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\RunRepository;
@@ -148,8 +149,9 @@ final class RunServiceTest extends DatabaseTestCase {
 			new KimaiClient($this->createStub(IClientService::class)), $settings, $this->repository);
 		$overrides = new OverrideService($db, $finance, $time, $this->repository);
 		$assembler = new InputAssembler($finance, $settings, $overrides, $members, $this->hours, $this->repository,
-			new ProductionEntryService($db, $finance, $time, $settings, $this->repository),
-			new SectorContactService($db, $finance, $time, new RunRepository($db)));
+			new SectorContactService($db, $finance, $time, new RunRepository($db)),
+			ProviderRegistryTest::registry(new ValuedEntriesModel(new ProductionEntryService($db, $finance, $time, $settings,
+				$this->repository))));
 		return new RunService($db, $time, $assembler, $this->repository, $overrides);
 	}
 

@@ -11,7 +11,6 @@ use DomainException;
 use OCA\LibreFinanceCooperativeProduction\AppInfo\Dependencies;
 use OCA\LibreFinanceCooperativeProduction\Domain\Calculation\CompetenceCalculator;
 use OCA\LibreFinanceCooperativeProduction\Domain\Calculation\CompetenceResult;
-use OCA\LibreFinanceCooperativeProduction\Domain\Configuration\ModuleSettings;
 use OCA\LibreFinanceCooperativeProduction\Domain\Member\Competence;
 use OCA\LibreFinanceCooperativeProduction\Domain\Production\Formulas;
 use OCA\LibreFinanceCooperativeProduction\Domain\Production\KernelFailure;
@@ -20,6 +19,7 @@ use OCA\LibreFinanceCooperativeProduction\Domain\Settlement\AnnualFrra;
 use OCA\LibreFinanceCooperativeProduction\Domain\Settlement\MemberSettlement;
 use OCA\LibreFinanceCooperativeProduction\Domain\Settlement\SettlementInput;
 use OCA\LibreFinanceCooperativeProduction\Domain\Settlement\SettlementPolicy;
+use OCA\LibreFinanceCooperativeProduction\PublicAPI\ProductionOutcome;
 use OCA\LibreFinanceCooperativeProduction\ResponseDefinitions;
 use OCP\AppFramework\Utility\ITimeFactory;
 use OCP\IDBConnection;
@@ -83,13 +83,21 @@ final class RunService {
 		}
 
 		$blockers = array_map(static fn (array $b): array => $b + ['message' => null], $assembled['blockers']);
-		$valuedModel = $assembled['model'] === ModuleSettings::VALUED_ENTRIES;
 		$result = null;
 		$statements = [];
 		$memory = null;
-		if ($valuedModel && $blockers === [] && $assembled['valued'] !== null) {
-			$statements = $this->valuedStatements($competence, $assembled);
-			$memory = $this->valuedMemoryRows($assembled, $statements);
+		$provider = $assembled['provider'];
+		if ($provider !== null && $blockers === []) {
+			try {
+				$outcome = $provider->calculate($assembled['context'], $assembled['provided']);
+				$statements = $this->providedStatements($competence, $outcome, $assembled);
+				$memory = array_merge($outcome->memory, self::settlementTotals($statements));
+			} catch (DomainException $e) {
+				$blockers[] = ['code' => KernelFailure::code($e->getMessage()), 'reference' => $competence,
+					'message' => $e->getMessage()];
+				$statements = [];
+				$memory = null;
+			}
 		} elseif ($blockers === [] && $assembled['input'] !== null) {
 			try {
 				$result = $this->calculator->calculate($assembled['input']);
@@ -127,7 +135,7 @@ final class RunService {
 				'source' => RunRepository::SOURCE_CALCULATED,
 				'status' => $status,
 				'input_hash' => $assembled['hash'],
-				'kernel_version' => $valuedModel ? Formulas::VALUED_KERNEL_VERSION : Formulas::KERNEL_VERSION,
+				'kernel_version' => $assembled['kernelVersion'],
 				'blockers' => $blockers === [] ? null : json_encode($blockers, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE),
 				'warnings' => $assembled['warnings'] === [] ? null : json_encode($assembled['warnings'], JSON_THROW_ON_ERROR),
 				'created_by' => $uid,
@@ -195,10 +203,11 @@ final class RunService {
 			if ($assembled['overrides'] !== null && $this->overrides->forClassifier($spaceId) !== $assembled['overrides']) {
 				throw new DomainException('inputs_changed');
 			}
-			// Valued entries posted between the assembly and this lock change the inputs
-			// (posts and deletions take the competence's guard row held here).
-			if ($assembled['entriesDigest'] !== null
-				&& !hash_equals($assembled['entriesDigest'], $this->assembler->entriesDigest($spaceId, $competence))) {
+			// The model's inputs changed between the assembly and this lock (valued entries:
+			// posts and deletions take the competence's guard row held here).
+			$provider = $assembled['provider'];
+			if ($provider !== null && $assembled['approvalDigest'] !== null && !hash_equals($assembled['approvalDigest'],
+				(string)$provider->approvalDigest($assembled['context'], $competence))) {
 				throw new DomainException('inputs_changed');
 			}
 			// The FRRA year's approved runs (approvals take the workspace lock held here).
@@ -219,7 +228,9 @@ final class RunService {
 				throw new DomainException('concurrent_change');
 			}
 			$this->runs->close($spaceId, $competence, $closing['version'], $runId);
+			// Never appropriate more than a document's face value, whatever the model.
 			$this->requireWithinFace($spaceId, $competence, $runId);
+			$provider?->assertApprovable($assembled['context'], $runId);
 			$this->db->commit();
 		} catch (Throwable $e) {
 			$this->db->rollBack();
@@ -430,39 +441,28 @@ final class RunService {
 	}
 
 	/**
-	 * Member statements of the valued production entries model: each
-	 * member's production is the sum of its valued entries, settled exactly
-	 * as a distributed base (MemberSettlement, terms of the worked month).
-	 * Hours are information only; shifts count the units of the member's
-	 * entries in shifts when they are whole.
+	 * Member statements of a provided production model: each member the
+	 * model lists, in its order, settled with the terms of the worked month
+	 * (settle()), the member's deductions and, in the FRRA settlement month,
+	 * the release.
 	 *
 	 * @param array<string, mixed> $assembled
 	 * @return list<array<string, mixed>> lfcp_run_members rows
 	 */
-	private function valuedStatements(string $competence, array $assembled): array {
+	private function providedStatements(string $competence, ProductionOutcome $outcome, array $assembled): array {
 		[$year, $month] = array_map('intval', explode('-', $competence));
 		$policy = new SettlementPolicy($assembled['policy']['frraDivisor'], $assembled['policy']['allowancePercent']);
-		$seconds = [];
-		$shifts = [];
-		foreach ($assembled['lines'] as $line) {
-			$memberId = (int)$line['memberId'];
-			if ($line['kind'] === 'work_info') {
-				$seconds[$memberId] = ($seconds[$memberId] ?? 0) + (int)$line['detail']['seconds'];
-			} elseif ($line['kind'] === 'valued_entry' && $line['detail']['unitsKind'] === 'shifts') {
-				$shifts[$memberId] = bcadd($shifts[$memberId] ?? '0', (string)$line['detail']['units'], 6);
-			}
-		}
 		$releases = self::releases($assembled['lines']);
 		$out = [];
-		foreach ($assembled['valued'] as $memberId => $cents) {
+		foreach ($outcome->members as $m) {
+			$memberId = (int)$m['memberId'];
 			$terms = $assembled['members'][$memberId] ?? null;
 			if ($terms === null) {
 				throw new DomainException('Cooperado sem termos vigentes na competência.');
 			}
-			$whole = isset($shifts[$memberId]) && bccomp($shifts[$memberId], bcadd($shifts[$memberId], '0', 0), 6) === 0
-				? (int)bcadd($shifts[$memberId], '0', 0) : null;
-			$out[] = $this->settle((int)$memberId, $terms, (int)$cents, 0, $seconds[$memberId] ?? 0, $whole,
-				$year, $month, $policy, null, $assembled['annualFrra'] ?? null, $releases[(int)$memberId] ?? 0);
+			$out[] = $this->settle($memberId, $terms, (int)$m['productionCents'], (int)($m['surplusCents'] ?? 0),
+				(int)($m['seconds'] ?? 0), isset($m['shifts']) ? (int)$m['shifts'] : null, $year, $month, $policy,
+				$assembled['deductions'][$memberId] ?? null, $assembled['annualFrra'] ?? null, $releases[$memberId] ?? 0);
 		}
 		return $out;
 	}
@@ -562,43 +562,26 @@ final class RunService {
 	}
 
 	/**
-	 * Memory of a valued run: total valued production, entry and member
-	 * counts, the total per source, the informational worked seconds, and
-	 * the distributed and capital totals of the statements.
+	 * The module's totals after a provided model's memory: distributed
+	 * production and capital, and the liquid discounts and advances when a
+	 * member has any.
 	 *
-	 * @param array<string, mixed> $assembled
 	 * @param list<array<string, mixed>> $statements
 	 * @return list<array{indicator: string, value: string, unit: string}>
 	 */
-	private function valuedMemoryRows(array $assembled, array $statements): array {
-		$total = 0;
-		$count = 0;
-		$seconds = 0;
-		$sources = [];
-		foreach ($assembled['lines'] as $line) {
-			if ($line['kind'] === 'valued_entry') {
-				$total += (int)$line['amountCents'];
-				$count++;
-				$source = (string)$line['detail']['source'];
-				$sources[$source] = ($sources[$source] ?? 0) + (int)$line['amountCents'];
-			} elseif ($line['kind'] === 'work_info') {
-				$seconds += (int)$line['detail']['seconds'];
-			}
-		}
-		ksort($sources, SORT_STRING);
+	private static function settlementTotals(array $statements): array {
 		$rows = [
-			['indicator' => 'valued_production_total', 'value' => (string)$total, 'unit' => 'cents'],
-			['indicator' => 'valued_entry_count', 'value' => (string)$count, 'unit' => 'count'],
-			['indicator' => 'valued_member_count', 'value' => (string)count($statements), 'unit' => 'count'],
+			['indicator' => 'distributed_total',
+				'value' => (string)array_sum(array_column($statements, 'production_cents')), 'unit' => 'cents'],
+			['indicator' => 'capital_total',
+				'value' => (string)array_sum(array_column($statements, 'capital_cents')), 'unit' => 'cents'],
 		];
-		foreach ($sources as $source => $cents) {
-			$rows[] = ['indicator' => Formulas::VALUED_SOURCE_PREFIX . $source, 'value' => (string)$cents, 'unit' => 'cents'];
+		$discounts = array_sum(array_column($statements, 'liquid_discount_cents'));
+		$advances = array_sum(array_column($statements, 'advances_cents'));
+		if ($discounts !== 0 || $advances !== 0) {
+			$rows[] = ['indicator' => 'liquid_discount_total', 'value' => (string)$discounts, 'unit' => 'cents'];
+			$rows[] = ['indicator' => 'advances_total', 'value' => (string)$advances, 'unit' => 'cents'];
 		}
-		$rows[] = ['indicator' => 'worked_seconds', 'value' => (string)$seconds, 'unit' => 'seconds'];
-		$rows[] = ['indicator' => 'distributed_total',
-			'value' => (string)array_sum(array_column($statements, 'production_cents')), 'unit' => 'cents'];
-		$rows[] = ['indicator' => 'capital_total',
-			'value' => (string)array_sum(array_column($statements, 'capital_cents')), 'unit' => 'cents'];
 		return $rows;
 	}
 
