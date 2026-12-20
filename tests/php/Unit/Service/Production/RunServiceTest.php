@@ -990,6 +990,95 @@ final class RunServiceTest extends DatabaseTestCase {
 		self::assertSame('calculated', $service->get(self::SPACE, $id)['run']['status']);
 	}
 
+	/**
+	 * Input hashes and stored results pinned from the module before the
+	 * revenue distribution model became a provider: runs calculated by
+	 * earlier versions keep matching their inputs (no spurious
+	 * inputs_changed) and the model stores the same memory, lines and
+	 * statements. Covers overrides, the internal client and the revenue
+	 * filter, custom fields with a sector contact, an include_pending draft,
+	 * member deductions, the annual FRRA settlement month and both kinds of
+	 * blocked run.
+	 */
+	public function testHashesAndResultsMatchTheRunsOfEarlierVersions(): void {
+		$fingerprint = static fn (array $detail): array => [$detail['run']['inputHash'], $detail['run']['kernelVersion'],
+			hash('sha256', json_encode([$detail['run']['status'], $detail['run']['blockers'], $detail['run']['warnings'],
+				$detail['indicators'], $detail['lines'], $detail['members'], $detail['memberFormulas']], JSON_THROW_ON_ERROR))];
+		$statuses = [];
+		$runs = [];
+		$calculate = function () use ($fingerprint, &$statuses, &$runs): array {
+			$detail = $this->service()->calculate(self::SPACE, self::WORKED, 'x')['run'];
+			$statuses[] = $detail['run']['status'];
+			$runs[] = $detail;
+			return $fingerprint($detail);
+		};
+		$pins = [];
+		$pins['base'] = $calculate();
+
+		// Custom fields: invoice 2 moved into April, income journal 5 named to a customer by tax id and sector.
+		$this->documents[] = C::document(2, 'invoice', C::SERVICES, '2026-03-20', 100000, 0, 'paid');
+		$this->customFields['invoice'] = [2 => ['transaction_of_month' => '2026-04']];
+		$this->events[] = C::event('journal:5', '2026-04-14', 'in', 40000, null, C::SERVICES);
+		$this->customFields['journal'] = [5 => ['customer_cnpj' => '11222333000181', 'sector' => 'north']];
+		$this->tables['lfcp_sector_contacts'] = [['id' => 1, 'space_id' => self::SPACE, 'tax_id' => '11222333000181',
+			'sector' => 'north', 'contact_id' => C::CUSTOMER, 'updated_by' => 'synthetic-manager', 'updated_at' => 1767225600]];
+		// A draft invoice of April counted because it is marked include_pending.
+		$this->documents[] = C::document(3, 'invoice', C::SERVICES, '2026-04-25', 60000, 0, 'draft');
+		$this->tables['lfcp_overrides'][] = ['id' => 2, 'space_id' => self::SPACE, 'entity_kind' => 'document',
+			'entity_key' => '3', 'competence' => null, 'discount_percent' => null, 'treatment' => 'include_pending',
+			'customer_contact_id' => null, 'updated_by' => 'synthetic-manager', 'updated_at' => 1767225600];
+		$pins['fields'] = $calculate();
+
+		// Member deductions: a liquid discount and advances.
+		$this->extraCategories = [60 => ['kind' => 'expense', 'parentId' => null], 61 => ['kind' => 'expense', 'parentId' => null]];
+		$this->tables['lfcp_settings'][0]['liquid_discount_category_ids'] = json_encode([60]);
+		$this->tables['lfcp_settings'][0]['member_advance_category_ids'] = json_encode([61]);
+		$this->documents[] = C::document(10, 'bill', 60, '2026-04-08', 12000, 0, 'issued', 0, 0, 500);
+		$this->documents[] = C::document(11, 'bill', 61, '2026-04-09', 30000, 0, 'paid', 30000, 0, 500);
+		$this->documents[] = C::document(12, 'bill', 61, '2026-04-10', 7000, 0, 'paid', 7000, 0, 501);
+		$this->events[] = C::event('alloc:11', '2026-04-09', 'out', 30000, 11);
+		$pins['deductions'] = $calculate();
+
+		// The annual FRRA settlement month (FRRA paid in May).
+		$this->frraPaidIn(5);
+		$this->approvedRun(900, '2025-11', [1 => [self::CPF, 7000], 2 => [self::CNPJ, 0]]);
+		$pins['settlement'] = $calculate();
+
+		// Blocked by an input (customer cost without customer) and by the kernel (costs above receipts).
+		$this->setUp();
+		$this->tables['lfcp_overrides'] = [];
+		$pins['inputBlocked'] = $calculate();
+		$this->setUp();
+		$this->events[2] = C::event('journal:3', '2026-04-12', 'out', 2500000, null, C::COSTS);
+		$pins['kernelBlocked'] = $calculate();
+		self::assertSame(['calculated', 'calculated', 'calculated', 'calculated', 'blocked', 'blocked'], $statuses,
+			json_encode(array_map(static fn (array $r): array => $r['run']['blockers'], $runs)));
+		// The scenarios read what they set up.
+		$fields = array_column($runs[1]['lines'], null, 'key');
+		self::assertSame(['receipt', C::CUSTOMER, 'sector_mapping'], [$fields['journal:5']['kind'],
+			$fields['journal:5']['contactId'], $fields['journal:5']['detail']['adjustments'][0]['source']]);
+		self::assertSame(['receipt', 60000], [$fields['document-pending:3']['kind'], $fields['document-pending:3']['amountCents']]);
+		self::assertSame('custom_field', $fields['document-paid:2']['detail']['adjustments'][0]['source']);
+		self::assertNotSame('0', self::indicators($runs[2])['advances_total']);
+		self::assertNotNull(self::members($runs[3])[1]['annualFrraCents']);
+		self::assertSame(self::PINS, $pins);
+	}
+
+	private const PINS = [
+		'base' => ['8c8d211ee93ccaaff984e1496d796fdacc682bc5780edafb3410bad2e8b63679', 'lfcp-kernel-1',
+			'8ee7d04ee0a7290928f48737100dcfefcfcedb6673df30e3b36abe4386a82c58'],
+		'fields' => ['d87cdb28bf6722396a9895bd315553f1d4fe186a239dd00287d015619443284c', 'lfcp-kernel-1',
+			'2e1546d8c0cd59e10b699c5d753382b4bc4fb745e8dc9ae0bbab4a0f052b11e6'],
+		'deductions' => ['d46303e0e2ad52c57ff00f29584d90ff0c1f11f080daba54efed48685c6ea72f', 'lfcp-kernel-1',
+			'0d0db12c16b3fe8890cae84e4e77178eb4a9de1ff9f246935c5ffd54abc231a3'],
+		'settlement' => ['63f3180d38d6f4a91730253293396014c30db22bb55fb92cb6b3e533c215954a', 'lfcp-kernel-1',
+			'5d3033fb44ee86387545de9d7a6e3f66efb1abc77e04790ba97858a91af45bb3'],
+		'inputBlocked' => ['eb8708adb724093e615c46cfce80219ee1ec880a7bc82b83aa0471afda913483', 'lfcp-kernel-1',
+			'94b0d0869552ffa0bdfedf52df525c89f5437d56383a5431ca186b1f93cc4497'],
+		'kernelBlocked' => ['ef61e621a284f1076977a9264d9509fd891be2e68af6f6db8774acecf889cf5b', 'lfcp-kernel-1',
+			'39eecd54443fa805f84899519484bfec22d5d4dbd0e478f71b773b22dfb9015c'],
+	];
+
 	private function expectDomain(string $code, callable $call): void {
 		try {
 			$call();
