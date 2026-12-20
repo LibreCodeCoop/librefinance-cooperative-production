@@ -7,9 +7,11 @@ declare(strict_types=1);
 
 namespace OCA\LibreFinanceCooperativeProduction\Controller;
 
+use DomainException;
 use OCA\LibreFinance\PublicAPI\FinanceApi;
 use OCA\LibreFinanceCooperativeProduction\ResponseDefinitions;
 use OCA\LibreFinanceCooperativeProduction\Service\CustomerMappingService;
+use OCA\LibreFinanceCooperativeProduction\Service\Production\ProviderRegistry;
 use OCP\AppFramework\Http;
 use OCP\AppFramework\Http\Attribute\FrontpageRoute;
 use OCP\AppFramework\Http\Attribute\NoAdminRequired;
@@ -30,6 +32,7 @@ final class CustomerMappingController extends ModuleApiController {
 		FinanceApi $finance,
 		IUserSession $session,
 		private CustomerMappingService $mappings,
+		private ProviderRegistry $providers,
 	) {
 		parent::__construct($appName, $request, $finance, $session);
 	}
@@ -68,7 +71,7 @@ final class CustomerMappingController extends ModuleApiController {
 	 * 401: Authentication required
 	 * 403: Manager role required or module disabled
 	 * 404: Workspace, module or contact not found
-	 * 409: Concurrent first save
+	 * 409: Concurrent first save, or a kimai mapping while the Kimai connector app manages them
 	 * 422: Invalid source, external ID or name
 	 */
 	#[OpenAPI(scope: OpenAPI::SCOPE_DEFAULT)]
@@ -76,8 +79,11 @@ final class CustomerMappingController extends ModuleApiController {
 	#[FrontpageRoute(verb: 'PUT', url: '/api/spaces/{spaceId}/customer-mappings')]
 	public function save(int $spaceId, string $source, string $externalId, int $contactId,
 		?string $externalName = null): JSONResponse {
-		return $this->gated($spaceId, fn (string $uid): array => $this->mappings->save($spaceId, $source, $externalId,
-			$contactId, $externalName, $uid));
+		return $this->gated($spaceId, function (string $uid) use ($spaceId, $source, $externalId, $contactId,
+			$externalName): array {
+			$this->requireOwnKimai($source);
+			return $this->mappings->save($spaceId, $source, $externalId, $contactId, $externalName, $uid);
+		});
 	}
 
 	/**
@@ -85,20 +91,33 @@ final class CustomerMappingController extends ModuleApiController {
 	 *
 	 * @param int $spaceId Workspace identifier
 	 * @param int $mappingId Mapping identifier
-	 * @return JSONResponse<Http::STATUS_OK, array{deleted: bool}, array{}>|JSONResponse<Http::STATUS_UNAUTHORIZED|Http::STATUS_FORBIDDEN|Http::STATUS_NOT_FOUND, LibreFinanceCooperativeProductionError, array{}>
+	 * @return JSONResponse<Http::STATUS_OK, array{deleted: bool}, array{}>|JSONResponse<Http::STATUS_UNAUTHORIZED|Http::STATUS_FORBIDDEN|Http::STATUS_NOT_FOUND|Http::STATUS_CONFLICT, LibreFinanceCooperativeProductionError, array{}>
 	 *
 	 * 200: Mapping removed; stored hours keep their contact
 	 * 401: Authentication required
 	 * 403: Manager role required or module disabled
 	 * 404: Workspace, module or mapping not found
+	 * 409: A kimai mapping while the Kimai connector app manages them
 	 */
 	#[OpenAPI(scope: OpenAPI::SCOPE_DEFAULT)]
 	#[NoAdminRequired]
 	#[FrontpageRoute(verb: 'DELETE', url: '/api/spaces/{spaceId}/customer-mappings/{mappingId}')]
 	public function delete(int $spaceId, int $mappingId): JSONResponse {
 		return $this->gated($spaceId, function () use ($spaceId, $mappingId): array {
+			foreach ($this->mappings->list($spaceId, null) as $m) {
+				if ($m['id'] === $mappingId) {
+					$this->requireOwnKimai($m['source']);
+				}
+			}
 			$this->mappings->delete($spaceId, $mappingId);
 			return ['deleted' => true];
 		});
+	}
+
+	/** @throws DomainException kimai_managed_by_connector for a kimai mapping while the Kimai connector app owns them */
+	private function requireOwnKimai(string $source): void {
+		if ($source === 'kimai' && $this->providers->kimaiFromConnector()) {
+			throw new DomainException('kimai_managed_by_connector');
+		}
 	}
 }

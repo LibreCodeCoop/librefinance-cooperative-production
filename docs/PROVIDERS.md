@@ -85,9 +85,31 @@ An import of a source (`HoursImportService::import`):
 Hours are stored under the source id, which must have 1..8 characters
 `[a-z0-9_]` (others are not offered); the other sources' rows stay, and the
 production model reads them all. A manual contract takes precedence over a
-source's; between sources, the lowest id. The module's own sources are
-registered before the event, so another app's source of the same id never
-replaces them.
+source's; between sources, the lowest id. The module's `csv` source is
+registered before the event, so another app's source of that id never
+replaces it. Its `kimai` source is registered after the event, only when no
+app registered one: the Kimai connector app (`librefinance_kimai`) replaces
+it. While the connector is installed it owns the Kimai connection, the user
+links and the Kimai customer mappings, and the module's own routes that
+change them answer `409 kimai_managed_by_connector` (reading them and the
+import route `POST /hours/{competence}/kimai`, which uses the connector's
+source, keep working).
+
+## Connector services
+
+An hours source of another app reads its own data and checks the module's
+through two services of `lib/PublicAPI`, always after `ProductionGate`:
+
+- `ProductionDirectory`: `requireMember()`, `requireActiveContact()` and
+  `members(spaceId, competence)` (member ID → active in the competence), read
+  with the module's id, so the connector needs no LibreFinance module of its
+  own and never calls `FinanceApi`.
+- `TimeTrackerRules::apply()`: for a time tracker's entries mapped to
+  members and contacts (with their tracker project, customer and user), which
+  entries count and the contracts derived from the time budgets, as the
+  module's `kimai` source applies them (today the legacy LibreCode rules, see
+  [CALCULATION.md](CALCULATION.md)). Project and customer details are read
+  through the callbacks the connector passes, once each.
 
 ## Settings screens and capabilities
 

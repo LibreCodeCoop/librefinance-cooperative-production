@@ -3297,7 +3297,7 @@
                         }
                     },
                     "409": {
-                        "description": "Concurrent first save",
+                        "description": "Concurrent first save, or a kimai mapping while the Kimai connector app manages them",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -3422,6 +3422,16 @@
                     },
                     "404": {
                         "description": "Workspace, module or mapping not found",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "A kimai mapping while the Kimai connector app manages them",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -4222,7 +4232,7 @@
                         }
                     },
                     "409": {
-                        "description": "Concurrent first save",
+                        "description": "Concurrent first save, or the Kimai connector app manages the connection",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -4462,7 +4472,7 @@
                         }
                     },
                     "409": {
-                        "description": "Kimai user already linked to another member",
+                        "description": "Kimai user already linked to another member, or the Kimai connector app manages the links",
                         "content": {
                             "application/json": {
                                 "schema": {

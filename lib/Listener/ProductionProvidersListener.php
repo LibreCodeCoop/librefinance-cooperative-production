@@ -18,6 +18,9 @@ use OCP\EventDispatcher\IEventListener;
 /**
  * The module's own providers: the production models revenue distribution
  * and valued entries, and the hours sources csv (uploaded file) and kimai.
+ * The kimai source is a fallback ({@see self::registerFallbacks()}): the
+ * Kimai connector app registers its own source under that id and replaces
+ * it.
  *
  * @template-implements IEventListener<RegisterProductionProvidersEvent>
  */
@@ -35,7 +38,11 @@ final class ProductionProvidersListener implements IEventListener {
 			$event->registerModel($this->revenue);
 			$event->registerModel($this->valued);
 			$event->registerHoursSource($this->csv);
-			$event->registerHoursSource($this->kimai);
 		}
+	}
+
+	/** After the other apps registered theirs: the module's kimai source, unless a connector registered one. */
+	public function registerFallbacks(RegisterProductionProvidersEvent $event): void {
+		$event->registerHoursSource($this->kimai);
 	}
 }
