@@ -200,9 +200,11 @@ final class ProviderRegistryTest extends TestCase {
 	public function testTheModulesCsvSourceWinsAndKimaiComesFromTheConnector(): void {
 		$listener = self::ownListener(self::valued());
 		$foreign = self::source('kimai');
-		$registry = new ProviderRegistry(self::dispatcher([], sources: [$foreign, self::source('csv')]), $listener);
+		$foreignCsv = self::source('csv');
+		$registry = new ProviderRegistry(self::dispatcher([], sources: [$foreign, $foreignCsv]), $listener);
 		self::assertSame(['csv', 'kimai'], array_keys($registry->hoursSources()));
-		self::assertNotSame(self::source('csv'), $registry->hoursSource('csv'));
+		self::assertNotSame($foreignCsv, $registry->hoursSource('csv'));
+		self::assertInstanceOf(CsvHoursSource::class, $registry->hoursSource('csv'));
 		self::assertSame($foreign, $registry->hoursSource('kimai'));
 		// Without the connector there is no kimai source.
 		self::assertNull((new ProviderRegistry(self::dispatcher([]), $listener))->hoursSource('kimai'));
