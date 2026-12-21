@@ -15,6 +15,7 @@ use OCA\LibreFinanceCooperativeProduction\ResponseDefinitions;
 use OCP\AppFramework\Utility\ITimeFactory;
 use OCP\DB\QueryBuilder\IQueryBuilder;
 use OCP\IDBConnection;
+use Psr\Log\LoggerInterface;
 use Throwable;
 
 /**
@@ -36,7 +37,8 @@ use Throwable;
  * batch cancelled in LibreFinance). The core itself refuses a bill that is
  * already in another live batch (payable_in_other_batch), so a lost or
  * repeated request never pays a member twice. A pending row older than
- * PENDING_TTL seconds (an interrupted request) no longer blocks a retry.
+ * PENDING_TTL seconds (an interrupted request) no longer blocks a retry; it
+ * is kept, so a late completion still records its batch on its own row.
  *
  * @psalm-import-type LibreFinanceCooperativeProductionPaymentBatchPreview from ResponseDefinitions
  * @psalm-import-type LibreFinanceCooperativeProductionPaymentBatchResult from ResponseDefinitions
@@ -55,6 +57,7 @@ final class PaymentBatchService {
 		private ITimeFactory $time,
 		private RunRepository $runs,
 		private PublicationService $publications,
+		private ?LoggerInterface $logger = null,
 	) {
 	}
 
@@ -65,6 +68,7 @@ final class PaymentBatchService {
 	 * @return LibreFinanceCooperativeProductionPaymentBatchPreview
 	 */
 	public function preview(int $spaceId, int $runId): array {
+		$this->requireCoreApi();
 		[$run, $publication] = $this->source($spaceId, $runId);
 		$members = $this->members($spaceId, $publication);
 		$payable = array_values(array_filter($members, static fn (array $m): bool => $m['payable']));
@@ -92,6 +96,7 @@ final class PaymentBatchService {
 	 */
 	public function create(int $spaceId, int $runId, int $connectionId, int $counterAccountId, int $scheduledAt,
 		string $description, bool $bankScheduling, bool $excludeWithoutDestination, bool $again, string $uid): array {
+		$this->requireCoreApi();
 		[$run, $publication] = $this->source($spaceId, $runId);
 		$competence = (string)$run['competence'];
 		$description = trim($description) === '' ? 'Producao cooperativista ' . $competence : trim($description);
@@ -146,18 +151,44 @@ final class PaymentBatchService {
 			$this->drop($spaceId, $rowId);
 			throw $e;
 		}
+		try {
+			$this->record($spaceId, $rowId, $batch, count($items), $excluded);
+		} catch (Throwable $e) {
+			// The draft exists in LibreFinance but is not linked here: its id is logged so that it can be found
+			// (or cancelled) on the payments screen; a retry is refused by the core while it is live.
+			$this->logger?->error('Payment batch {batchId} of run {runId} was created but could not be recorded',
+				['app' => Application::APP_ID, 'batchId' => (int)$batch['id'], 'runId' => $runId, 'exception' => $e]);
+			throw $e;
+		}
+		return ['created' => true, 'batch' => $this->format($this->row($spaceId, $rowId))];
+	}
+
+	/**
+	 * @param array<string, mixed> $batch
+	 * @param list<array{memberId: int, contactId: int, name: ?string}> $excluded
+	 */
+	private function record(int $spaceId, int $rowId, array $batch, int $itemCount, array $excluded): void {
 		$q = $this->db->getQueryBuilder();
 		$q->update(self::TABLE)
 			->set('status', $q->createNamedParameter(self::CREATED))
 			->set('batch_id', $q->createNamedParameter((int)$batch['id'], IQueryBuilder::PARAM_INT))
-			->set('item_count', $q->createNamedParameter((int)($batch['itemCount'] ?? count($items)), IQueryBuilder::PARAM_INT))
+			->set('item_count', $q->createNamedParameter((int)($batch['itemCount'] ?? $itemCount), IQueryBuilder::PARAM_INT))
 			->set('total_cents', $q->createNamedParameter((int)($batch['totalCents']
 				?? 0), IQueryBuilder::PARAM_INT))
 			->set('excluded', $q->createNamedParameter(json_encode($excluded, JSON_THROW_ON_ERROR | JSON_UNESCAPED_UNICODE)))
 			->where($q->expr()->eq('space_id', $q->createNamedParameter($spaceId, IQueryBuilder::PARAM_INT)))
 			->andWhere($q->expr()->eq('id', $q->createNamedParameter($rowId, IQueryBuilder::PARAM_INT)));
+		// By this request's own row, which a later request never removes: a completion after PENDING_TTL
+		// still records its batch.
 		$q->executeStatement();
-		return ['created' => true, 'batch' => $this->latest($spaceId, $runId)];
+	}
+
+	/** The payment batch FinanceApi methods (LibreFinance 0.18.64 or later). */
+	private function requireCoreApi(): void {
+		if (!method_exists($this->finance, 'createPaymentBatchFromPayables')
+			|| !method_exists($this->finance, 'payeeDestinationStatus')) {
+			throw new DomainException('core_payment_api_unavailable');
+		}
 	}
 
 	/**
@@ -268,20 +299,16 @@ final class PaymentBatchService {
 		$this->db->beginTransaction();
 		try {
 			$this->runs->lock($spaceId, $competence);
-			$latest = $this->latestRow($spaceId, $runId);
-			if ($latest !== null && $latest['status'] === self::PENDING && $now - (int)$latest['created_at'] < self::PENDING_TTL) {
-				throw new DomainException('payment_batch_in_progress');
+			foreach ($this->rows($spaceId, $runId) as $row) {
+				if ($row['status'] === self::PENDING && $now - (int)$row['created_at'] < self::PENDING_TTL) {
+					throw new DomainException('payment_batch_in_progress');
+				}
+				if ($row['status'] === self::CREATED && !$again) {
+					throw new DomainException('concurrent_change');
+				}
 			}
-			if ($latest !== null && $latest['status'] === self::CREATED && !$again) {
-				throw new DomainException('concurrent_change');
-			}
-			// An interrupted earlier request: its row goes (the core still refuses a bill in a live batch).
-			$q = $this->db->getQueryBuilder();
-			$q->delete(self::TABLE)
-				->where($q->expr()->eq('space_id', $q->createNamedParameter($spaceId, IQueryBuilder::PARAM_INT)))
-				->andWhere($q->expr()->eq('run_id', $q->createNamedParameter($runId, IQueryBuilder::PARAM_INT)))
-				->andWhere($q->expr()->eq('status', $q->createNamedParameter(self::PENDING)));
-			$q->executeStatement();
+			// An expired pending row (an interrupted request) no longer blocks and is kept, so that a late
+			// completion still records its batch; the core refuses a bill already in a live batch.
 			$q = $this->db->getQueryBuilder();
 			$q->insert(self::TABLE)->values([
 				'space_id' => $q->createNamedParameter($spaceId, IQueryBuilder::PARAM_INT),
@@ -312,8 +339,8 @@ final class PaymentBatchService {
 		$q->executeStatement();
 	}
 
-	/** @return array<string, mixed>|null the newest request row of the run */
-	private function latestRow(int $spaceId, int $runId): ?array {
+	/** @return list<array<string, mixed>> the run's request rows, newest first */
+	private function rows(int $spaceId, int $runId): array {
 		$q = $this->db->getQueryBuilder();
 		$q->select('*')->from(self::TABLE)
 			->where($q->expr()->eq('space_id', $q->createNamedParameter($spaceId, IQueryBuilder::PARAM_INT)))
@@ -321,15 +348,42 @@ final class PaymentBatchService {
 			->orderBy('id', 'DESC');
 		$rows = $q->executeQuery()->fetchAllAssociative();
 		usort($rows, static fn (array $a, array $b): int => (int)$b['id'] <=> (int)$a['id']);
-		return $rows[0] ?? null;
+		return $rows;
 	}
 
-	/** @return array{id: int, status: string, batchId: ?int, itemCount: int, totalCents: int, excluded: list<array{memberId: int, contactId: int, name: ?string}>, createdBy: string, createdAt: int}|null */
-	private function latest(int $spaceId, int $runId): ?array {
-		$row = $this->latestRow($spaceId, $runId);
-		if ($row === null) {
-			return null;
+	/** @return array<string, mixed> */
+	private function row(int $spaceId, int $rowId): array {
+		$q = $this->db->getQueryBuilder();
+		$q->select('*')->from(self::TABLE)
+			->where($q->expr()->eq('space_id', $q->createNamedParameter($spaceId, IQueryBuilder::PARAM_INT)))
+			->andWhere($q->expr()->eq('id', $q->createNamedParameter($rowId, IQueryBuilder::PARAM_INT)));
+		$row = $q->executeQuery()->fetchAssociative();
+		if ($row === false) {
+			throw new DomainException('concurrent_change');
 		}
+		return $row;
+	}
+
+	/**
+	 * The run's newest created batch, else its newest request.
+	 *
+	 * @return array{id: int, status: string, batchId: ?int, itemCount: int, totalCents: int, excluded: list<array{memberId: int, contactId: int, name: ?string}>, createdBy: string, createdAt: int}|null
+	 */
+	private function latest(int $spaceId, int $runId): ?array {
+		$rows = $this->rows($spaceId, $runId);
+		foreach ($rows as $row) {
+			if ($row['status'] === self::CREATED) {
+				return $this->format($row);
+			}
+		}
+		return $rows === [] ? null : $this->format($rows[0]);
+	}
+
+	/**
+	 * @param array<string, mixed> $row
+	 * @return array{id: int, status: string, batchId: ?int, itemCount: int, totalCents: int, excluded: list<array{memberId: int, contactId: int, name: ?string}>, createdBy: string, createdAt: int}
+	 */
+	private function format(array $row): array {
 		return [
 			'id' => (int)$row['id'],
 			'status' => (string)$row['status'],

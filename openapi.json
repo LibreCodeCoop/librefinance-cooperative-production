@@ -4869,7 +4869,7 @@
                         }
                     },
                     "422": {
-                        "description": "LibreFinance refused a read",
+                        "description": "LibreFinance refused a read, or its payment batch API is unavailable (core_payment_api_unavailable)",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -5003,7 +5003,7 @@
                         }
                     },
                     "422": {
-                        "description": "Members without a payment destination (members_without_destination, listed), nothing to pay, or a batch refused by LibreFinance",
+                        "description": "Members without a payment destination (members_without_destination, listed), nothing to pay, LibreFinance's payment batch API unavailable (core_payment_api_unavailable), or a batch refused by LibreFinance",
                         "content": {
                             "application/json": {
                                 "schema": {

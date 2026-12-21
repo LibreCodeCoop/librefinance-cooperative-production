@@ -38,6 +38,8 @@ final class PaymentBatchServiceTest extends DatabaseTestCase {
 	/** @var array<int, bool> bills in a live batch */
 	private array $inBatch = [];
 	private ?string $refuse = null;
+	/** Runs inside the core call, before it answers */
+	private ?\Closure $during = null;
 	private int $now = 1775000000;
 
 	protected function setUp(): void {
@@ -115,6 +117,9 @@ final class PaymentBatchServiceTest extends DatabaseTestCase {
 				$this->inBatch[$item['invoiceId']] = true;
 			}
 			$this->created[] = compact('module', 'connection', 'description', 'at', 'items', 'bankScheduling');
+			if ($this->during !== null) {
+				($this->during)();
+			}
 			$total = 0;
 			foreach ($items as $item) {
 				$doc = $this->documents[$item['invoiceId']];
@@ -210,7 +215,27 @@ final class PaymentBatchServiceTest extends DatabaseTestCase {
 		$this->now += PaymentBatchService::PENDING_TTL;
 		$result = $this->create($service, exclude: true);
 		self::assertTrue($result['created']);
-		self::assertSame(['created'], array_column($this->tables['lfcp_payment_batches'], 'status'));
+		// The expired request's row is kept (a late completion records its batch there).
+		self::assertSame(['pending', 'created'], array_column($this->tables['lfcp_payment_batches'], 'status'));
+		self::assertSame($result['batch'], $service->preview(self::SPACE, self::RUN)['batch']);
+		self::assertSame('created', $result['batch']['status']);
+	}
+
+	public function testALateCompletionRecordsItsOwnBatch(): void {
+		$service = $this->service();
+		// While the core answers, the request expires and another one stores its pending row.
+		$this->during = function (): void {
+			$this->now += PaymentBatchService::PENDING_TTL;
+			$this->tables['lfcp_payment_batches'][] = ['id' => 50, 'space_id' => self::SPACE, 'run_id' => self::RUN,
+				'publication_id' => 1, 'status' => 'pending', 'batch_id' => null, 'item_count' => 0, 'total_cents' => 0,
+				'excluded' => null, 'created_by' => 'other', 'created_at' => $this->now];
+		};
+		$result = $this->create($service, exclude: true);
+		self::assertTrue($result['created']);
+		self::assertSame('created', $result['batch']['status']);
+		self::assertSame(91, $result['batch']['batchId']);
+		self::assertNotSame(50, $result['batch']['id']);
+		self::assertSame(91, $service->preview(self::SPACE, self::RUN)['batch']['batchId']);
 	}
 
 	public function testACoreRefusalLeavesNothingStored(): void {

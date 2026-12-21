@@ -164,9 +164,12 @@ it.
 - A request is stored as pending (`lfcp_payment_batches`) under the competence's guard row, then gets the
   batch id. A second request returns that batch (`200`) unless `again` is true (after the batch was
   cancelled in LibreFinance). A pending request blocks another one (`409 payment_batch_in_progress`) for
-  10 minutes; after that it is discarded. LibreFinance refuses a bill that is already in a live batch
+  10 minutes; after that it no longer blocks but its row is kept, so a request that completes late still
+  records its batch on its own row. LibreFinance refuses a bill that is already in a live batch
   (`409 payable_in_other_batch`), so a lost or repeated request never pays a member twice.
-- A core refusal (bank connection, counter account, capability, schedule) leaves nothing stored.
+- A core refusal (bank connection, counter account, capability, schedule) leaves nothing stored. If the
+  batch is created but recording it fails, its id is logged; the draft is on the payments screen.
+- With a LibreFinance core without these methods the endpoints answer `422 core_payment_api_unavailable`.
 
 ## Deviations from the legacy
 

@@ -50,7 +50,7 @@ final class PaymentBatchController extends ModuleApiController {
 	 * 403: Manager role required, module or a LibreFinance capability disabled
 	 * 404: Workspace, module or run not found
 	 * 409: Run not approved, imported or not published (run_not_published)
-	 * 422: LibreFinance refused a read
+	 * 422: LibreFinance refused a read, or its payment batch API is unavailable (core_payment_api_unavailable)
 	 */
 	#[OpenAPI(scope: OpenAPI::SCOPE_DEFAULT)]
 	#[NoAdminRequired]
@@ -81,7 +81,7 @@ final class PaymentBatchController extends ModuleApiController {
 	 * 403: Manager role required, module or a LibreFinance capability disabled, or the caller may not read payment destinations (payees_read_required)
 	 * 404: Workspace, module, run, bank connection, bill or account not found
 	 * 409: Run not approved, imported or not published, a bill already in another live batch (payable_in_other_batch) or no longer open, or a request in progress (payment_batch_in_progress)
-	 * 422: Members without a payment destination (members_without_destination, listed), nothing to pay, or a batch refused by LibreFinance
+	 * 422: Members without a payment destination (members_without_destination, listed), nothing to pay, LibreFinance's payment batch API unavailable (core_payment_api_unavailable), or a batch refused by LibreFinance
 	 * 503: The bank's payment provider is unavailable
 	 */
 	#[OpenAPI(scope: OpenAPI::SCOPE_DEFAULT)]
