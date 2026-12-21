@@ -604,6 +604,28 @@
                     }
                 }
             },
+            "ExcludedMember": {
+                "type": "object",
+                "required": [
+                    "memberId",
+                    "contactId",
+                    "name"
+                ],
+                "properties": {
+                    "memberId": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "contactId": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "name": {
+                        "type": "string",
+                        "nullable": true
+                    }
+                }
+            },
             "HoursBatch": {
                 "type": "object",
                 "required": [
@@ -1047,6 +1069,231 @@
                     "createdAt": {
                         "type": "integer",
                         "format": "int64"
+                    }
+                }
+            },
+            "MembersWithoutDestinationError": {
+                "type": "object",
+                "required": [
+                    "error",
+                    "members"
+                ],
+                "properties": {
+                    "error": {
+                        "type": "string"
+                    },
+                    "members": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/ExcludedMember"
+                        }
+                    }
+                }
+            },
+            "PaymentBatch": {
+                "type": "object",
+                "required": [
+                    "id",
+                    "status",
+                    "batchId",
+                    "itemCount",
+                    "totalCents",
+                    "excluded",
+                    "createdBy",
+                    "createdAt"
+                ],
+                "properties": {
+                    "id": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "status": {
+                        "type": "string"
+                    },
+                    "batchId": {
+                        "type": "integer",
+                        "format": "int64",
+                        "nullable": true
+                    },
+                    "itemCount": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "totalCents": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "excluded": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/ExcludedMember"
+                        }
+                    },
+                    "createdBy": {
+                        "type": "string"
+                    },
+                    "createdAt": {
+                        "type": "integer",
+                        "format": "int64"
+                    }
+                }
+            },
+            "PaymentBatchMember": {
+                "type": "object",
+                "required": [
+                    "memberId",
+                    "contactId",
+                    "name",
+                    "invoiceId",
+                    "number",
+                    "netCents",
+                    "openCents",
+                    "billStatus",
+                    "payable",
+                    "activeDestinations",
+                    "destination"
+                ],
+                "properties": {
+                    "memberId": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "contactId": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "name": {
+                        "type": "string",
+                        "nullable": true
+                    },
+                    "invoiceId": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "number": {
+                        "type": "string"
+                    },
+                    "netCents": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "openCents": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "billStatus": {
+                        "type": "string"
+                    },
+                    "payable": {
+                        "type": "boolean"
+                    },
+                    "activeDestinations": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "destination": {
+                        "nullable": true,
+                        "allOf": [
+                            {
+                                "$ref": "#/components/schemas/PaymentDestination"
+                            }
+                        ]
+                    }
+                }
+            },
+            "PaymentBatchPreview": {
+                "type": "object",
+                "required": [
+                    "runId",
+                    "competence",
+                    "publicationId",
+                    "members",
+                    "payableCount",
+                    "withoutDestinationCount",
+                    "totalCents",
+                    "batch"
+                ],
+                "properties": {
+                    "runId": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "competence": {
+                        "type": "string"
+                    },
+                    "publicationId": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "members": {
+                        "type": "array",
+                        "items": {
+                            "$ref": "#/components/schemas/PaymentBatchMember"
+                        }
+                    },
+                    "payableCount": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "withoutDestinationCount": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "totalCents": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "batch": {
+                        "nullable": true,
+                        "allOf": [
+                            {
+                                "$ref": "#/components/schemas/PaymentBatch"
+                            }
+                        ]
+                    }
+                }
+            },
+            "PaymentBatchResult": {
+                "type": "object",
+                "required": [
+                    "created",
+                    "batch"
+                ],
+                "properties": {
+                    "created": {
+                        "type": "boolean"
+                    },
+                    "batch": {
+                        "nullable": true,
+                        "allOf": [
+                            {
+                                "$ref": "#/components/schemas/PaymentBatch"
+                            }
+                        ]
+                    }
+                }
+            },
+            "PaymentDestination": {
+                "type": "object",
+                "required": [
+                    "id",
+                    "method",
+                    "masked",
+                    "verified"
+                ],
+                "properties": {
+                    "id": {
+                        "type": "integer",
+                        "format": "int64"
+                    },
+                    "method": {
+                        "type": "string"
+                    },
+                    "masked": {
+                        "type": "string"
+                    },
+                    "verified": {
+                        "type": "boolean"
                     }
                 }
             },
@@ -4496,6 +4743,339 @@
                     },
                     "422": {
                         "description": "Invalid competence",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/index.php/apps/librefinance_coop_production/api/spaces/{spaceId}/runs/{runId}/payment-batch/preview": {
+            "get": {
+                "operationId": "payment_batch-preview",
+                "summary": "Preview the payment batch of a published run: each member's production bill, its open amount and payment destination",
+                "description": "Destinations are masked. Read-only.",
+                "tags": [
+                    "payment_batch"
+                ],
+                "security": [
+                    {
+                        "bearer_auth": []
+                    },
+                    {
+                        "basic_auth": []
+                    }
+                ],
+                "parameters": [
+                    {
+                        "name": "spaceId",
+                        "in": "path",
+                        "description": "Workspace identifier",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    {
+                        "name": "runId",
+                        "in": "path",
+                        "description": "Run identifier",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    {
+                        "name": "OCS-APIRequest",
+                        "in": "header",
+                        "description": "Required to be true for the API request to pass",
+                        "required": true,
+                        "schema": {
+                            "type": "boolean",
+                            "default": true
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Members, open amounts, destinations and the batch already created for the run, if any",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/PaymentBatchPreview"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Authentication required",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "anyOf": [
+                                        {
+                                            "$ref": "#/components/schemas/Error"
+                                        },
+                                        {
+                                            "type": "object",
+                                            "required": [
+                                                "message"
+                                            ],
+                                            "properties": {
+                                                "message": {
+                                                    "type": "string"
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Manager role required, module or a LibreFinance capability disabled",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Workspace, module or run not found",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "Run not approved, imported or not published (run_not_published)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "LibreFinance refused a read",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/index.php/apps/librefinance_coop_production/api/spaces/{spaceId}/runs/{runId}/payment-batch": {
+            "post": {
+                "operationId": "payment_batch-create",
+                "summary": "Create a draft LibreFinance payment batch that pays each member's open production bill of a published run",
+                "description": "One item per member at the bill's open amount, to the member's preferred payment destination. Nothing is sent: the batch is a draft that a person submits in LibreFinance (Finanças > Pagamentos), where the workspace's approval rule applies. A second call returns the batch already created for the run (200) unless again is true.",
+                "tags": [
+                    "payment_batch"
+                ],
+                "security": [
+                    {
+                        "bearer_auth": []
+                    },
+                    {
+                        "basic_auth": []
+                    }
+                ],
+                "requestBody": {
+                    "required": true,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "required": [
+                                    "connectionId",
+                                    "counterAccountId",
+                                    "scheduledAt"
+                                ],
+                                "properties": {
+                                    "connectionId": {
+                                        "type": "integer",
+                                        "format": "int64",
+                                        "description": "Bank connection that pays (must support outbound payments)"
+                                    },
+                                    "counterAccountId": {
+                                        "type": "integer",
+                                        "format": "int64",
+                                        "description": "Expense or liability account the settlement of each bill debits"
+                                    },
+                                    "scheduledAt": {
+                                        "type": "integer",
+                                        "format": "int64",
+                                        "description": "When to pay, Unix time in seconds"
+                                    },
+                                    "description": {
+                                        "type": "string",
+                                        "default": "",
+                                        "description": "Batch description (default: the competence)"
+                                    },
+                                    "bankScheduling": {
+                                        "type": "boolean",
+                                        "default": false,
+                                        "description": "Let the bank schedule the payments by date when it can"
+                                    },
+                                    "excludeWithoutDestination": {
+                                        "type": "boolean",
+                                        "default": false,
+                                        "description": "Leave out the members without a payment destination instead of refusing"
+                                    },
+                                    "again": {
+                                        "type": "boolean",
+                                        "default": false,
+                                        "description": "Create a new batch even when one was created for the run (after cancelling it in LibreFinance)"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "spaceId",
+                        "in": "path",
+                        "description": "Workspace identifier",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    {
+                        "name": "runId",
+                        "in": "path",
+                        "description": "Run identifier",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    {
+                        "name": "OCS-APIRequest",
+                        "in": "header",
+                        "description": "Required to be true for the API request to pass",
+                        "required": true,
+                        "schema": {
+                            "type": "boolean",
+                            "default": true
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "A batch was already created for the run",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/PaymentBatchResult"
+                                }
+                            }
+                        }
+                    },
+                    "201": {
+                        "description": "Draft batch created",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/PaymentBatchResult"
+                                }
+                            }
+                        }
+                    },
+                    "422": {
+                        "description": "Members without a payment destination (members_without_destination, listed), nothing to pay, or a batch refused by LibreFinance",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "anyOf": [
+                                        {
+                                            "$ref": "#/components/schemas/MembersWithoutDestinationError"
+                                        },
+                                        {
+                                            "$ref": "#/components/schemas/Error"
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Authentication required",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "anyOf": [
+                                        {
+                                            "$ref": "#/components/schemas/Error"
+                                        },
+                                        {
+                                            "type": "object",
+                                            "required": [
+                                                "message"
+                                            ],
+                                            "properties": {
+                                                "message": {
+                                                    "type": "string"
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Manager role required, module or a LibreFinance capability disabled, or the caller may not read payment destinations (payees_read_required)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Workspace, module, run, bank connection, bill or account not found",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "Run not approved, imported or not published, a bill already in another live batch (payable_in_other_batch) or no longer open, or a request in progress (payment_batch_in_progress)",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "503": {
+                        "description": "The bank's payment provider is unavailable",
                         "content": {
                             "application/json": {
                                 "schema": {
