@@ -19,6 +19,8 @@ use OCP\AppFramework\Utility\ITimeFactory;
 use OCP\DB\Exception as DbException;
 use OCP\DB\QueryBuilder\IQueryBuilder;
 use OCP\IDBConnection;
+use OCP\IUserManager;
+use OCP\Server;
 use Throwable;
 
 /**
@@ -39,6 +41,7 @@ final class MemberService {
 		private IDBConnection $db,
 		private FinanceApi $finance,
 		private ITimeFactory $time,
+		private ?IUserManager $users = null,
 	) {
 	}
 
@@ -100,13 +103,15 @@ final class MemberService {
 
 	/**
 	 * Register a member linked to an active LibreFinance contact, with its
-	 * first version of terms.
+	 * first version of terms and, optionally, its Nextcloud account.
 	 *
 	 * @return LibreFinanceCooperativeProductionMemberDetail
 	 */
-	public function create(int $spaceId, int $contactId, string $taxId, MemberTerms $terms, string $uid): array {
+	public function create(int $spaceId, int $contactId, string $taxId, MemberTerms $terms, string $uid,
+		?string $userId = null): array {
 		$tax = TaxId::parse($taxId);
 		$terms->requireFirstVersion();
+		$userId = $this->account($userId);
 		$this->finance->requireActiveContact($spaceId, Application::APP_ID, $contactId);
 		$now = $this->time->getTime();
 		$this->db->beginTransaction();
@@ -116,6 +121,7 @@ final class MemberService {
 				'space_id' => $q->createNamedParameter($spaceId, IQueryBuilder::PARAM_INT),
 				'contact_id' => $q->createNamedParameter($contactId, IQueryBuilder::PARAM_INT),
 				'tax_id' => $q->createNamedParameter($tax->digits),
+				'user_id' => $q->createNamedParameter($userId, $userId === null ? IQueryBuilder::PARAM_NULL : IQueryBuilder::PARAM_STR),
 				'created_by' => $q->createNamedParameter($uid),
 				'created_at' => $q->createNamedParameter($now, IQueryBuilder::PARAM_INT),
 			])->executeStatement();
@@ -125,7 +131,8 @@ final class MemberService {
 		} catch (DbException $e) {
 			$this->db->rollBack();
 			if ($e->getReason() === DbException::REASON_UNIQUE_CONSTRAINT_VIOLATION) {
-				throw new DomainException('member_conflict', previous: $e);
+				throw new DomainException($userId !== null && $this->userTaken($spaceId, $userId, null)
+					? 'member_user_conflict' : 'member_conflict', previous: $e);
 			}
 			throw $e;
 		} catch (Throwable $e) {
@@ -181,6 +188,61 @@ final class MemberService {
 			}
 		}
 		throw new DomainException('member_version_not_found');
+	}
+
+	/**
+	 * Link a member to a Nextcloud account, or unlink it with null. The link
+	 * is optional and never part of the calculation; an account belongs to at
+	 * most one member of the workspace.
+	 *
+	 * @return LibreFinanceCooperativeProductionMemberDetail
+	 */
+	public function linkUser(int $spaceId, int $memberId, ?string $userId): array {
+		$userId = $this->account($userId);
+		$this->memberRow($spaceId, $memberId);
+		if ($userId !== null && $this->userTaken($spaceId, $userId, $memberId)) {
+			throw new DomainException('member_user_conflict');
+		}
+		try {
+			$q = $this->db->getQueryBuilder();
+			$q->update(self::MEMBERS)
+				->set('user_id', $q->createNamedParameter($userId, $userId === null ? IQueryBuilder::PARAM_NULL : IQueryBuilder::PARAM_STR))
+				->where($q->expr()->eq('space_id', $q->createNamedParameter($spaceId, IQueryBuilder::PARAM_INT)))
+				->andWhere($q->expr()->eq('id', $q->createNamedParameter($memberId, IQueryBuilder::PARAM_INT)))
+				->executeStatement();
+		} catch (DbException $e) {
+			if ($e->getReason() === DbException::REASON_UNIQUE_CONSTRAINT_VIOLATION) {
+				throw new DomainException('member_user_conflict', previous: $e);
+			}
+			throw $e;
+		}
+		return $this->get($spaceId, $memberId);
+	}
+
+	/** An existing Nextcloud account id, as stored by Nextcloud; null or empty means none. */
+	private function account(?string $userId): ?string {
+		if ($userId === null || trim($userId) === '') {
+			return null;
+		}
+		$user = ($this->users ?? Server::get(IUserManager::class))->get($userId);
+		if ($user === null) {
+			throw new DomainException('user_not_found');
+		}
+		return $user->getUID();
+	}
+
+	/** Whether another member of the space is linked to the account. */
+	private function userTaken(int $spaceId, string $userId, ?int $exceptMemberId): bool {
+		$q = $this->db->getQueryBuilder();
+		$q->select('id')->from(self::MEMBERS)
+			->where($q->expr()->eq('space_id', $q->createNamedParameter($spaceId, IQueryBuilder::PARAM_INT)))
+			->andWhere($q->expr()->eq('user_id', $q->createNamedParameter($userId)));
+		foreach ($q->executeQuery()->fetchAllAssociative() as $row) {
+			if ((int)$row['id'] !== $exceptMemberId) {
+				return true;
+			}
+		}
+		return false;
 	}
 
 	private function lockingReads(): bool {
@@ -265,6 +327,7 @@ final class MemberService {
 			'contactId' => (int)$row['contact_id'],
 			'taxId' => $taxId,
 			'taxIdKind' => strlen($taxId) === 11 ? 'cpf' : 'cnpj',
+			'userId' => ($row['user_id'] ?? null) === null ? null : (string)$row['user_id'],
 			'createdBy' => (string)$row['created_by'],
 			'createdAt' => (int)$row['created_at'],
 		];

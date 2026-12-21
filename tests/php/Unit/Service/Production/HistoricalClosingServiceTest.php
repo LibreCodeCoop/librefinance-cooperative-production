@@ -47,7 +47,7 @@ final class HistoricalClosingServiceTest extends DatabaseTestCase {
 	private function service(): HistoricalClosingService {
 		$db = $this->db();
 		return new HistoricalClosingService($db, $this->time(), new MemberService($db, $this->createStub(FinanceApi::class),
-			$this->time()), new RunRepository($db));
+			$this->time(), $this->createStub(\OCP\IUserManager::class)), new RunRepository($db));
 	}
 
 	private const CSV = "Competência;Cooperado;Plantões;Horas;Produção;Descontos;Líquido;Repasse\n"

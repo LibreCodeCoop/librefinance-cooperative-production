@@ -899,6 +899,7 @@
                     "contactId",
                     "taxId",
                     "taxIdKind",
+                    "userId",
                     "createdBy",
                     "createdAt"
                 ],
@@ -920,6 +921,10 @@
                             "cpf",
                             "cnpj"
                         ]
+                    },
+                    "userId": {
+                        "type": "string",
+                        "nullable": true
                     },
                     "createdBy": {
                         "type": "string"
@@ -4237,6 +4242,12 @@
                                         "nullable": true,
                                         "default": null,
                                         "description": "Competence from which these terms apply, not after activeFrom; defaults to activeFrom"
+                                    },
+                                    "userId": {
+                                        "type": "string",
+                                        "nullable": true,
+                                        "default": null,
+                                        "description": "Optional Nextcloud account of the member; null or empty leaves it unlinked"
                                     }
                                 }
                             }
@@ -4312,7 +4323,7 @@
                         }
                     },
                     "404": {
-                        "description": "Workspace, module or contact not found",
+                        "description": "Workspace, module, contact or Nextcloud account not found",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -4322,7 +4333,7 @@
                         }
                     },
                     "409": {
-                        "description": "Contact or tax identifier already registered",
+                        "description": "Contact, tax identifier or Nextcloud account already registered",
                         "content": {
                             "application/json": {
                                 "schema": {
@@ -4333,6 +4344,141 @@
                     },
                     "422": {
                         "description": "Invalid tax identifier or terms, or effectiveFrom after activeFrom",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    }
+                }
+            }
+        },
+        "/index.php/apps/librefinance_coop_production/api/spaces/{spaceId}/members/{memberId}/user": {
+            "put": {
+                "operationId": "member-link-user",
+                "summary": "Link a cooperative member to a Nextcloud account, or unlink it",
+                "description": "The link is optional and does not change any calculation. A Nextcloud account belongs to at most one member of the workspace.",
+                "tags": [
+                    "member"
+                ],
+                "security": [
+                    {
+                        "bearer_auth": []
+                    },
+                    {
+                        "basic_auth": []
+                    }
+                ],
+                "requestBody": {
+                    "required": false,
+                    "content": {
+                        "application/json": {
+                            "schema": {
+                                "type": "object",
+                                "properties": {
+                                    "userId": {
+                                        "type": "string",
+                                        "nullable": true,
+                                        "default": null,
+                                        "description": "Nextcloud account id; null or empty removes the link"
+                                    }
+                                }
+                            }
+                        }
+                    }
+                },
+                "parameters": [
+                    {
+                        "name": "spaceId",
+                        "in": "path",
+                        "description": "Workspace identifier",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    {
+                        "name": "memberId",
+                        "in": "path",
+                        "description": "Cooperative member identifier",
+                        "required": true,
+                        "schema": {
+                            "type": "integer",
+                            "format": "int64"
+                        }
+                    },
+                    {
+                        "name": "OCS-APIRequest",
+                        "in": "header",
+                        "description": "Required to be true for the API request to pass",
+                        "required": true,
+                        "schema": {
+                            "type": "boolean",
+                            "default": true
+                        }
+                    }
+                ],
+                "responses": {
+                    "200": {
+                        "description": "Member with its account link",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/MemberDetail"
+                                }
+                            }
+                        }
+                    },
+                    "401": {
+                        "description": "Authentication required",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "anyOf": [
+                                        {
+                                            "$ref": "#/components/schemas/Error"
+                                        },
+                                        {
+                                            "type": "object",
+                                            "required": [
+                                                "message"
+                                            ],
+                                            "properties": {
+                                                "message": {
+                                                    "type": "string"
+                                                }
+                                            }
+                                        }
+                                    ]
+                                }
+                            }
+                        }
+                    },
+                    "403": {
+                        "description": "Manager role required or module disabled",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "404": {
+                        "description": "Workspace, module, member or Nextcloud account not found",
+                        "content": {
+                            "application/json": {
+                                "schema": {
+                                    "$ref": "#/components/schemas/Error"
+                                }
+                            }
+                        }
+                    },
+                    "409": {
+                        "description": "The account is already linked to another member of the workspace",
                         "content": {
                             "application/json": {
                                 "schema": {

@@ -70,13 +70,14 @@ final class MemberController extends ModuleApiController {
 	 * @param int $dependents Number of dependents, 0..99
 	 * @param int $capitalDeductionMinor Fixed monthly capital deduction in minor units, not negative
 	 * @param ?string $effectiveFrom Competence from which these terms apply, not after activeFrom; defaults to activeFrom
+	 * @param ?string $userId Optional Nextcloud account of the member; null or empty leaves it unlinked
 	 * @return JSONResponse<Http::STATUS_CREATED, LibreFinanceCooperativeProductionMemberDetail, array{}>|JSONResponse<Http::STATUS_UNAUTHORIZED|Http::STATUS_FORBIDDEN|Http::STATUS_NOT_FOUND|Http::STATUS_CONFLICT|Http::STATUS_UNPROCESSABLE_ENTITY, LibreFinanceCooperativeProductionError, array{}>
 	 *
 	 * 201: Member registered with version 1
 	 * 401: Authentication required
 	 * 403: Manager role required or module disabled
-	 * 404: Workspace, module or contact not found
-	 * 409: Contact or tax identifier already registered
+	 * 404: Workspace, module, contact or Nextcloud account not found
+	 * 409: Contact, tax identifier or Nextcloud account already registered
 	 * 422: Invalid tax identifier or terms, or effectiveFrom after activeFrom
 	 */
 	#[OpenAPI(scope: OpenAPI::SCOPE_DEFAULT)]
@@ -84,10 +85,34 @@ final class MemberController extends ModuleApiController {
 	#[FrontpageRoute(verb: 'POST', url: '/api/spaces/{spaceId}/members')]
 	public function create(int $spaceId, int $contactId, string $taxId, string $weight, int $contractedHours,
 		string $activeFrom, ?string $activeThrough = null, int $dependents = 0, int $capitalDeductionMinor = 0,
-		?string $effectiveFrom = null): JSONResponse {
+		?string $effectiveFrom = null, ?string $userId = null): JSONResponse {
 		return $this->gated($spaceId, fn (string $uid): array => $this->members->create($spaceId, $contactId, $taxId,
 			new MemberTerms($effectiveFrom ?? $activeFrom, $dependents, $weight, $contractedHours,
-				$activeFrom, $activeThrough, $capitalDeductionMinor), $uid), 201);
+				$activeFrom, $activeThrough, $capitalDeductionMinor), $uid, $userId), 201);
+	}
+
+	/**
+	 * Link a cooperative member to a Nextcloud account, or unlink it
+	 *
+	 * The link is optional and does not change any calculation. A Nextcloud
+	 * account belongs to at most one member of the workspace.
+	 *
+	 * @param int $spaceId Workspace identifier
+	 * @param int $memberId Cooperative member identifier
+	 * @param ?string $userId Nextcloud account id; null or empty removes the link
+	 * @return JSONResponse<Http::STATUS_OK, LibreFinanceCooperativeProductionMemberDetail, array{}>|JSONResponse<Http::STATUS_UNAUTHORIZED|Http::STATUS_FORBIDDEN|Http::STATUS_NOT_FOUND|Http::STATUS_CONFLICT, LibreFinanceCooperativeProductionError, array{}>
+	 *
+	 * 200: Member with its account link
+	 * 401: Authentication required
+	 * 403: Manager role required or module disabled
+	 * 404: Workspace, module, member or Nextcloud account not found
+	 * 409: The account is already linked to another member of the workspace
+	 */
+	#[OpenAPI(scope: OpenAPI::SCOPE_DEFAULT)]
+	#[NoAdminRequired]
+	#[FrontpageRoute(verb: 'PUT', url: '/api/spaces/{spaceId}/members/{memberId}/user')]
+	public function linkUser(int $spaceId, int $memberId, ?string $userId = null): JSONResponse {
+		return $this->gated($spaceId, fn (): array => $this->members->linkUser($spaceId, $memberId, $userId));
 	}
 
 	/**

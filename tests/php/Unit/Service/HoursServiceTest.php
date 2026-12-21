@@ -81,7 +81,7 @@ final class HoursServiceTest extends DatabaseTestCase {
 		$finance = $this->createStub(FinanceApi::class);
 		$time = $this->createStub(ITimeFactory::class);
 		$time->method('getTime')->willReturn(1767225600);
-		$members = new ActiveMembers(new MemberService($db, $finance, $time));
+		$members = new ActiveMembers(new MemberService($db, $finance, $time, $this->createStub(\OCP\IUserManager::class)));
 		$mappings = new CustomerMappingService($db, $finance, $time);
 		$settings = new SettingsService($db, $finance, $time);
 		$hours = new HoursService($db, $finance, $time, $members, $settings, new RunRepository($db));
