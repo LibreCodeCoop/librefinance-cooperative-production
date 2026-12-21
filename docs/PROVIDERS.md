@@ -20,13 +20,12 @@ Listen to `RegisterProductionProvidersEvent` in the app's `register()`:
 $context->registerEventListener(RegisterProductionProvidersEvent::class, MyProvidersListener::class);
 ```
 
-and in the listener call `registerModel()`, `registerHoursSource()` or
-`registerSettings()`. The module dispatches the event at most once per
+and in the listener call `registerModel()`, `registerHoursSource()`,
+`registerSettings()` or `registerTimeTrackerPolicy()`. The module dispatches the event at most once per
 request; the first registration of an id wins. A model id the module owns
-(`revenue_distribution`) is accepted only from its owners: the module's own
-class and the LibreCode model app (classes under
-`OCA\LibreFinanceCoopLibreCode\`); another app's model of that id is
-ignored, and so is any anonymous class.
+(`revenue_distribution`) is accepted only from its owner, the LibreCode
+model app (classes under `OCA\LibreFinanceCoopLibreCode\`); another app's
+model of that id is ignored, and so is any anonymous class.
 
 ## Production model
 
@@ -58,30 +57,25 @@ with the module's id, after the module gate); it never writes. A workspace
 whose model has no provider (app missing or disabled, or written for
 another contract version) gets blocked runs: `production_model_unavailable`.
 
-The module registers its own models this way: `revenue_distribution`
-(`RevenueDistributionModel`, the LibreCode kernel, see
-[CALCULATION.md](CALCULATION.md); its approval digest covers the explicit
-overrides) and `valued_entries` (`ValuedEntriesModel`, see
-[PRODUCTION-ENTRIES.md](PRODUCTION-ENTRIES.md)). `valued_entries` is
-registered before the event is dispatched, so another app's model of that id
-never replaces it. `revenue_distribution` is registered after the event, only
-when the LibreCode model app (`librefinance_coop_librecode`) did not register
-it: that app's model has the same kernel version, hashes the same inputs and
-calculates the same results, so runs calculated before it was installed keep
-their hash. While the app is installed it owns the entry overrides and the
-sector contacts (copied once from the module when it is installed), and the
-module's own routes that change them (`PUT`/`DELETE /overrides`,
-`PUT`/`DELETE /settings/sector-contacts`) answer `409 librecode_managed_by_app`;
-reading them keeps working. Without the app the module's own model reads the
-overrides, sector contacts and earlier appropriations through the module's
-own services.
+The module registers one model of its own, `valued_entries`
+(`ValuedEntriesModel`, see [PRODUCTION-ENTRIES.md](PRODUCTION-ENTRIES.md)),
+before the event is dispatched, so another app's model of that id never
+replaces it. `revenue_distribution` (the LibreCode kernel, see
+[CALCULATION.md](CALCULATION.md)) is the model of the LibreCode app
+(`librefinance_coop_librecode`), which also keeps the entry overrides and
+the sector contacts it reads; before 0.9 the module had its own copy, with
+the same kernel version, inputs and hashes, so runs calculated before keep
+their hash. Without the app, a workspace using `revenue_distribution` gets
+blocked runs and the setup check (`occ setupchecks`) warns.
 
 ## Hours sources
 
 `WorkHoursSource` reads the hours worked per member and client contact of a
-competence. The module registers its own: `csv` (`CsvHoursSource`, the
-uploaded file of `POST /hours/{competence}/csv`, option `csv`) and `kimai`
-(`KimaiHoursSource`, `POST /hours/{competence}/kimai`, option `contracted`).
+competence. The module registers its own `csv` (`CsvHoursSource`, the
+uploaded file of `POST /hours/{competence}/csv`, option `csv`); the Kimai
+connector app (`librefinance_kimai`) registers `kimai`, imported by
+`POST /hours/{competence}/kimai` (option `contracted`; without the connector
+`422 hours_source_unavailable`).
 An import of a source (`HoursImportService::import`):
 
 1. refuses a closed competence (`competence_closed`) before calling the source;
@@ -100,13 +94,9 @@ Hours are stored under the source id, which must have 1..8 characters
 production model reads them all. A manual contract takes precedence over a
 source's; between sources, the lowest id. The module's `csv` source is
 registered before the event, so another app's source of that id never
-replaces it. Its `kimai` source is registered after the event, only when no
-app registered one: the Kimai connector app (`librefinance_kimai`) replaces
-it. While the connector is installed it owns the Kimai connection, the user
-links and the Kimai customer mappings, and the module's own routes that
-change them answer `409 kimai_managed_by_connector` (reading them and the
-import route `POST /hours/{competence}/kimai`, which uses the connector's
-source, keep working).
+replaces it. The Kimai connection, user links and Kimai customer mappings
+are kept by the connector; the module's earlier Kimai mappings stay as
+read-only history and saving one answers `409 kimai_managed_by_connector`.
 
 ## Connector services
 
@@ -119,10 +109,13 @@ through two services of `lib/PublicAPI`, always after `ProductionGate`:
   own and never calls `FinanceApi`.
 - `TimeTrackerRules::apply()`: for a time tracker's entries mapped to
   members and contacts (with their tracker project, customer and user), which
-  entries count and the contracts derived from the time budgets, as the
-  module's `kimai` source applies them (today the legacy LibreCode rules, see
-  [CALCULATION.md](CALCULATION.md)). Project and customer details are read
-  through the callbacks the connector passes, once each.
+  entries count and the contracts derived from the time budgets, by the
+  `TimeTrackerPolicy` an app registered (`registerTimeTrackerPolicy()`; the
+  LibreCode app registers the legacy LibreCode rules, see
+  [CALCULATION.md](CALCULATION.md)), given the workspace's internal contacts.
+  Without a policy every entry counts and no contract is derived (`contracts`
+  null: the stored contracts stay). Project and customer details are read
+  through the callbacks the connector passes.
 
 ## Model services
 

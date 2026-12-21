@@ -9,11 +9,13 @@ Optional [LibreFinance](https://github.com/LibreCodeCoop/librefinance) extension
 
 It replaces the LibreCode [`producao-cooperativista`](https://github.com/LibreCodeCoop/producao-cooperativista) ETL with the same economic rules, now reading and writing LibreFinance data instead of Akaunting.
 
-**Development preview.** This version contains the exact calculation kernel, the module settings, the cooperative members, the worked hours (CSV and Kimai imports), the production runs with their calculation memory read from the workspace's LibreFinance data, the import of historical closings, the valued production entries posted by a source app ([docs/PRODUCTION-ENTRIES.md](docs/PRODUCTION-ENTRIES.md)), the API through which other apps add production models ([docs/PROVIDERS.md](docs/PROVIDERS.md)), and the publication of approved runs as LibreFinance bills ([docs/PUBLICATION.md](docs/PUBLICATION.md)).
+**Development preview.** This version is the core of the cooperative production: the module settings, the cooperative members, the worked hours (CSV import, and Kimai through the Kimai connector app), the production runs with their calculation memory read from the workspace's LibreFinance data, the import of historical closings, the valued production entries posted by a source app ([docs/PRODUCTION-ENTRIES.md](docs/PRODUCTION-ENTRIES.md)), the API through which other apps add production models ([docs/PROVIDERS.md](docs/PROVIDERS.md)), and the publication of approved runs as LibreFinance bills ([docs/PUBLICATION.md](docs/PUBLICATION.md)).
+
+The production models come from apps: the module provides `valued_entries`; LibreCode's revenue distribution (`revenue_distribution`, the legacy kernel, entry overrides, sector contacts and the legacy time tracker rules) is the app [`librefinance_coop_librecode`](https://github.com/LibreCodeCoop/librefinance-coop-librecode), and the Kimai hours source is the app [`librefinance_kimai`](https://github.com/LibreCodeCoop/librefinance-kimai). Without the LibreCode app a workspace using `revenue_distribution` gets blocked runs (`production_model_unavailable`) and the setup check warns.
 
 ## What is calculated
 
-See [docs/CALCULATION.md](docs/CALCULATION.md) for every rule and formula:
+See [docs/CALCULATION.md](docs/CALCULATION.md) for every rule and formula (the revenue distribution is calculated by the LibreCode app):
 
 - administrative fee `max(D, min(A × P/100, 2D))`, customer costs per customer, production base per receipt;
 - distribution by weighted hours with largest-remainder cents, fixed-discount customers, general income and under-worked contracts;
@@ -45,13 +47,11 @@ Hours are stored per competence, member and customer contact in seconds, with th
 | --- | --- |
 | `GET /hours/{YYYY-MM}` | Totals per member and per customer, rows per source, current batch per source and contracted seconds per customer |
 | `POST /hours/{YYYY-MM}/csv` | CSV as `csv` text (JSON) or multipart `file`: `member_id` or `member_tax_id`; `customer_contact_id` or `customer_ref`; `date` or `competence`; `seconds` or `duration` (`h:mm[:ss]`); `,` `;` or tab |
-| `POST /hours/{YYYY-MM}/kimai` | Fetch the month's finished timesheets from Kimai (`GET /api/timesheets?user=all&full=true`, paginated, Bearer token) and, with `contracted` (default), the contracted hours from the Kimai time budgets |
+| `POST /hours/{YYYY-MM}/kimai` | Import the month's hours through the `kimai` hours source of the Kimai connector app (`422 hours_source_unavailable` without it) and, with `contracted` (default), the contracts the time tracker rules derive |
 | `PUT /hours/{YYYY-MM}/contracted` | Manual contracted seconds per customer (take precedence over Kimai budgets; the Kimai-derived contract is kept and applies again when the manual one is removed) |
-| `GET`, `PUT /customer-mappings`, `DELETE /customer-mappings/{id}` | External customer (`csv` reference or `kimai` customer ID) → active LibreFinance contact |
-| `GET`, `PUT /kimai` | Kimai HTTPS base URL, member link field (`id`, `username` or `accountNumber`) and API token; the token is kept encrypted in the Nextcloud credentials manager and only `tokenSet` is returned; changing the base URL while a token is stored requires a token in the same request (`422 kimai_token_required`) |
-| `GET /kimai/links`, `PUT /members/{memberId}/kimai` | Link of each member to the Kimai user value of the configured field |
+| `GET`, `PUT /customer-mappings`, `DELETE /customer-mappings/{id}` | CSV customer reference → active LibreFinance contact (Kimai customers are mapped in the Kimai connector app: `409 kimai_managed_by_connector`) |
 
-Kimai imports follow the legacy ETL (see [docs/CALCULATION.md](docs/CALCULATION.md#worked-and-contracted-hours-kimai)): external customers' hours count only on projects with a time budget that are active in the month, internal customers' on every project; the contract of a project is the greatest of its worked time, its budget and its customer's budget, and a customer takes the contract of its first legacy row. Kimai's `budgetType` is ignored, as in the legacy.
+Which Kimai entries count follows the workspace's time tracker rules (`TimeTrackerPolicy`, registered by the LibreCode app with the legacy ETL rules, see [docs/CALCULATION.md](docs/CALCULATION.md#worked-and-contracted-hours-kimai); without it every entry counts and no contract is derived): external customers' hours count only on projects with a time budget that are active in the month, internal customers' on every project; the contract of a project is the greatest of its worked time, its budget and its customer's budget, and a customer takes the contract of its first legacy row. Kimai's `budgetType` is ignored, as in the legacy.
 
 ## Production runs
 
@@ -64,9 +64,9 @@ A run calculates one worked competence from the revenue month's LibreFinance dat
 | `GET /runs/{runId}` | Full calculation memory: indicators with formulas, input lines with their core ids, member statements |
 | `GET /runs/{runId}/members/{memberId}` | One member's statement (hours, production, FRRA, allowance, gross, INSS, IRPF, discounts, net) |
 | `POST /runs/{runId}/approve` | Approve (inputs re-checked; `supersede: true` to replace an approved run) |
-| `GET`, `PUT /settings/sector-contacts`, `DELETE /settings/sector-contacts?taxId=&sector=` | Contact of each legacy customer `<tax id>\|<sector>` (an entry whose custom fields carry `customer_cnpj` and `sector`); `PUT` replaces the whole list (`{sectorContacts: [{taxId, sector, contactId}]}`, at most 1000 rows); an unmapped sector blocks the run (`customer_sector_unresolved`) |
-| `GET`, `PUT /overrides`, `DELETE /overrides/{id}` | Competence, fixed discount, treatment (`include_pending`, `ignore`, `distinct`) and contract customer of a core cash event or document; refused (`competence_closed`) when it would change what an approved run read, except `distinct` |
 | `POST /closings/import` | Import closings of another system as approved runs; `replace: true` replaces an imported closing without active capital retention ([docs/HISTORICAL-CLOSINGS.md](docs/HISTORICAL-CLOSINGS.md#replacing-an-imported-closing)) |
+
+The entry overrides and the sector contacts of the revenue distribution are routes of the LibreCode app (`/apps/librefinance_coop_librecode/api/spaces/{spaceId}/overrides`, `/sector-contacts`).
 
 ## Valued production entries
 
@@ -104,6 +104,7 @@ The runs need the LibreFinance core read API for modules (`FinanceApi::cashEvent
 
 ## Upgrade notes
 
+- 0.9.0: the module is the core only. The revenue distribution kernel, the entry overrides, the sector contacts and the legacy Kimai rules are removed from the module (they are in `librefinance_coop_librecode`), and so are its Kimai client, connection, user links and Kimai customer mappings (they are in `librefinance_kimai`). Their tables (`lfcp_overrides`, `lfcp_sector_contacts`, `lfcp_kimai`, `lfcp_member_links`, Kimai rows of `lfcp_customer_map`) stay as read-only history and are copied by those apps at install; a later release drops them. Install the three apps in the same maintenance window: see [docs/UPGRADE.md](docs/UPGRADE.md). New `TimeTrackerPolicy` (`lib/PublicAPI`), registered with `registerTimeTrackerPolicy()`; new setup check for configured models without a provider. Approved runs, their memory and their input hashes do not change.
 - 0.8.5: the Kimai connector app (`librefinance_kimai`) can replace the module's `kimai` hours source: the module registers its own only when no app registered one, and while the connector is installed the module's routes that change the Kimai connection, user links or Kimai customer mappings answer `409 kimai_managed_by_connector`. New connector services in `lib/PublicAPI`: `ProductionDirectory` (members and contacts of a workspace) and `TimeTrackerRules` (which time tracker entries count and the contracts derived from budgets, the rules the module's own Kimai import uses). No schema change; without the connector nothing changes.
 - 0.8.6: the LibreCode model app (`librefinance_coop_librecode`) can replace the module's `revenue_distribution` model: the module registers its own only when that app did not, and only the module and that app may register the id. While the app is installed the module's routes that change the entry overrides or the sector contacts answer `409 librecode_managed_by_app`. New model services in `lib/PublicAPI`: `ProductionContexts`, `ProductionRuns` and `ProductionRules`, and `ProductionContext::roles()`. No schema change; without the app nothing changes.
 - 0.8.4: the CSV and Kimai hour imports are hours sources registered by the module itself (`WorkHoursSource` ids `csv` and `kimai`), with the same results and errors as before; other apps can register their own (ids of up to 8 characters), stored under their id beside the others. `WorkHoursSource::fetch()` now takes the import options and returns the entries with their rows, the skipped count, the derived contracts and the errors. The `source` of hour imports, batches and rows and the hours `contractSource` are now plain strings in the API. New `GET /api/spaces/{spaceId}/capabilities` lists the production models, hours sources and settings screens of the workspace (manager role, as every route). No schema change.
@@ -153,6 +154,6 @@ composer run openapi        # regenerate openapi.json with the official extracto
 composer run openapi:check  # fail when openapi.json is stale
 ```
 
-The unit suite includes the legacy golden vectors (`tests/fixtures/calculation-v1.json`) and 400 member statements computed by the legacy `Values` class (`tests/fixtures/settlement-legacy-v1.json`, regenerated with `tools/generate-legacy-settlement-vectors.php`). Expected values are never edited by hand.
+The unit suite includes 400 member statements computed by the legacy `Values` class (`tests/fixtures/settlement-legacy-v1.json`, regenerated with `tools/generate-legacy-settlement-vectors.php`). Expected values are never edited by hand.
 
-`tests/integration.php` runs inside an installed Nextcloud with the LibreFinance core next to this app.
+`tests/integration.php` runs inside an installed Nextcloud with the LibreFinance core next to this app; with the LibreCode and Kimai apps installed it also covers the runs, publication and retention of the revenue distribution, without them only what the module does alone. The legacy golden vectors of the kernel are in the LibreCode app.
