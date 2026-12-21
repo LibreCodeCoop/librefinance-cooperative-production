@@ -129,7 +129,9 @@ final class MemberDeductionsTest extends TestCase {
 		$nobody = self::bill(73, self::DISCOUNT_CHILD, '2026-04-11', 300, 'issued', self::NOT_A_MEMBER);
 		$selected = self::select([$bill, $outside, $nobody]);
 		self::assertSame([], $selected['blockers']);
-		self::assertSame([], $selected['warnings']);
+		// A discount bill naming no member deducts nothing, visibly.
+		self::assertSame([['code' => 'deduction_not_a_member', 'reference' => 'liquid-discount:document:73']],
+			$selected['warnings']);
 		self::assertSame([1 => ['liquidDiscountCents' => 1234, 'advancesCents' => []],
 			2 => ['liquidDiscountCents' => 5678, 'advancesCents' => []]], $selected['members']);
 		self::assertSame(['liquid-discount:document:71:1' => null, 'liquid-discount:document:71:2' => null,
@@ -137,6 +139,59 @@ final class MemberDeductionsTest extends TestCase {
 		$line = $selected['lines'][1];
 		self::assertSame([2, self::NOT_A_MEMBER, 71, 2], [$line['memberId'], $line['contactId'], $line['documentId'],
 			$line['detail']['lineNo']]);
+	}
+
+	public function testASupplierBillNamesTheMembersInItsNotesAsTheLegacy(): void {
+		// Legacy updateLiquidDiscounts: the notes rows `Cooperado: …, CPF: <digits>, Valor: R$ <amount>`,
+		// the amount of the row (not of any line), the first row per member and bill.
+		$bill = self::bill(91, self::DISCOUNT_CHILD, '2026-04-10', 999999, 'issued', self::NOT_A_MEMBER);
+		$bill['notes'] = "Plano de saúde 04/2026\n"
+			. "Cooperado: A, CPF: 00011122233, Valor: R$ 1.592,65\n"
+			. "cooperado: B, CPF: 11122233344; Valor: 10,5\n"
+			. "Cooperado: A, CPF: 00011122233, Valor: R$ 7,00\n"
+			. "Cooperado: X, CPF: 99988877766, Valor: R$ abc\n"
+			. "\tObservação livre";
+		// Lines naming a member are not read once the notes name one.
+		$bill['lines'] = [['lineNo' => 1, 'description' => 'Cooperado: A, CPF: 00011122233', 'totalMinor' => 1]];
+		$selected = self::select([$bill]);
+		self::assertSame([], $selected['blockers']);
+		self::assertSame([], $selected['warnings']);
+		self::assertSame([1 => ['liquidDiscountCents' => 159265, 'advancesCents' => []],
+			2 => ['liquidDiscountCents' => 1050, 'advancesCents' => []]], $selected['members']);
+		self::assertSame(['liquid-discount:document:91:note:2' => null, 'liquid-discount:document:91:note:3' => null],
+			self::reasons($selected));
+		$line = $selected['lines'][0];
+		self::assertSame([1, self::NOT_A_MEMBER, 91, 2], [$line['memberId'], $line['contactId'], $line['documentId'],
+			$line['detail']['noteRow']]);
+	}
+
+	public function testANoteRowOfAMemberWithAnUnreadableAmountBlocks(): void {
+		foreach (['R$ abc', '0,00', '1.5,00', '', '12,345'] as $value) {
+			$bill = self::bill(92, self::DISCOUNT_CHILD, '2026-04-10', 500, 'issued', self::NOT_A_MEMBER);
+			$bill['notes'] = "Cooperado: A, CPF: 00011122233, Valor: $value\nCooperado: B, CPF: 11122233344, Valor: R$ 5,00";
+			$bill['lines'] = [['lineNo' => 1, 'description' => 'Cooperado: A, CPF: 00011122233', 'totalMinor' => 500]];
+			$selected = self::select([$bill]);
+			self::assertSame([['code' => 'deduction_note_invalid', 'reference' => 'liquid-discount:document:92:note:1']],
+				$selected['blockers'], $value);
+			// The valid row still counts; the lines are not read as a fallback for a bill with an invalid row.
+			self::assertSame([2 => ['liquidDiscountCents' => 500, 'advancesCents' => []]], $selected['members'], $value);
+		}
+	}
+
+	public function testNotesNamingNoMemberFallBackToTheLinesAndTheContact(): void {
+		$lines = self::bill(93, self::DISCOUNT_CHILD, '2026-04-10', 700, 'issued', self::NOT_A_MEMBER);
+		$lines['notes'] = "Cooperado: X, CPF: 99988877766, Valor: R$ 7,00\nsem cooperado";
+		$lines['lines'] = [['lineNo' => 1, 'description' => 'Cooperado: B, CPF: 11122233344', 'totalMinor' => 700]];
+		// A member's own bill is wholly theirs, whatever its notes say.
+		$own = self::bill(94, self::DISCOUNT_CHILD, '2026-04-11', 300, 'issued', self::CONTACT_A);
+		$own['notes'] = 'Cooperado: B, CPF: 11122233344, Valor: R$ 1,00';
+		$selected = self::select([$lines, $own]);
+		self::assertSame([], $selected['blockers']);
+		self::assertSame([], $selected['warnings']);
+		self::assertSame([1 => ['liquidDiscountCents' => 300, 'advancesCents' => []],
+			2 => ['liquidDiscountCents' => 700, 'advancesCents' => []]], $selected['members']);
+		self::assertSame(['liquid-discount:document:93:1' => null, 'liquid-discount:document:94' => null],
+			self::reasons($selected));
 	}
 
 	public function testTheCompetenceAndTheTreatmentOfTheModuleApply(): void {

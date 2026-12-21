@@ -17,12 +17,15 @@ namespace OCA\LibreFinanceCooperativeProduction\Domain\Production;
  * - liquid discount (desconto líquido): a bill of a category of the
  *   liquid_discount role whose competence is the revenue month, any status
  *   but cancelled (the legacy read every status). The legacy bill is the
- *   supplier's (a health plan, say) and names each member in a note line
- *   `Cooperado: <name>, CPF: <digits>, Valor: R$ <amount>`; here each bill
- *   LINE whose description names a member's tax id (`CPF:` or `CNPJ:`) is
- *   that member's discount, by the line's amount, the first such line per
- *   member and bill (legacy `break`); a bill whose contact is a member is
- *   wholly that member's discount;
+ *   supplier's (a health plan, say) and names each member in a row of the
+ *   document NOTES `Cooperado: <name>, CPF: <digits>, Valor: R$ <amount>`:
+ *   each such row naming a member is that member's discount by the row's
+ *   amount, the first row per member and bill (legacy `break`); a row whose
+ *   amount cannot be read blocks the run (deduction_note_invalid). A bill
+ *   whose notes name no member falls back to its LINES: each line whose
+ *   description names a member's tax id (`CPF:` or `CNPJ:`) is that member's
+ *   discount by the line's amount, the first such line per member and bill;
+ *   a bill whose contact is a member is wholly that member's discount;
  * - advance (adiantamento): a PAID bill of a category of the member_advance
  *   role whose competence is the revenue month, its total deducted from the
  *   net of the member that is the bill's contact (legacy: `status = paid`,
@@ -40,7 +43,7 @@ namespace OCA\LibreFinanceCooperativeProduction\Domain\Production;
  *
  * Every entry read is a line (counted or excluded with a reason). As in the
  * legacy, a bill that names no member is not deducted (excluded line
- * `not_a_member`, with the warning deduction_not_a_member for an advance);
+ * `not_a_member`, with the warning deduction_not_a_member);
  * a journal without a customer cannot name one and blocks
  * (deduction_without_member), one naming a contact that is not a member is
  * excluded and warned like a bill; a member without a statement in the run
@@ -122,9 +125,20 @@ final class MemberDeductions {
 				$this->place($out, $line, $reason, $overrides, $memberOfContact, $settled);
 				continue;
 			}
-			// A supplier's bill: each line naming a member's tax id is that member's discount.
+			// A supplier's bill: each member its notes name (legacy rows), else each line naming a
+			// member's tax id, is that member's discount.
 			$named = [];
-			foreach ($document['lines'] ?? [] as $item) {
+			$noted = self::notedMembers((string)($document['notes'] ?? ''), $memberOfTaxId);
+			foreach ($noted['invalid'] as $row) {
+				$out['blockers'][] = ['code' => 'deduction_note_invalid', 'reference' => $line['key'] . ':note:' . $row];
+			}
+			foreach ($noted['members'] as $member => [$row, $cents]) {
+				$named[$member] = true;
+				$this->place($out, ['key' => $line['key'] . ':note:' . $row, 'amountCents' => $cents,
+					'detail' => $line['detail'] + ['noteRow' => $row]] + $line, null, $overrides, $memberOfContact,
+					$settled, $member);
+			}
+			foreach ($named === [] && $noted['invalid'] === [] ? ($document['lines'] ?? []) : [] as $item) {
 				$member = self::namedMember((string)($item['description'] ?? ''), $memberOfTaxId);
 				if ($member === null || isset($named[$member]) || (int)$item['totalMinor'] <= 0) {
 					continue;
@@ -209,7 +223,8 @@ final class MemberDeductions {
 			// Legacy: a bill of another contact is never deducted from anyone.
 			$reason = 'not_a_member';
 		}
-		if ($reason === 'not_a_member' && ($line['kind'] === self::KIND_ADVANCE || $line['documentId'] === null)) {
+		if ($reason === 'not_a_member') {
+			// Visible, never silent: a deduction bill or entry that names no member deducts nothing.
 			$warn('deduction_not_a_member');
 		}
 		if ($reason === null && $member !== null && !isset($settled[$member])) {
@@ -232,6 +247,53 @@ final class MemberDeductions {
 			}
 		}
 		$out['lines'][] = $line;
+	}
+
+	/**
+	 * Members named in the rows of a bill's notes, legacy pattern
+	 * `Cooperado: <name>, CPF: <digits>[,;] Valor: [R$ ]<amount>` (amount in
+	 * Brazilian format, comma for cents, dots only between thousands): the
+	 * first row per member, with its 1-based row number and amount in cents.
+	 * A row of the pattern whose amount cannot be read, or is not positive, is
+	 * reported in `invalid`; rows naming a tax id that is not a member are
+	 * ignored, as in the legacy.
+	 *
+	 * @param array<string, int> $memberOfTaxId
+	 * @return array{members: array<int, array{0: int, 1: int}>, invalid: list<int>}
+	 */
+	private static function notedMembers(string $notes, array $memberOfTaxId): array {
+		$out = ['members' => [], 'invalid' => []];
+		foreach (explode("\n", $notes) as $index => $row) {
+			if (preg_match('/^Cooperado: .*CPF: (?<cpf>\d+)[,;]? Valor: (?:R\$ ?)?(?<value>.*)$/iu', $row, $m) !== 1) {
+				continue;
+			}
+			$member = $memberOfTaxId[InputRules::taxId($m['cpf']) ?? ''] ?? null;
+			if ($member === null) {
+				continue;
+			}
+			$cents = self::noteCents($m['value']);
+			if ($cents === null) {
+				$out['invalid'][] = $index + 1;
+				continue;
+			}
+			$out['members'][$member] ??= [$index + 1, $cents];
+		}
+		return $out;
+	}
+
+	/** Brazilian money text (`1.592,65`, `R$ 10`, `10,5`) to positive cents, or null. */
+	private static function noteCents(string $value): ?int {
+		$text = preg_replace('/\s+/u', '', $value) ?? '';
+		$text = preg_replace('/^R\$/i', '', $text) ?? '';
+		if (preg_match('/\A(?:([0-9]+)|([0-9]{1,3}(?:\.[0-9]{3})+))(?:,([0-9]{1,2}))?\z/', $text, $m) !== 1) {
+			return null;
+		}
+		$units = str_replace('.', '', $m[1] !== '' ? $m[1] : $m[2]);
+		if (strlen(ltrim($units, '0')) > 13) {
+			return null;
+		}
+		$cents = (int)$units * 100 + (int)str_pad($m[3] ?? '', 2, '0');
+		return $cents > 0 ? $cents : null;
 	}
 
 	/**
