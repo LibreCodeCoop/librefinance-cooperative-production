@@ -31,9 +31,11 @@ with the module upgraded and the apps missing:
    the module (`occ app:enable --groups=<group> librefinance_coop_librecode
    librefinance_kimai`). Their install copies the module's rows once, into
    their own tables, for every workspace they hold no data for yet.
-5. `occ setupchecks`: "LibreFinance Cooperative Production models" must
+5. Reload PHP (PHP-FPM or the web server), so its opcode cache drops the
+   module's removed files.
+6. `occ setupchecks`: "LibreFinance Cooperative Production models" must
    report every configured model installed.
-6. `occ maintenance:mode --off`.
+7. `occ maintenance:mode --off`.
 
 Upgrading the module from 0.8.4 or earlier straight to 0.9 is the same
 procedure: the module's own migrations run in step 4 before the apps copy.
@@ -53,6 +55,9 @@ its run):
    and sector contacts (`.../sector-contacts`) list what the module had.
 4. With Kimai, check the connection and links in the Kimai app
    (`GET /apps/librefinance_kimai/api/spaces/{spaceId}/connection`, `/links`).
+   Which Kimai entries count and the contracts derived from the time budgets
+   are the LibreCode app's time tracker policy: import Kimai hours again only
+   with both apps enabled (without a policy every entry counts).
 
 Approved runs, their memory, statements and publications never change.
 Nothing is approved or published by the upgrade.
