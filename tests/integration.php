@@ -624,6 +624,41 @@ $t->checkModule('a paid bill blocks the unpublish', $a, $app, 'POST', $runPath .
 $t->checkModule('the refused unpublish changed nothing', $a, $app, 'GET', $runPath . '/publication', null, 200,
 	static fn (array $v): bool => array_column($v['publications'] ?? [], 'status') === ['published', 'voided']
 		&& array_column($v['publications'] ?? [], 'revision') === [2, 1]);
+// Payment batch of the published run (draft only; no bank connection exists here, so the core refuses at the connection).
+$pdcBills = array_values(array_filter($republished['bills'] ?? [], static fn (array $bill): bool => ($bill['kind'] ?? '') === 'production'));
+$batchPath = $runPath . '/payment-batch';
+$t->checkModule('the payment batch preview lists every production bill without a destination', $a, $app, 'GET',
+	$batchPath . '/preview', null, 200, static fn (array $v): bool => array_column($v['members'] ?? [], 'invoiceId')
+		=== array_column($pdcBills, 'invoiceId')
+		&& ($v['members'][0]['openCents'] ?? null) === ($pdcBills[0]['totalCents'] ?? 0) - 100
+		&& ($v['members'][0]['billStatus'] ?? null) === 'partially_paid'
+		&& ($v['payableCount'] ?? null) === count($pdcBills) && ($v['withoutDestinationCount'] ?? null) === count($pdcBills)
+		&& ($v['totalCents'] ?? null) === 0 && array_key_exists('batch', $v) && $v['batch'] === null);
+$batchBody = ['connectionId' => 99999999, 'counterAccountId' => $chart['5000'], 'scheduledAt' => time() + 3600];
+$t->checkModule('members without a destination refuse the batch', $a, $app, 'POST', $batchPath, $batchBody, 422,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'members_without_destination'
+		&& array_column($v['members'] ?? [], 'contactId') === array_column($pdcBills, 'contactId'));
+$t->checkModule('leaving them all out leaves nothing to pay', $a, $app, 'POST', $batchPath,
+	$batchBody + ['excludeWithoutDestination' => true], 422,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'payment_batch_empty');
+$destinationContact = (int)($pdcBills[0]['contactId'] ?? 0);
+$t->check('add a synthetic Pix destination to a member', $a, 'POST', $base . '/contacts/' . $destinationContact
+	. '/payment-destinations', ['method' => 'pix_key', 'keyType' => 'evp', 'pixKey' => '123e4567-e89b-42d3-a456-426614174000'], 201);
+$t->checkModule('the preview shows the masked destination', $a, $app, 'GET', $batchPath . '/preview', null, 200,
+	static fn (array $v): bool => ($v['members'][0]['destination']['method'] ?? null) === 'pix_key'
+		&& !str_contains(json_encode($v), '426614174000') && ($v['withoutDestinationCount'] ?? null) === count($pdcBills) - 1);
+$t->checkModule('the batch reaches the core, which needs a paying bank connection', $a, $app, 'POST', $batchPath,
+	$batchBody + ['excludeWithoutDestination' => true], 404,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'connection_not_found');
+$t->checkModule('the refused batch left nothing stored', $a, $app, 'GET', $batchPath . '/preview', null, 200,
+	static fn (array $v): bool => array_key_exists('batch', $v) && $v['batch'] === null);
+$t->checkModule('viewer cannot preview the payment batch', $b, $app, 'GET', $batchPath . '/preview', null, 403);
+$t->checkModule('viewer cannot create the payment batch', $b, $app, 'POST', $batchPath,
+	$batchBody + ['excludeWithoutDestination' => true], 403);
+$t->checkModule('a superseded run has no payment batch', $a, $app, 'GET', $runs . '/' . $firstId . '/payment-batch/preview',
+	null, 409, static fn (array $v): bool => ($v['error'] ?? null) === 'run_not_approved');
+$t->checkModule('payment batch of an unknown run', $a, $app, 'GET', $runs . '/99999999/payment-batch/preview', null, 404,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'run_not_found');
 $t->checkModule('viewer cannot publish', $b, $app, 'POST', $runPath . '/publish', [], 403);
 $t->checkModule('viewer cannot read publications', $b, $app, 'GET', $runPath . '/publication', null, 403);
 $t->checkModule('viewer cannot change publication settings', $b, $app, 'PUT', $pubSettings, $pub, 403);
@@ -672,12 +707,15 @@ $postings = static fn (int $journal): array => $db->executeQuery('SELECT p.`acco
 	. ' LEFT JOIN `*PREFIX*lf_member_equity` m ON m.`posting_id` = p.`id` WHERE p.`journal_id` = ? ORDER BY p.`id`',
 	[$journal])->fetchAllAssociative();
 $lines = $postings($capJournal);
+// The core attributes only the member's capital leg (the equity account), so the member's retained_pending sums
+// to the retention; the liability counter leg carries no attribution.
 $t->record('the retention debits and credits the configured accounts, attributed to the member, without cash',
 	count($lines) === 2 && (int)$lines[0]['account_id'] === $capDebit && (int)$lines[0]['amount_minor'] === 5000
 	&& (int)$lines[1]['account_id'] === $capCredit && (int)$lines[1]['amount_minor'] === -5000
 	&& !array_filter(array_column($lines, 'is_bank'))
-	&& array_unique(array_map('intval', array_column($lines, 'contact_id'))) === [(int)($retained['entries'][0]['contactId'] ?? -1)]
-	&& array_unique(array_column($lines, 'classification')) === ['retained_pending'], 'postings', ['postings' => $lines]);
+	&& $lines[0]['contact_id'] === null && $lines[0]['classification'] === null
+	&& (int)$lines[1]['contact_id'] === (int)($retained['entries'][0]['contactId'] ?? -1)
+	&& $lines[1]['classification'] === 'retained_pending', 'postings', ['postings' => $lines]);
 $t->checkModule('retaining again returns the same journals', $a, $app, 'POST', $importedRun . '/capital-retention', [], 200,
 	static fn (array $v): bool => array_column($v['entries'] ?? [], 'journalId') === [$capJournal]);
 $t->checkModule('the retention changes nothing in the closing', $a, $app, 'GET', $importedRun, null, 200,
@@ -694,7 +732,7 @@ $voided = $t->checkModule('void the retention', $a, $app, 'POST', $importedRun .
 $reversal = $postings((int)($voided['entries'][0]['reversalJournalId'] ?? 0));
 $t->record('the reversal cancels the retention and keeps the attribution', count($reversal) === 2
 	&& (int)$reversal[0]['amount_minor'] + (int)$lines[0]['amount_minor'] === 0
-	&& array_unique(array_column($reversal, 'classification')) === ['retained_pending'], 'reversal', ['postings' => $reversal]);
+	&& array_values(array_filter(array_column($reversal, 'classification'))) === ['retained_pending'], 'reversal', ['postings' => $reversal]);
 $t->checkModule('nothing left to void', $a, $app, 'POST', $importedRun . '/capital-retention/void', ['reason' => 'again'], 404,
 	static fn (array $v): bool => ($v['error'] ?? null) === 'capital_retention_not_found');
 $t->checkModule('retaining again uses the next revision and new journals', $a, $app, 'POST', $importedRun . '/capital-retention', [], 201,

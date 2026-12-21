@@ -449,6 +449,65 @@ namespace OCA\LibreFinanceCooperativeProduction;
  *     hoursSources: list<string>,
  *     settings: list<LibreFinanceCooperativeProductionSettingsContribution>,
  * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionPaymentDestination = array{
+ *     id: int,
+ *     method: string,
+ *     masked: string,
+ *     verified: bool,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionPaymentBatchMember = array{
+ *     memberId: int,
+ *     contactId: int,
+ *     name: ?string,
+ *     invoiceId: int,
+ *     number: string,
+ *     netCents: int,
+ *     openCents: int,
+ *     billStatus: string,
+ *     payable: bool,
+ *     activeDestinations: int,
+ *     destination: ?LibreFinanceCooperativeProductionPaymentDestination,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionExcludedMember = array{
+ *     memberId: int,
+ *     contactId: int,
+ *     name: ?string,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionPaymentBatch = array{
+ *     id: int,
+ *     status: string,
+ *     batchId: ?int,
+ *     itemCount: int,
+ *     totalCents: int,
+ *     excluded: list<LibreFinanceCooperativeProductionExcludedMember>,
+ *     createdBy: string,
+ *     createdAt: int,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionPaymentBatchPreview = array{
+ *     runId: int,
+ *     competence: string,
+ *     publicationId: int,
+ *     members: list<LibreFinanceCooperativeProductionPaymentBatchMember>,
+ *     payableCount: int,
+ *     withoutDestinationCount: int,
+ *     totalCents: int,
+ *     batch: ?LibreFinanceCooperativeProductionPaymentBatch,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionPaymentBatchResult = array{
+ *     created: bool,
+ *     batch: ?LibreFinanceCooperativeProductionPaymentBatch,
+ * }
+ *
+ * @psalm-type LibreFinanceCooperativeProductionMembersWithoutDestinationError = array{
+ *     error: string,
+ *     members: list<LibreFinanceCooperativeProductionExcludedMember>,
+ * }
  */
 final class ResponseDefinitions {
 }
