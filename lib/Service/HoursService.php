@@ -179,7 +179,7 @@ final class HoursService {
 
 	/**
 	 * Work rows of the competence in the shape of the calculation kernel
-	 * (CompetenceInput::$work): customer and member as string references
+	 * (the work rows of the revenue distribution kernel): customer and member as string references
 	 * (contact and member IDs), weight of the member's terms valid in the
 	 * competence, and the customer's contracted seconds (0 when none; for an
 	 * internal customer without a stored contract, its own worked seconds, so

@@ -11,7 +11,6 @@ use DomainException;
 use OCA\LibreFinance\PublicAPI\FinanceApi;
 use OCA\LibreFinanceCooperativeProduction\ResponseDefinitions;
 use OCA\LibreFinanceCooperativeProduction\Service\CustomerMappingService;
-use OCA\LibreFinanceCooperativeProduction\Service\Production\ProviderRegistry;
 use OCP\AppFramework\Http;
 use OCP\AppFramework\Http\Attribute\FrontpageRoute;
 use OCP\AppFramework\Http\Attribute\NoAdminRequired;
@@ -32,7 +31,6 @@ final class CustomerMappingController extends ModuleApiController {
 		FinanceApi $finance,
 		IUserSession $session,
 		private CustomerMappingService $mappings,
-		private ProviderRegistry $providers,
 	) {
 		parent::__construct($appName, $request, $finance, $session);
 	}
@@ -71,7 +69,7 @@ final class CustomerMappingController extends ModuleApiController {
 	 * 401: Authentication required
 	 * 403: Manager role required or module disabled
 	 * 404: Workspace, module or contact not found
-	 * 409: Concurrent first save, or a kimai mapping while the Kimai connector app manages them
+	 * 409: Concurrent first save, or a kimai mapping (kept by the Kimai connector app)
 	 * 422: Invalid source, external ID or name
 	 */
 	#[OpenAPI(scope: OpenAPI::SCOPE_DEFAULT)]
@@ -97,7 +95,7 @@ final class CustomerMappingController extends ModuleApiController {
 	 * 401: Authentication required
 	 * 403: Manager role required or module disabled
 	 * 404: Workspace, module or mapping not found
-	 * 409: A kimai mapping while the Kimai connector app manages them
+	 * 409: A kimai mapping (kept by the Kimai connector app)
 	 */
 	#[OpenAPI(scope: OpenAPI::SCOPE_DEFAULT)]
 	#[NoAdminRequired]
@@ -114,9 +112,14 @@ final class CustomerMappingController extends ModuleApiController {
 		});
 	}
 
-	/** @throws DomainException kimai_managed_by_connector for a kimai mapping while the Kimai connector app owns them */
+	/**
+	 * The Kimai customers are mapped in the Kimai connector app; the module
+	 * keeps its earlier kimai mappings only as read-only history.
+	 *
+	 * @throws DomainException kimai_managed_by_connector for a kimai mapping
+	 */
 	private function requireOwnKimai(string $source): void {
-		if ($source === 'kimai' && $this->providers->kimaiFromConnector()) {
+		if ($source === 'kimai') {
 			throw new DomainException('kimai_managed_by_connector');
 		}
 	}

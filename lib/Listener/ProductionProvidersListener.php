@@ -9,27 +9,22 @@ namespace OCA\LibreFinanceCooperativeProduction\Listener;
 
 use OCA\LibreFinanceCooperativeProduction\PublicAPI\RegisterProductionProvidersEvent;
 use OCA\LibreFinanceCooperativeProduction\Service\Hours\CsvHoursSource;
-use OCA\LibreFinanceCooperativeProduction\Service\Hours\KimaiHoursSource;
-use OCA\LibreFinanceCooperativeProduction\Service\Production\Model\RevenueDistributionModel;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\Model\ValuedEntriesModel;
 use OCP\EventDispatcher\Event;
 use OCP\EventDispatcher\IEventListener;
 
 /**
- * The module's own providers: the production models revenue distribution
- * and valued entries, and the hours sources csv (uploaded file) and kimai.
- * The revenue distribution model and the kimai source are fallbacks
- * ({@see self::registerFallbacks()}): the LibreCode app and the Kimai
- * connector app register their own under those ids and replace them.
+ * The module's own providers: the valued entries production model and the
+ * csv hours source (uploaded file). Other models (revenue_distribution of
+ * the LibreCode app) and sources (kimai of the Kimai connector app) come
+ * from their apps.
  *
  * @template-implements IEventListener<RegisterProductionProvidersEvent>
  */
 final class ProductionProvidersListener implements IEventListener {
 	public function __construct(
-		private RevenueDistributionModel $revenue,
 		private ValuedEntriesModel $valued,
 		private CsvHoursSource $csv,
-		private KimaiHoursSource $kimai,
 	) {
 	}
 
@@ -38,15 +33,5 @@ final class ProductionProvidersListener implements IEventListener {
 			$event->registerModel($this->valued);
 			$event->registerHoursSource($this->csv);
 		}
-	}
-
-	/**
-	 * After the other apps registered theirs: the module's revenue
-	 * distribution model, unless the LibreCode app registered one, and its
-	 * kimai source, unless a connector registered one.
-	 */
-	public function registerFallbacks(RegisterProductionProvidersEvent $event): void {
-		$event->registerModel($this->revenue);
-		$event->registerHoursSource($this->kimai);
 	}
 }

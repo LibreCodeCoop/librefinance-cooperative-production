@@ -15,8 +15,8 @@ use OCP\EventDispatcher\Event;
  * listen to it (IRegistrationContext::registerEventListener) and register
  * their providers. The first registration of an id wins; later ones of the
  * same id are ignored. A model id the module gives an owner (an app's PHP
- * namespace) is accepted only from a class of that namespace: the module's
- * own revenue_distribution model is replaced only by the LibreCode app's.
+ * namespace) is accepted only from a class of that namespace:
+ * revenue_distribution only from the LibreCode app.
  */
 final class RegisterProductionProvidersEvent extends Event {
 	/** @var array<string, ProductionModel> */
@@ -25,6 +25,7 @@ final class RegisterProductionProvidersEvent extends Event {
 	private array $hoursSources = [];
 	/** @var array<string, SettingsContribution> */
 	private array $settings = [];
+	private ?TimeTrackerPolicy $timeTrackerPolicy = null;
 
 	/**
 	 * @param array<string, list<string>> $modelOwners model id → the only classes
@@ -65,6 +66,11 @@ final class RegisterProductionProvidersEvent extends Event {
 		$this->settings[$contribution->key()] ??= $contribution;
 	}
 
+	/** The workspace's time tracker rules ({@see TimeTrackerRules}); the first one registered wins. */
+	public function registerTimeTrackerPolicy(TimeTrackerPolicy $policy): void {
+		$this->timeTrackerPolicy ??= $policy;
+	}
+
 	/** @return array<string, ProductionModel> */
 	public function models(): array {
 		return $this->models;
@@ -78,5 +84,9 @@ final class RegisterProductionProvidersEvent extends Event {
 	/** @return array<string, SettingsContribution> */
 	public function settingsContributions(): array {
 		return $this->settings;
+	}
+
+	public function timeTrackerPolicy(): ?TimeTrackerPolicy {
+		return $this->timeTrackerPolicy;
 	}
 }

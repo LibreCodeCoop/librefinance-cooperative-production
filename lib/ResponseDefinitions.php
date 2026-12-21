@@ -159,59 +159,6 @@ namespace OCA\LibreFinanceCooperativeProduction;
  *     mappings: list<LibreFinanceCooperativeProductionCustomerMapping>,
  * }
  *
- * @psalm-type LibreFinanceCooperativeProductionSectorContact = array{
- *     taxId: string,
- *     sector: string,
- *     contactId: int,
- *     updatedBy: string,
- *     updatedAt: int,
- * }
- *
- * @psalm-type LibreFinanceCooperativeProductionSectorContactList = array{
- *     sectorContacts: list<LibreFinanceCooperativeProductionSectorContact>,
- * }
- *
- * @psalm-type LibreFinanceCooperativeProductionKimaiSettings = array{
- *     configured: bool,
- *     baseUrl: ?string,
- *     userField: 'id'|'username'|'accountNumber',
- *     tokenSet: bool,
- *     updatedBy: ?string,
- *     updatedAt: ?int,
- * }
- *
- * @psalm-type LibreFinanceCooperativeProductionKimaiLink = array{
- *     memberId: int,
- *     kimaiUser: string,
- *     updatedBy: string,
- *     updatedAt: int,
- * }
- *
- * @psalm-type LibreFinanceCooperativeProductionKimaiLinkList = array{
- *     links: list<LibreFinanceCooperativeProductionKimaiLink>,
- * }
- *
- * @psalm-type LibreFinanceCooperativeProductionKimaiLinkResult = array{
- *     memberId: int,
- *     kimaiUser: ?string,
- * }
- *
- * @psalm-type LibreFinanceCooperativeProductionOverride = array{
- *     id: int,
- *     entityKind: 'event'|'document',
- *     entityKey: string,
- *     competence: ?string,
- *     discountPercent: ?string,
- *     treatment: 'include_pending'|'ignore'|'distinct'|null,
- *     customerContactId: ?int,
- *     updatedBy: string,
- *     updatedAt: int,
- * }
- *
- * @psalm-type LibreFinanceCooperativeProductionOverrideList = array{
- *     overrides: list<LibreFinanceCooperativeProductionOverride>,
- * }
- *
  * @psalm-type LibreFinanceCooperativeProductionRunReason = array{
  *     code: string,
  *     reference: string,

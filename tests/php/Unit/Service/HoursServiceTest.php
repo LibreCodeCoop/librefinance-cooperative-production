@@ -12,31 +12,23 @@ use OCA\LibreFinance\PublicAPI\FinanceApi;
 use OCA\LibreFinanceCooperativeProduction\Domain\Hours\ContractedHours;
 use OCA\LibreFinanceCooperativeProduction\Domain\Hours\Duration;
 use OCA\LibreFinanceCooperativeProduction\Domain\Hours\ImportErrors;
-use OCA\LibreFinanceCooperativeProduction\PublicAPI\TimeTrackerRules;
 use OCA\LibreFinanceCooperativeProduction\PublicAPI\WorkHoursSource;
 use OCA\LibreFinanceCooperativeProduction\Service\CustomerMappingService;
 use OCA\LibreFinanceCooperativeProduction\Service\Hours\ActiveMembers;
 use OCA\LibreFinanceCooperativeProduction\Service\Hours\CsvHoursSource;
 use OCA\LibreFinanceCooperativeProduction\Service\Hours\HoursImportService;
-use OCA\LibreFinanceCooperativeProduction\Service\Hours\KimaiHoursSource;
 use OCA\LibreFinanceCooperativeProduction\Service\HoursService;
-use OCA\LibreFinanceCooperativeProduction\Service\Kimai\KimaiClient;
-use OCA\LibreFinanceCooperativeProduction\Service\KimaiSettingsService;
 use OCA\LibreFinanceCooperativeProduction\Service\MemberService;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\RunRepository;
 use OCA\LibreFinanceCooperativeProduction\Service\SettingsService;
-use OCA\LibreFinanceCooperativeProduction\Tests\Unit\Domain\Hours\KimaiTimesheetMapperTest;
 use OCA\LibreFinanceCooperativeProduction\Tests\Unit\Service\Production\ProviderRegistryTest;
 use OCP\AppFramework\Utility\ITimeFactory;
 use OCP\DB\Exception as DbException;
-use OCP\Http\Client\IClient;
-use OCP\Http\Client\IClientService;
-use OCP\Http\Client\IResponse;
-use OCP\Security\ICredentialsManager;
 use RuntimeException;
 
 /**
- * HoursService against an in-memory database and a fake Kimai: contract
+ * HoursService against an in-memory database and a fake kimai hours source
+ * (the Kimai connector app's, with its contracts already derived): contract
  * precedence, the internal fallback of the kernel rows, the contract bound and rollback on a
  * failed write. Synthetic members, customers and timesheets only.
  */
@@ -50,8 +42,8 @@ final class HoursServiceTest extends DatabaseTestCase {
 	private const CONTRACTED = 'lfcp_contracted_hours';
 	private const HOURS = 'lfcp_work_hours';
 
-	/** @var list<array<string, mixed>> timesheets the fake Kimai returns */
-	private array $timesheets = [];
+	/** @var list<array{row: int, memberId: int, contactId: int, seconds: int, contactColumn: string}> hours the fake kimai source returns */
+	private array $kimaiHours = [];
 
 	private HoursImportService $imports;
 
@@ -80,11 +72,8 @@ final class HoursServiceTest extends DatabaseTestCase {
 				$common + ['id' => 2, 'source' => 'kimai', 'external_id' => '2000', 'external_name' => null, 'contact_id' => self::INTERNAL_A],
 			],
 		];
-		// 2 h on budgeted project 100 (36 h) of external Kimai customer 1000, 1 h on internal customer 2000.
-		$this->timesheets = [
-			KimaiTimesheetMapperTest::sheet(1, 10, 100, 1000, 2 * self::H),
-			KimaiTimesheetMapperTest::sheet(2, 10, 200, 2000, self::H),
-		];
+		// 2 h for the external customer (contracted 36 h by the connector's rules), 1 h for an internal one.
+		$this->kimaiHours = [self::kimaiRow(1, self::EXTERNAL, 2 * self::H), self::kimaiRow(2, self::INTERNAL_A, self::H)];
 	}
 
 	private function service(): HoursService {
@@ -92,18 +81,6 @@ final class HoursServiceTest extends DatabaseTestCase {
 		$finance = $this->createStub(FinanceApi::class);
 		$time = $this->createStub(ITimeFactory::class);
 		$time->method('getTime')->willReturn(1767225600);
-		$credentials = $this->createStub(ICredentialsManager::class);
-		$credentials->method('retrieve')->willReturn('synthetic-token');
-		$http = $this->createStub(IClient::class);
-		$http->method('get')->willReturnCallback(fn (string $url): IResponse => match (true) {
-			str_ends_with($url, '/api/timesheets') => $this->response($this->timesheets, ['X-Total-Pages' => '1']),
-			str_ends_with($url, '/api/projects/100') => $this->response(['id' => 100, 'timeBudget' => 36 * self::H,
-				'start' => null, 'end' => null]),
-			str_ends_with($url, '/api/customers/1000') => $this->response(['id' => 1000, 'timeBudget' => 0]),
-			default => $this->response(['message' => 'not found'], [], 404),
-		});
-		$clients = $this->createStub(IClientService::class);
-		$clients->method('newClient')->willReturn($http);
 		$members = new ActiveMembers(new MemberService($db, $finance, $time));
 		$mappings = new CustomerMappingService($db, $finance, $time);
 		$settings = new SettingsService($db, $finance, $time);
@@ -124,19 +101,28 @@ final class HoursServiceTest extends DatabaseTestCase {
 						'errors' => []];
 				}
 			},
-			new KimaiHoursSource($members, $mappings, new KimaiSettingsService($db, $credentials, $time),
-				new KimaiClient($clients), new TimeTrackerRules($settings)),
+			new class($this->kimaiHours) implements WorkHoursSource {
+				/** @param list<array{row: int, memberId: int, contactId: int, seconds: int, contactColumn: string}> $hours */
+				public function __construct(private array &$hours) {
+				}
+
+				public function id(): string {
+					return 'kimai';
+				}
+
+				public function fetch(int $spaceId, string $competence, array $options): array {
+					return ['hours' => $this->hours, 'skipped' => 0,
+						'contracts' => ($options['contracted'] ?? true) !== false ? [HoursServiceTest::EXTERNAL_ID => 36 * 3600] : null,
+						'errors' => []];
+				}
+			},
 		]), $members);
 		return $hours;
 	}
 
-	/** @param array<string, string> $headers */
-	private function response(mixed $body, array $headers = [], int $status = 200): IResponse {
-		$response = $this->createStub(IResponse::class);
-		$response->method('getStatusCode')->willReturn($status);
-		$response->method('getBody')->willReturn(json_encode($body, JSON_THROW_ON_ERROR));
-		$response->method('getHeader')->willReturnCallback(static fn (string $key): string => $headers[$key] ?? '');
-		return $response;
+	/** @return array{row: int, memberId: int, contactId: int, seconds: int, contactColumn: string} */
+	private static function kimaiRow(int $row, int $contactId, int $seconds): array {
+		return ['row' => $row, 'memberId' => 1, 'contactId' => $contactId, 'seconds' => $seconds, 'contactColumn' => 'customer'];
 	}
 
 	/** @return array<int, array{int|null, string|null}> contact ID → [contracted seconds, source] of the summary */
@@ -238,7 +224,7 @@ final class HoursServiceTest extends DatabaseTestCase {
 		$service = $this->service();
 		$this->imports->importKimai(self::SPACE, self::MONTH, true, 'synthetic-manager');
 		$before = $this->tables;
-		$this->timesheets[] = KimaiTimesheetMapperTest::sheet(3, 10, 100, 1000, 4 * self::H);
+		$this->kimaiHours[] = self::kimaiRow(3, self::EXTERNAL, 4 * self::H);
 		$this->onWrite = static function (array $write): ?int {
 			if ($write['op'] === 'insert' && $write['table'] === self::CONTRACTED) {
 				throw new RuntimeException('synthetic write failure');
@@ -339,8 +325,8 @@ final class HoursServiceTest extends DatabaseTestCase {
 		self::assertEqualsCanonicalizing(['csv', 'csv', 'kimai', 'kimai'], array_column($summary['rows'], 'source'));
 	}
 
-	/** Pins the rejected rows of both imports. */
-	public function testCsvAndKimaiImportErrorsArePinned(): void {
+	/** Pins the rejected rows of the CSV import. */
+	public function testCsvImportErrorsArePinned(): void {
 		$service = $this->service();
 		try {
 			$this->imports->importCsv(self::SPACE, self::MONTH, "member_tax_id,customer_ref,date,seconds\n"
@@ -352,19 +338,6 @@ final class HoursServiceTest extends DatabaseTestCase {
 				['row' => 2, 'column' => 'member_tax_id', 'code' => 'member_not_found'],
 				['row' => 2, 'column' => 'customer_ref', 'code' => 'customer_not_mapped'],
 				['row' => 3, 'column' => 'customer_ref', 'code' => 'customer_not_mapped'],
-			], $e->errors);
-		}
-		$this->timesheets[] = KimaiTimesheetMapperTest::sheet(3, 11, 100, 1000, self::H);
-		$this->timesheets[] = KimaiTimesheetMapperTest::sheet(4, 11, 100, 1000, self::H);
-		$this->timesheets[] = KimaiTimesheetMapperTest::sheet(5, 10, 300, 3000, self::H);
-		try {
-			$this->imports->importKimai(self::SPACE, self::MONTH, true, 'synthetic-manager');
-			self::fail('expected invalid_import');
-		} catch (ImportErrors $e) {
-			self::assertSame('invalid_import', $e->getMessage());
-			self::assertSame([
-				['row' => 3, 'column' => 'user', 'code' => 'kimai_user_not_linked', 'reference' => '11'],
-				['row' => 5, 'column' => 'customer', 'code' => 'customer_not_mapped', 'reference' => '3000'],
 			], $e->errors);
 		}
 		self::assertSame([], array_filter([$this->tables[self::HOURS] ?? [], $this->tables['lfcp_hour_batches'] ?? []]));

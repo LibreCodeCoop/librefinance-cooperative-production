@@ -13,7 +13,7 @@ use OCA\LibreFinanceCooperativeProduction\Domain\Configuration\CategoryRoles;
 use OCA\LibreFinanceCooperativeProduction\Domain\Configuration\ModuleSettings;
 use OCA\LibreFinanceCooperativeProduction\Domain\Publication\PublicationSettings;
 use OCA\LibreFinanceCooperativeProduction\Service\SettingsService;
-use OCA\LibreFinanceCooperativeProduction\Tests\Unit\Domain\Production\InputClassifierTest as C;
+use OCA\LibreFinanceCooperativeProduction\Tests\Unit\Domain\Production\InputFixtures as C;
 use OCP\AppFramework\Utility\ITimeFactory;
 
 /** Category roles never overlap; publication settings (synthetic category tree and contacts). */

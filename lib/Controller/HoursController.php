@@ -87,11 +87,11 @@ final class HoursController extends ModuleApiController {
 	/**
 	 * Import the worked hours of a competence from Kimai, replacing the competence's Kimai rows
 	 *
-	 * Fetches every finished timesheet that begins in the competence. Kimai users are matched to members through their links, Kimai customers to contacts through the kimai customer mappings; any unlinked user or unmapped customer refuses the import. As the legacy ETL, entries of external customers count only on projects with a time budget that are active in the month (the others are counted as skipped); internal customers count every project.
+	 * Reads through the kimai hours source of the Kimai connector app: every finished timesheet that begins in the competence, Kimai users matched to members and Kimai customers to contacts by that app; any unlinked user or unmapped customer refuses the import. Which entries count and the derived contracts follow the workspace's time tracker rules (those of the LibreCode app when installed: entries of external customers count only on projects with a time budget that are active in the month, the others are counted as skipped; internal customers count every project); without them every entry counts.
 	 *
 	 * @param int $spaceId Workspace identifier
 	 * @param string $competence Worked competence YYYY-MM
-	 * @param bool $contracted Also derive the contracted hours of the imported external customers from the Kimai time budgets and worked time, per project as the legacy ETL (a manual contract of the same customer takes precedence)
+	 * @param bool $contracted Also derive the contracted hours of the imported external customers by the time tracker rules (a manual contract of the same customer takes precedence)
 	 * @return JSONResponse<Http::STATUS_CREATED, LibreFinanceCooperativeProductionHoursImport, array{}>|JSONResponse<Http::STATUS_UNAUTHORIZED|Http::STATUS_FORBIDDEN|Http::STATUS_NOT_FOUND|Http::STATUS_CONFLICT|Http::STATUS_BAD_GATEWAY, LibreFinanceCooperativeProductionError, array{}>|JSONResponse<Http::STATUS_UNPROCESSABLE_ENTITY, LibreFinanceCooperativeProductionImportError, array{}>
 	 *
 	 * 201: Hours stored; earlier Kimai rows of the competence replaced
@@ -99,7 +99,7 @@ final class HoursController extends ModuleApiController {
 	 * 403: Manager role required or module disabled
 	 * 404: Workspace or module not found
 	 * 409: Competence closed or concurrent import
-	 * 422: Invalid competence, Kimai not configured, or rejected timesheets (row = Kimai timesheet ID, reference = Kimai user or customer ID)
+	 * 422: Invalid competence, the Kimai connector app not installed (hours_source_unavailable), Kimai not configured, or rejected timesheets (row = Kimai timesheet ID, reference = Kimai user or customer ID)
 	 * 502: Kimai unreachable, refused the token or answered an invalid response
 	 */
 	#[OpenAPI(scope: OpenAPI::SCOPE_DEFAULT)]

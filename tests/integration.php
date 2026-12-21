@@ -50,9 +50,17 @@ $alphaCnpj = $checkDigits('LF' . substr($seed, 0, 6) . '0001');
 $alphaInput = strtolower(substr($alphaCnpj, 0, 2) . '.' . substr($alphaCnpj, 2, 3) . '.' . substr($alphaCnpj, 5, 3)
 	. '/' . substr($alphaCnpj, 8, 4) . '-' . substr($alphaCnpj, 12));
 
-$t->checkModule('capabilities list the module\'s own models and hours sources', $a, $app, 'GET', $base . '/capabilities', null, 200,
-	static fn (array $v): bool => ($v['models'] ?? null) === ['revenue_distribution', 'valued_entries']
-		&& ($v['hoursSources'] ?? null) === ['csv', 'kimai'] && ($v['settings'] ?? null) === []);
+// The LibreCode app (revenue_distribution, overrides, sector contacts) and the Kimai connector app are
+// optional: with them the suite covers the module with their providers, without them only what the
+// module does alone (a revenue workspace then blocks its runs).
+$lc = 'librefinance_coop_librecode';
+$apps = \OCP\Server::get(\OCP\App\IAppManager::class);
+$withLibreCode = $apps->isEnabledForAnyone($lc);
+$withKimai = $apps->isEnabledForAnyone('librefinance_kimai');
+$t->checkModule('capabilities list the models and hours sources of the installed apps', $a, $app, 'GET', $base . '/capabilities', null, 200,
+	static fn (array $v): bool => ($v['models'] ?? null) === ($withLibreCode ? ['revenue_distribution', 'valued_entries'] : ['valued_entries'])
+		&& ($v['hoursSources'] ?? null) === ($withKimai ? ['csv', 'kimai'] : ['csv'])
+		&& (($v['settings'] ?? null) === []) === (!$withLibreCode && !$withKimai));
 $t->checkModule('capabilities of unknown workspace', $a, $app, 'GET', '/spaces/99999999/capabilities', null, 404);
 $t->checkModule('settings default to the legacy policy', $a, $app, 'GET', $base . '/settings', null, 200,
 	static fn (array $v): bool => ($v['configured'] ?? null) === false && ($v['referencePercent'] ?? null) === '25'
@@ -187,16 +195,14 @@ $t->checkModule('invalid hours competence refused', $a, $app, 'GET', $hours . '/
 	static fn (array $v): bool => ($v['error'] ?? null) === 'invalid_competence');
 $t->checkModule('customer mapping to unknown contact refused', $a, $app, 'PUT', $base . '/customer-mappings',
 	['source' => 'csv', 'externalId' => $ref, 'contactId' => 99999999], 404);
-$t->checkModule('Kimai customer mapping needs a numeric ID', $a, $app, 'PUT', $base . '/customer-mappings',
-	['source' => 'kimai', 'externalId' => 'abc', 'contactId' => $cA], 422,
-	static fn (array $v): bool => ($v['error'] ?? null) === 'invalid_external_id');
+$t->checkModule('Kimai customers are mapped in the Kimai connector app', $a, $app, 'PUT', $base . '/customer-mappings',
+	['source' => 'kimai', 'externalId' => '41', 'contactId' => $cA], 409,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'kimai_managed_by_connector');
 $t->checkModule('map CSV customer reference', $a, $app, 'PUT', $base . '/customer-mappings',
 	['source' => 'csv', 'externalId' => $ref, 'contactId' => $cA, 'externalName' => 'Synthetic'], 200);
 $mapping = $t->checkModule('remap CSV customer reference', $a, $app, 'PUT', $base . '/customer-mappings',
 	['source' => 'csv', 'externalId' => $ref, 'contactId' => $cB], 200,
 	static fn (array $v): bool => ($v['contactId'] ?? null) === $cB && ($v['externalName'] ?? null) === null);
-$t->checkModule('map Kimai customer', $a, $app, 'PUT', $base . '/customer-mappings',
-	['source' => 'kimai', 'externalId' => '41', 'contactId' => $cA], 200);
 $t->checkModule('list CSV mappings', $a, $app, 'GET', $base . '/customer-mappings?source=csv', null, 200,
 	static fn (array $v): bool => array_column($v['mappings'] ?? [], 'externalId') === [$ref]);
 
@@ -265,58 +271,10 @@ $t->checkModule('empty contract list removes the manual contracts', $a, $app, 'P
 	static fn (array $v): bool => array_column($v['customers'] ?? [], 'contractedSeconds') === [null]
 		&& array_column($v['customers'] ?? [], 'contractSource') === [null]);
 
-$t->checkModule('Kimai not configured', $a, $app, 'GET', $base . '/kimai', null, 200,
-	static fn (array $v): bool => ($v['configured'] ?? null) === false && ($v['tokenSet'] ?? null) === false);
-$t->checkModule('Kimai import without configuration refused', $a, $app, 'POST', $hours . '/2026-05/kimai', [], 422,
-	static fn (array $v): bool => ($v['error'] ?? null) === 'kimai_not_configured');
-$t->checkModule('Kimai over plain HTTP refused', $a, $app, 'PUT', $base . '/kimai',
-	['baseUrl' => 'http://kimai.example.invalid', 'token' => 'x'], 422,
-	static fn (array $v): bool => ($v['error'] ?? null) === 'invalid_base_url');
-$t->checkModule('Kimai unknown user field refused', $a, $app, 'PUT', $base . '/kimai',
-	['baseUrl' => 'https://kimai.example.invalid', 'userField' => 'email'], 422,
-	static fn (array $v): bool => ($v['error'] ?? null) === 'invalid_user_field');
-$kimaiToken = 'synthetic-' . bin2hex(random_bytes(12));
-$t->checkModule('save Kimai connection', $a, $app, 'PUT', $base . '/kimai',
-	['baseUrl' => 'https://kimai.example.invalid/api/', 'userField' => 'username', 'token' => $kimaiToken], 200,
-	static fn (array $v): bool => ($v['tokenSet'] ?? null) === true && ($v['baseUrl'] ?? null) === 'https://kimai.example.invalid'
-		&& ($v['userField'] ?? null) === 'username' && !str_contains(json_encode($v), $kimaiToken));
-$t->checkModule('Kimai token is never returned', $a, $app, 'GET', $base . '/kimai', null, 200,
-	static fn (array $v): bool => ($v['tokenSet'] ?? null) === true && !array_key_exists('token', $v)
-		&& !str_contains(json_encode($v), $kimaiToken));
-$t->checkModule('saving without token keeps it', $a, $app, 'PUT', $base . '/kimai',
-	['baseUrl' => 'https://kimai.example.invalid', 'userField' => 'id'], 200,
-	static fn (array $v): bool => ($v['tokenSet'] ?? null) === true && ($v['userField'] ?? null) === 'id');
-// The stored token is never sent to another address: a new base URL needs a token in the same request.
-$t->checkModule('changing the Kimai address without a token refused', $a, $app, 'PUT', $base . '/kimai',
-	['baseUrl' => 'https://other-kimai.example.invalid', 'userField' => 'username'], 422,
-	static fn (array $v): bool => ($v['error'] ?? null) === 'kimai_token_required');
-$t->checkModule('refused address change kept the connection', $a, $app, 'GET', $base . '/kimai', null, 200,
-	static fn (array $v): bool => ($v['baseUrl'] ?? null) === 'https://kimai.example.invalid'
-		&& ($v['userField'] ?? null) === 'id' && ($v['tokenSet'] ?? null) === true);
-$otherToken = 'synthetic-' . bin2hex(random_bytes(12));
-$t->checkModule('changing the Kimai address with a new token', $a, $app, 'PUT', $base . '/kimai',
-	['baseUrl' => 'https://other-kimai.example.invalid', 'userField' => 'id', 'token' => $otherToken], 200,
-	static fn (array $v): bool => ($v['baseUrl'] ?? null) === 'https://other-kimai.example.invalid'
-		&& ($v['tokenSet'] ?? null) === true && !str_contains(json_encode($v), $otherToken));
-$t->checkModule('back to the first Kimai address with its token', $a, $app, 'PUT', $base . '/kimai',
-	['baseUrl' => 'https://kimai.example.invalid', 'userField' => 'id', 'token' => $kimaiToken], 200,
-	static fn (array $v): bool => ($v['baseUrl'] ?? null) === 'https://kimai.example.invalid' && ($v['tokenSet'] ?? null) === true);
-$t->checkModule('link member to Kimai user', $a, $app, 'PUT', $member . '/kimai', ['kimaiUser' => '17'], 200,
-	static fn (array $v): bool => ($v['kimaiUser'] ?? null) === '17');
-$t->checkModule('Kimai user linked once', $a, $app, 'PUT', $base . '/members/' . $cnpjMemberId . '/kimai',
-	['kimaiUser' => '17'], 409, static fn (array $v): bool => ($v['error'] ?? null) === 'kimai_user_conflict');
-$t->checkModule('link of unknown member refused', $a, $app, 'PUT', $base . '/members/99999999/kimai',
-	['kimaiUser' => '18'], 404);
-$t->checkModule('list Kimai links', $a, $app, 'GET', $base . '/kimai/links', null, 200,
-	static fn (array $v): bool => array_column($v['links'] ?? [], 'kimaiUser', 'memberId') === [$memberId => '17']);
-$t->checkModule('unreachable Kimai is a gateway error', $a, $app, 'POST', $hours . '/2026-05/kimai', [], 502,
-	static fn (array $v): bool => in_array($v['error'] ?? null, ['kimai_request_failed', 'kimai_unauthorized'], true)
-		&& !str_contains(json_encode($v), $kimaiToken));
-$t->checkModule('remove Kimai token', $a, $app, 'PUT', $base . '/kimai',
-	['baseUrl' => 'https://kimai.example.invalid', 'token' => ''], 200,
-	static fn (array $v): bool => ($v['tokenSet'] ?? null) === false && ($v['configured'] ?? null) === true);
-$t->checkModule('Kimai import without token refused', $a, $app, 'POST', $hours . '/2026-05/kimai', [], 422,
-	static fn (array $v): bool => ($v['error'] ?? null) === 'kimai_not_configured');
+if (!$withKimai) {
+	$t->checkModule('Kimai import without the Kimai connector app', $a, $app, 'POST', $hours . '/2026-05/kimai', [], 422,
+		static fn (array $v): bool => ($v['error'] ?? null) === 'hours_source_unavailable');
+}
 $t->checkModule('remove customer mapping', $a, $app, 'DELETE', $base . '/customer-mappings/' . (int)($mapping['id'] ?? 0), null, 200);
 $t->checkModule('removed mapping is gone', $a, $app, 'DELETE', $base . '/customer-mappings/' . (int)($mapping['id'] ?? 0), null, 404,
 	static fn (array $v): bool => ($v['error'] ?? null) === 'mapping_not_found');
@@ -331,7 +289,6 @@ $t->check('grant B viewer', $a, 'POST', $base . '/members', ['uid' => $b, 'role'
 $t->checkModule('viewer cannot read members', $b, $app, 'GET', $base . '/members', null, 403);
 $t->checkModule('viewer cannot read hours', $b, $app, 'GET', $hours . '/2026-05', null, 403);
 $t->checkModule('viewer cannot import hours', $b, $app, 'POST', $hours . '/2026-05/csv', ['csv' => $csv], 403);
-$t->checkModule('viewer cannot read the Kimai connection', $b, $app, 'GET', $base . '/kimai', null, 403);
 $t->checkModule('viewer cannot read settings', $b, $app, 'GET', $base . '/settings', null, 403);
 $t->checkModule('viewer cannot read the capabilities', $b, $app, 'GET', $base . '/capabilities', null, 403);
 $t->checkModule('viewer cannot change settings', $b, $app, 'PUT', $base . '/settings', $settings, 403);
@@ -373,6 +330,15 @@ $t->checkModule('unknown role category refused', $a, $app, 'PUT', $base . '/sett
 $t->checkModule('roles kept after refused saves', $a, $app, 'GET', $base . '/settings', null, 200,
 	static fn (array $v): bool => ($v['customerCostCategoryIds'] ?? null) === [(int)$custCost['id']]);
 
+if (!$withLibreCode) {
+	$t->checkModule('without the LibreCode app a revenue workspace blocks its runs', $a, $app, 'POST',
+		$base . '/competences/2026-06/runs', [], 201,
+		static fn (array $v): bool => ($v['run']['status'] ?? null) === 'blocked'
+			&& array_column($v['run']['blockers'] ?? [], 'code') === ['production_model_unavailable']
+			&& ($v['members'] ?? null) === []);
+	$t->finish();
+	return;
+}
 $internalId = (int)$internal['id'];
 $t->checkModule('import hours of the worked month June', $a, $app, 'POST', $hours . '/2026-06/csv',
 	['csv' => "member_id,customer_contact_id,competence,seconds\n$memberId,$cA,2026-06,360000\n"
@@ -396,17 +362,17 @@ $blockedCost = $t->checkModule('customer cost without a customer blocks the run'
 		&& ($v['run']['blockers'][0]['code'] ?? null) === 'customer_cost_without_customer'
 		&& ($v['run']['blockers'][0]['reference'] ?? null) === 'journal:' . $costJ
 		&& ($v['members'] ?? null) === [] && ($v['indicators'] ?? null) === []);
-$t->checkModule('override: customer of the receipt journal', $a, $app, 'PUT', $base . '/overrides',
+$t->checkModule('override: customer of the receipt journal', $a, $lc, 'PUT', $base . '/overrides',
 	['entityKind' => 'event', 'entityKey' => 'journal:' . $receiptJ, 'customerContactId' => $cA], 200,
 	static fn (array $v): bool => ($v['customerContactId'] ?? null) === $cA && ($v['entityKey'] ?? null) === 'journal:' . $receiptJ);
-$costOverride = $t->checkModule('override: customer of the cost journal', $a, $app, 'PUT', $base . '/overrides',
+$costOverride = $t->checkModule('override: customer of the cost journal', $a, $lc, 'PUT', $base . '/overrides',
 	['entityKind' => 'event', 'entityKey' => 'journal:' . $costJ, 'customerContactId' => $cA], 200);
-$t->checkModule('override: include pending only for documents', $a, $app, 'PUT', $base . '/overrides',
+$t->checkModule('override: include pending only for documents', $a, $lc, 'PUT', $base . '/overrides',
 	['entityKind' => 'event', 'entityKey' => 'journal:' . $costJ, 'treatment' => 'include_pending'], 422,
 	static fn (array $v): bool => ($v['error'] ?? null) === 'invalid_treatment');
-$t->checkModule('override: unknown customer refused', $a, $app, 'PUT', $base . '/overrides',
+$t->checkModule('override: unknown customer refused', $a, $lc, 'PUT', $base . '/overrides',
 	['entityKind' => 'event', 'entityKey' => 'journal:' . $costJ, 'customerContactId' => 99999999], 404);
-$t->checkModule('override: list', $a, $app, 'GET', $base . '/overrides', null, 200,
+$t->checkModule('override: list', $a, $lc, 'GET', $base . '/overrides', null, 200,
 	static fn (array $v): bool => count($v['overrides'] ?? []) === 2);
 $hasLine = static fn (array $v, string $key, string $kind, ?string $reason = null): bool => count(array_filter($v['lines'] ?? [],
 	static fn (array $l): bool => $l['key'] === $key && $l['kind'] === $kind
@@ -446,10 +412,10 @@ $t->checkModule('unknown run', $a, $app, 'GET', $runs . '/99999999', null, 404,
 	static fn (array $v): bool => ($v['error'] ?? null) === 'run_not_found');
 $t->checkModule('approve the June run', $a, $app, 'POST', $runs . '/' . $firstId . '/approve', [], 200,
 	static fn (array $v): bool => ($v['run']['status'] ?? null) === 'approved' && ($v['run']['approvedBy'] ?? null) === $a);
-$t->checkModule('override of an entry the approved run read is refused', $a, $app, 'PUT', $base . '/overrides',
+$t->checkModule('override of an entry the approved run read is refused', $a, $lc, 'PUT', $base . '/overrides',
 	['entityKind' => 'event', 'entityKey' => 'journal:' . $receiptJ, 'discountPercent' => '5'], 409,
 	static fn (array $v): bool => ($v['error'] ?? null) === 'competence_closed');
-$t->checkModule('override into the approved revenue month is refused', $a, $app, 'PUT', $base . '/overrides',
+$t->checkModule('override into the approved revenue month is refused', $a, $lc, 'PUT', $base . '/overrides',
 	['entityKind' => 'event', 'entityKey' => 'journal:99999999', 'competence' => '2026-07'], 409,
 	static fn (array $v): bool => ($v['error'] ?? null) === 'competence_closed');
 $t->checkModule('approved competence refuses hours imports', $a, $app, 'POST', $hours . '/2026-06/csv',
@@ -478,16 +444,16 @@ $t->checkModule('a month without money is blocked', $a, $app, 'POST', $base . '/
 $t->checkModule('list runs of June', $a, $app, 'GET', $runs . '?competence=2026-06', null, 200,
 	static fn (array $v): bool => array_column($v['runs'] ?? [], 'status') === ['approved', 'superseded', 'superseded']);
 $t->checkModule('invalid run competence refused', $a, $app, 'POST', $base . '/competences/2026-13/runs', [], 422);
-$t->checkModule('removing an override the approved run read is refused', $a, $app, 'DELETE',
+$t->checkModule('removing an override the approved run read is refused', $a, $lc, 'DELETE',
 	$base . '/overrides/' . (int)($costOverride['id'] ?? 0), null, 409,
 	static fn (array $v): bool => ($v['error'] ?? null) === 'competence_closed');
-$openOverride = $t->checkModule('override of an entry no approved run read', $a, $app, 'PUT', $base . '/overrides',
+$openOverride = $t->checkModule('override of an entry no approved run read', $a, $lc, 'PUT', $base . '/overrides',
 	['entityKind' => 'event', 'entityKey' => 'journal:99999998', 'competence' => '2026-10'], 200);
-$t->checkModule('remove an override', $a, $app, 'DELETE', $base . '/overrides/' . (int)($openOverride['id'] ?? 0), null, 200);
-$distinct = $t->checkModule('distinct is allowed on an entry the approved run read', $a, $app, 'PUT', $base . '/overrides',
+$t->checkModule('remove an override', $a, $lc, 'DELETE', $base . '/overrides/' . (int)($openOverride['id'] ?? 0), null, 200);
+$distinct = $t->checkModule('distinct is allowed on an entry the approved run read', $a, $lc, 'PUT', $base . '/overrides',
 	['entityKind' => 'event', 'entityKey' => 'journal:' . $capitalJ, 'treatment' => 'distinct'], 200,
 	static fn (array $v): bool => ($v['treatment'] ?? null) === 'distinct');
-$t->checkModule('a distinct override can be removed', $a, $app, 'DELETE', $base . '/overrides/' . (int)($distinct['id'] ?? 0), null, 200);
+$t->checkModule('a distinct override can be removed', $a, $lc, 'DELETE', $base . '/overrides/' . (int)($distinct['id'] ?? 0), null, 200);
 
 $formatted = substr($cpf, 0, 3) . '.' . substr($cpf, 3, 3) . '.' . substr($cpf, 6, 3) . '-' . substr($cpf, 9);
 $closingCsv = "Competência;Cooperado;Plantões;Horas;Produção;Descontos;Líquido;Repasse;Cota parte\n"
@@ -860,7 +826,7 @@ $t->checkModule('a cost naming an unknown customer tax id blocks', $a, $app, 'PO
 		&& array_map(static fn (array $b): string => $b['code'] . ':' . $b['reference'], $v['run']['blockers'] ?? [])
 			=== ['customer_cnpj_unknown:journal:' . $cfCost . '|customer_cnpj']
 		&& !str_contains(json_encode($v['run']['blockers']), '00000000000191'));
-$t->checkModule('an explicit override names the customer of the cost', $a, $app, 'PUT', $base . '/overrides',
+$t->checkModule('an explicit override names the customer of the cost', $a, $lc, 'PUT', $base . '/overrides',
 	['entityKind' => 'event', 'entityKey' => 'journal:' . $cfCost, 'customerContactId' => $cfCustomer], 200);
 $adjusted = static fn (array $v, string $key, array $expected): bool => array_map(static fn (array $x): string =>
 	$x['field'] . ':' . $x['source'] . ':' . $x['value'], array_values(array_filter($v['lines'] ?? [],
@@ -899,24 +865,24 @@ $t->checkModule('the approved run never changes', $a, $app, 'GET', $runs . '/' .
 // Slice 8b: legacy customers `<tax id>|<sector>` (customer_cnpj + sector custom fields) resolve through the
 // workspace's sector contacts; an unmapped sector keeps blocking (synthetic tax id, sectors and money).
 $cfSector = $cfField('sector', 'text');
-$scUrl = $base . '/settings/sector-contacts';
+$scUrl = $base . '/sector-contacts';
 $sectorCustomer = (int)($t->check('contact of one sector of the synthetic tax id', $a, 'POST', $base . '/contacts',
 	['name' => 'Synthetic sector customer ' . $tag, 'kind' => 'customer'], 201)['id'] ?? 0);
-$t->checkModule('no sector contacts at first', $a, $app, 'GET', $scUrl, null, 200,
+$t->checkModule('no sector contacts at first', $a, $lc, 'GET', $scUrl, null, 200,
 	static fn (array $v): bool => ($v['sectorContacts'] ?? null) === []);
-$t->checkModule('operator cannot map sectors', $b, $app, 'PUT', $scUrl,
+$t->checkModule('operator cannot map sectors', $b, $lc, 'PUT', $scUrl,
 	['sectorContacts' => [['taxId' => $cfTaxInput, 'sector' => 'North', 'contactId' => $sectorCustomer]]], 403);
-$t->checkModule('sector mapped to an unknown contact refused', $a, $app, 'PUT', $scUrl,
+$t->checkModule('sector mapped to an unknown contact refused', $a, $lc, 'PUT', $scUrl,
 	['sectorContacts' => [['taxId' => $cfTaxInput, 'sector' => 'North', 'contactId' => 99999999]]], 404,
 	static fn (array $v): bool => ($v['error'] ?? null) === 'contact_not_found');
-$t->checkModule('sector with an invalid tax id refused', $a, $app, 'PUT', $scUrl,
+$t->checkModule('sector with an invalid tax id refused', $a, $lc, 'PUT', $scUrl,
 	['sectorContacts' => [['taxId' => 'not#a#tax#id', 'sector' => 'North', 'contactId' => $sectorCustomer]]], 422,
 	static fn (array $v): bool => ($v['error'] ?? null) === 'invalid_tax_id');
-$t->checkModule('a sector given twice refused', $a, $app, 'PUT', $scUrl,
+$t->checkModule('a sector given twice refused', $a, $lc, 'PUT', $scUrl,
 	['sectorContacts' => [['taxId' => $cfTaxInput, 'sector' => 'North', 'contactId' => $sectorCustomer],
 		['taxId' => $cfTax, 'sector' => ' NORTH ', 'contactId' => $cfCustomer]]], 422,
 	static fn (array $v): bool => ($v['error'] ?? null) === 'duplicate_sector_contact');
-$t->checkModule('missing list refused', $a, $app, 'PUT', $scUrl, [], 422,
+$t->checkModule('missing list refused', $a, $lc, 'PUT', $scUrl, [], 422,
 	static fn (array $v): bool => ($v['error'] ?? null) === 'invalid_sector_contacts');
 $t->checkModule('hours of the worked month August 2027', $a, $app, 'POST', $hours . '/2027-08/csv',
 	['csv' => "member_id,customer_contact_id,competence,seconds\n$cnpjMemberId,$sectorCustomer,2027-08,360000\n"], 201);
@@ -931,7 +897,7 @@ $scCodes = static fn (array $v): array => array_map(static fn (array $b): string
 $t->checkModule('unmapped sectors block', $a, $app, 'POST', $scCalc, [], 201,
 	static fn (array $v): bool => ($v['run']['status'] ?? null) === 'blocked' && $scCodes($v) === [
 		'customer_sector_unresolved:journal:' . $scNorth . '|sector', 'customer_sector_unresolved:journal:' . $scSouth . '|sector']);
-$t->checkModule('map the north sector', $a, $app, 'PUT', $scUrl,
+$t->checkModule('map the north sector', $a, $lc, 'PUT', $scUrl,
 	['sectorContacts' => [['taxId' => $cfTaxInput, 'sector' => '  Synthetic NORTH ', 'contactId' => $sectorCustomer]]], 200,
 	static fn (array $v): bool => array_map(static fn (array $r): array => [$r['taxId'], $r['sector'], $r['contactId']],
 		$v['sectorContacts'] ?? []) === [[$cfTax, 'synthetic north', $sectorCustomer]]);
@@ -939,7 +905,7 @@ $t->checkModule('the unmapped sector still blocks', $a, $app, 'POST', $scCalc, [
 	static fn (array $v): bool => ($v['run']['status'] ?? null) === 'blocked'
 		&& $scCodes($v) === ['customer_sector_unresolved:journal:' . $scSouth . '|sector']
 		&& !str_contains(json_encode($v['run']['blockers']), $cfTax));
-$t->checkModule('an explicit override settles the unmapped sector', $a, $app, 'PUT', $base . '/overrides',
+$t->checkModule('an explicit override settles the unmapped sector', $a, $lc, 'PUT', $base . '/overrides',
 	['entityKind' => 'event', 'entityKey' => 'journal:' . $scSouth, 'treatment' => 'ignore'], 200);
 $scRun = $t->checkModule('the mapped sector names the customer of the receipt', $a, $app, 'POST', $scCalc, [], 201,
 	static function (array $v) use ($hasLine, $adjusted, $scNorth, $scSouth, $sectorCustomer): bool {
@@ -951,17 +917,17 @@ $scRun = $t->checkModule('the mapped sector names the customer of the receipt', 
 			&& $hasLine($v, 'journal:' . $scSouth, 'excluded', 'ignored');
 	});
 $scRunId = (int)($scRun['run']['id'] ?? 0);
-$t->checkModule('remap the north sector after the calculation', $a, $app, 'PUT', $scUrl,
+$t->checkModule('remap the north sector after the calculation', $a, $lc, 'PUT', $scUrl,
 	['sectorContacts' => [['taxId' => $cfTax, 'sector' => 'synthetic north', 'contactId' => $cfCustomer]]], 200);
 $t->checkModule('a changed sector contact refuses the approval', $a, $app, 'POST', $runs . '/' . $scRunId . '/approve', [], 409,
 	static fn (array $v): bool => ($v['error'] ?? null) === 'inputs_changed');
-$t->checkModule('restore the north sector contact', $a, $app, 'PUT', $scUrl,
+$t->checkModule('restore the north sector contact', $a, $lc, 'PUT', $scUrl,
 	['sectorContacts' => [['taxId' => $cfTax, 'sector' => 'Synthetic North', 'contactId' => $sectorCustomer]]], 200);
 $t->checkModule('with the same sector contacts the run is approved', $a, $app, 'POST', $runs . '/' . $scRunId . '/approve', [],
 	200, static fn (array $v): bool => ($v['run']['status'] ?? null) === 'approved');
-$t->checkModule('remove the north sector contact', $a, $app, 'DELETE', $scUrl . '?taxId=' . rawurlencode($cfTaxInput)
+$t->checkModule('remove the north sector contact', $a, $lc, 'DELETE', $scUrl . '?taxId=' . rawurlencode($cfTaxInput)
 	. '&sector=' . rawurlencode('Synthetic North'), null, 200, static fn (array $v): bool => ($v['deleted'] ?? null) === true);
-$t->checkModule('removed sector contact is gone', $a, $app, 'DELETE', $scUrl . '?taxId=' . $cfTax . '&sector=synthetic%20north',
+$t->checkModule('removed sector contact is gone', $a, $lc, 'DELETE', $scUrl . '?taxId=' . $cfTax . '&sector=synthetic%20north',
 	null, 404, static fn (array $v): bool => ($v['error'] ?? null) === 'mapping_not_found');
 $t->checkModule('the approved run never changes after the mapping is removed', $a, $app, 'GET', $runs . '/' . $scRunId, null, 200,
 	static fn (array $v): bool => ($v['run']['status'] ?? null) === 'approved' && ($v['lines'] ?? null) === ($scRun['lines'] ?? false)
@@ -999,7 +965,7 @@ $cancelVersion = (int)($t->checkModule('read the issued invoice', $a, $inv, 'GET
 $t->checkModule('cancel the issued invoice', $a, $inv, 'POST', $base . '/invoices/' . $draftCancelled . '/cancel',
 	['expectedVersion' => $cancelVersion, 'reason' => 'Synthetic cancellation'], 200);
 foreach ([$draftOverride, $draftCancelled] as $docId) {
-	$t->checkModule('include pending on document ' . $docId, $a, $app, 'PUT', $base . '/overrides',
+	$t->checkModule('include pending on document ' . $docId, $a, $lc, 'PUT', $base . '/overrides',
 		['entityKind' => 'document', 'entityKey' => (string)$docId, 'treatment' => 'include_pending'], 200);
 }
 $dpCalc = $base . '/competences/2028-03/runs';
@@ -1019,7 +985,7 @@ $dpRun = $t->checkModule('drafts with include pending count, other drafts and ca
 $dpRunId = (int)($dpRun['run']['id'] ?? 0);
 $t->checkModule('approve the month with the counted drafts', $a, $app, 'POST', $runs . '/' . $dpRunId . '/approve', [], 200,
 	static fn (array $v): bool => ($v['run']['status'] ?? null) === 'approved');
-$t->checkModule('a counted draft is read by the approved run: its treatment is closed', $a, $app, 'PUT', $base . '/overrides',
+$t->checkModule('a counted draft is read by the approved run: its treatment is closed', $a, $lc, 'PUT', $base . '/overrides',
 	['entityKind' => 'document', 'entityKey' => (string)$draftOverride, 'treatment' => 'ignore'], 409,
 	static fn (array $v): bool => ($v['error'] ?? null) === 'competence_closed');
 // Slice 8d: member deductions (legacy atualizaDescontosLiquido / atualizaAdiantamentos). Liquid discount bills
@@ -1091,7 +1057,7 @@ $t->checkModule('an advance journal without its member blocks', $a, $app, 'POST'
 	static fn (array $v): bool => ($v['run']['status'] ?? null) === 'blocked'
 		&& array_map(static fn (array $b): string => $b['code'] . ':' . $b['reference'], $v['run']['blockers'] ?? [])
 			=== ['deduction_without_member:advance:event:journal:' . $advJournal]);
-$t->checkModule('the advance journal names the member', $a, $app, 'PUT', $base . '/overrides',
+$t->checkModule('the advance journal names the member', $a, $lc, 'PUT', $base . '/overrides',
 	['entityKind' => 'event', 'entityKey' => 'journal:' . $advJournal, 'customerContactId' => $mdContact], 200);
 $mdRun = $t->checkModule('liquid discounts and advances are deducted from the net only', $a, $app, 'POST', $mdCalc, [], 201,
 	static function (array $v) use ($hasLine, $mdMember, $ldOwn, $ldPlan, $advPaid, $advOpen, $advIdle, $advJournal): bool {
@@ -1124,7 +1090,7 @@ $t->checkModule('the member statement lists the deductions apart from the work',
 		&& ($v['member']['advancesCents'] ?? null) === 70000 && isset($v['formulas']['liquid_discount']));
 $t->checkModule('approve the month with deductions', $a, $app, 'POST', $runs . '/' . $mdRunId . '/approve', [], 200,
 	static fn (array $v): bool => ($v['run']['status'] ?? null) === 'approved');
-$t->checkModule('a deduction read by the approved run is closed', $a, $app, 'PUT', $base . '/overrides',
+$t->checkModule('a deduction read by the approved run is closed', $a, $lc, 'PUT', $base . '/overrides',
 	['entityKind' => 'document', 'entityKey' => (string)$advPaid, 'treatment' => 'ignore'], 409,
 	static fn (array $v): bool => ($v['error'] ?? null) === 'competence_closed');
 $mdPub = $t->checkModule('publish the month with deductions', $a, $app, 'POST', $runs . '/' . $mdRunId . '/publish', [], 201,

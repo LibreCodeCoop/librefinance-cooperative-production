@@ -17,12 +17,16 @@ use OCA\LibreFinanceCooperativeProduction\Service\Production\ProviderRegistry;
 
 /**
  * Imports the hours of a competence from a registered WorkHoursSource
- * (the module's own csv and kimai, or another app's) and replaces that
+ * (the module's own csv, or another app's such as the Kimai connector's
+ * kimai: hours_source_unavailable when that app is not installed) and replaces that
  * source's rows of the competence. Callers pass the module gate first.
  *
  * @psalm-import-type LibreFinanceCooperativeProductionHoursImport from ResponseDefinitions
  */
 final class HoursImportService {
+	/** Id of the hours source of the Kimai connector app. */
+	public const KIMAI = 'kimai';
+
 	public function __construct(
 		private HoursService $hours,
 		private ProviderRegistry $providers,
@@ -37,7 +41,7 @@ final class HoursImportService {
 
 	/** @return LibreFinanceCooperativeProductionHoursImport */
 	public function importKimai(int $spaceId, string $competence, bool $contracted, string $uid): array {
-		return $this->import($spaceId, $competence, KimaiHoursSource::ID, ['contracted' => $contracted], $uid);
+		return $this->import($spaceId, $competence, self::KIMAI, ['contracted' => $contracted], $uid);
 	}
 
 	/**

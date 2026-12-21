@@ -15,10 +15,9 @@ use OCA\LibreFinanceCooperativeProduction\PublicAPI\ProductionModel;
 use OCA\LibreFinanceCooperativeProduction\PublicAPI\ProductionOutcome;
 use OCA\LibreFinanceCooperativeProduction\PublicAPI\RegisterProductionProvidersEvent;
 use OCA\LibreFinanceCooperativeProduction\PublicAPI\SettingsContribution;
+use OCA\LibreFinanceCooperativeProduction\PublicAPI\TimeTrackerPolicy;
 use OCA\LibreFinanceCooperativeProduction\PublicAPI\WorkHoursSource;
 use OCA\LibreFinanceCooperativeProduction\Service\Hours\CsvHoursSource;
-use OCA\LibreFinanceCooperativeProduction\Service\Hours\KimaiHoursSource;
-use OCA\LibreFinanceCooperativeProduction\Service\Production\Model\RevenueDistributionModel;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\Model\ValuedEntriesModel;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\ProductionEntryService;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\ProviderRegistry;
@@ -137,54 +136,34 @@ final class ProviderRegistryTest extends TestCase {
 	}
 
 	public function testTheModulesOwnModelsWinOverAnotherAppsOfTheSameId(): void {
-		$valued = new ValuedEntriesModel((new \ReflectionClass(ProductionEntryService::class))->newInstanceWithoutConstructor());
-		$revenue = (new \ReflectionClass(RevenueDistributionModel::class))->newInstanceWithoutConstructor();
-		$foreign = self::model('revenue_distribution');
-		$registry = new ProviderRegistry(self::dispatcher([$foreign, self::model('valued_entries')]),
-			new ProductionProvidersListener($revenue, $valued, ...self::ownSources()));
-		self::assertSame($revenue, $registry->model('revenue_distribution'));
+		$valued = self::valued();
+		$registry = new ProviderRegistry(self::dispatcher([self::model('valued_entries')]), self::ownListener($valued));
 		self::assertSame($valued, $registry->model('valued_entries'));
+		self::assertSame(['valued_entries'], $registry->modelIds());
 	}
 
-	public function testTheAppRegistersItsOwnModels(): void {
-		$revenue = (new \ReflectionClass(RevenueDistributionModel::class))->newInstanceWithoutConstructor();
-		$valued = new ValuedEntriesModel((new \ReflectionClass(ProductionEntryService::class))->newInstanceWithoutConstructor());
+	public function testTheAppRegistersItsOwnModelAndSource(): void {
+		$valued = self::valued();
 		$event = new RegisterProductionProvidersEvent();
-		$listener = new ProductionProvidersListener($revenue, $valued, ...self::ownSources());
-		$listener->handle($event);
+		self::ownListener($valued)->handle($event);
 		self::assertSame(['valued_entries' => $valued], $event->models());
 		self::assertSame(['csv'], array_keys($event->hoursSources()));
-		$listener->registerFallbacks($event);
-		self::assertSame(['valued_entries' => $valued, 'revenue_distribution' => $revenue], $event->models());
-		self::assertSame(['csv', 'kimai'], array_keys($event->hoursSources()));
-		self::assertSame(['lfcp-kernel-1', 'lfcp-valued-1'], [$revenue->kernelVersion(), $valued->kernelVersion()]);
-		self::assertSame([ProductionModel::CONTRACT_VERSION, ProductionModel::CONTRACT_VERSION],
-			[$revenue->contractVersion(), $valued->contractVersion()]);
+		self::assertSame('lfcp-valued-1', $valued->kernelVersion());
+		self::assertSame(ProductionModel::CONTRACT_VERSION, $valued->contractVersion());
 	}
 
-	public function testTheLibreCodeAppsRevenueModelReplacesTheModulesOwn(): void {
+	public function testRevenueDistributionComesOnlyFromTheLibreCodeApp(): void {
 		require_once dirname(__DIR__, 3) . '/Fixtures/LibreCodeRevenueModel.php';
-		$revenue = (new \ReflectionClass(RevenueDistributionModel::class))->newInstanceWithoutConstructor();
-		$valued = new ValuedEntriesModel((new \ReflectionClass(ProductionEntryService::class))->newInstanceWithoutConstructor());
 		$librecode = new LibreCodeRevenueModel();
 		// Another app's model of the id is ignored whether it registers before or after the LibreCode app's.
 		foreach ([[self::model('revenue_distribution'), $librecode], [$librecode, self::model('revenue_distribution')]] as $models) {
-			$registry = new ProviderRegistry(self::dispatcher($models),
-				new ProductionProvidersListener($revenue, $valued, ...self::ownSources()));
+			$registry = new ProviderRegistry(self::dispatcher($models), self::ownListener(self::valued()));
 			self::assertSame($librecode, $registry->model('revenue_distribution'));
-			self::assertSame($valued, $registry->model('valued_entries'));
-			self::assertTrue($registry->revenueFromApp());
 		}
-	}
-
-	public function testWithoutTheLibreCodeAppTheModulesRevenueModelIsUsed(): void {
-		$revenue = (new \ReflectionClass(RevenueDistributionModel::class))->newInstanceWithoutConstructor();
-		$valued = new ValuedEntriesModel((new \ReflectionClass(ProductionEntryService::class))->newInstanceWithoutConstructor());
-		$registry = new ProviderRegistry(self::dispatcher([self::model('revenue_distribution')]),
-			new ProductionProvidersListener($revenue, $valued, ...self::ownSources()));
-		self::assertSame($revenue, $registry->model('revenue_distribution'));
-		self::assertFalse($registry->revenueFromApp());
-		self::assertFalse(self::registry()->revenueFromApp());
+		// Without the LibreCode app nothing provides it: the workspace's runs block.
+		$registry = new ProviderRegistry(self::dispatcher([self::model('revenue_distribution')]), self::ownListener(self::valued()));
+		self::assertNull($registry->model('revenue_distribution'));
+		self::assertSame(['valued_entries'], $registry->modelIds());
 	}
 
 	public function testAnOwnedModelIdIsAcceptedOnlyFromItsOwners(): void {
@@ -192,12 +171,6 @@ final class ProviderRegistryTest extends TestCase {
 		$event->registerModel(self::model('synthetic_model'));
 		$event->registerModel(self::model('open_model'));
 		self::assertSame(['open_model'], array_keys($event->models()));
-	}
-
-	/** @return array{CsvHoursSource, KimaiHoursSource} the module's own hours sources (their id needs no dependency) */
-	private static function ownSources(): array {
-		return [(new \ReflectionClass(CsvHoursSource::class))->newInstanceWithoutConstructor(),
-			(new \ReflectionClass(KimaiHoursSource::class))->newInstanceWithoutConstructor()];
 	}
 
 	public static function source(string $id): WorkHoursSource {
@@ -224,27 +197,46 @@ final class ProviderRegistryTest extends TestCase {
 		self::assertNull($registry->hoursSource('csv'));
 	}
 
-	public function testTheModulesCsvSourceWinsAndTheConnectorsKimaiSourceReplacesTheModulesOwn(): void {
-		[$csv, $kimai] = self::ownSources();
+	public function testTheModulesCsvSourceWinsAndKimaiComesFromTheConnector(): void {
+		$listener = self::ownListener(self::valued());
 		$foreign = self::source('kimai');
-		$registry = new ProviderRegistry(self::dispatcher([], sources: [$foreign, self::source('csv')]),
-			self::ownListener($csv, $kimai));
-		self::assertSame(['csv' => $csv, 'kimai' => $foreign], $registry->hoursSources());
-		self::assertTrue($registry->kimaiFromConnector());
+		$registry = new ProviderRegistry(self::dispatcher([], sources: [$foreign, self::source('csv')]), $listener);
+		self::assertSame(['csv', 'kimai'], array_keys($registry->hoursSources()));
+		self::assertNotSame(self::source('csv'), $registry->hoursSource('csv'));
+		self::assertSame($foreign, $registry->hoursSource('kimai'));
+		// Without the connector there is no kimai source.
+		self::assertNull((new ProviderRegistry(self::dispatcher([]), $listener))->hoursSource('kimai'));
 	}
 
-	public function testWithoutAConnectorTheModulesKimaiSourceIsUsed(): void {
-		[$csv, $kimai] = self::ownSources();
-		$registry = new ProviderRegistry(self::dispatcher([], sources: [self::source('synth')]), self::ownListener($csv, $kimai));
-		self::assertSame(['csv', 'synth', 'kimai'], array_keys($registry->hoursSources()));
-		self::assertSame($kimai, $registry->hoursSource('kimai'));
-		self::assertFalse($registry->kimaiFromConnector());
-		self::assertFalse(self::withSources([])->kimaiFromConnector());
+	public function testTheTimeTrackerPolicyIsTheFirstRegistered(): void {
+		$policy = static fn (string $id): TimeTrackerPolicy => new class($id) implements TimeTrackerPolicy {
+			public function __construct(private string $id) {
+			}
+
+			public function id(): string {
+				return $this->id;
+			}
+
+			public function apply(int $spaceId, string $competence, array $entries, \Closure $project, \Closure $customer,
+				bool $contracted, array $internal): array {
+				return ['entries' => [], 'dropped' => count($entries), 'contracts' => null];
+			}
+		};
+		$event = new RegisterProductionProvidersEvent();
+		self::assertNull($event->timeTrackerPolicy());
+		$first = $policy('first');
+		$event->registerTimeTrackerPolicy($first);
+		$event->registerTimeTrackerPolicy($policy('second'));
+		self::assertSame($first, $event->timeTrackerPolicy());
+		self::assertNull(self::registry()->timeTrackerPolicy());
 	}
 
-	private static function ownListener(CsvHoursSource $csv, KimaiHoursSource $kimai): ProductionProvidersListener {
-		$revenue = (new \ReflectionClass(RevenueDistributionModel::class))->newInstanceWithoutConstructor();
-		$valued = new ValuedEntriesModel((new \ReflectionClass(ProductionEntryService::class))->newInstanceWithoutConstructor());
-		return new ProductionProvidersListener($revenue, $valued, $csv, $kimai);
+	private static function valued(): ValuedEntriesModel {
+		return new ValuedEntriesModel((new \ReflectionClass(ProductionEntryService::class))->newInstanceWithoutConstructor());
+	}
+
+	private static function ownListener(ValuedEntriesModel $valued): ProductionProvidersListener {
+		return new ProductionProvidersListener($valued,
+			(new \ReflectionClass(CsvHoursSource::class))->newInstanceWithoutConstructor());
 	}
 }

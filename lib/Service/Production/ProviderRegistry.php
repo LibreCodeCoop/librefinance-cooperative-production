@@ -12,9 +12,8 @@ use OCA\LibreFinanceCooperativeProduction\Listener\ProductionProvidersListener;
 use OCA\LibreFinanceCooperativeProduction\PublicAPI\ProductionModel;
 use OCA\LibreFinanceCooperativeProduction\PublicAPI\RegisterProductionProvidersEvent;
 use OCA\LibreFinanceCooperativeProduction\PublicAPI\SettingsContribution;
+use OCA\LibreFinanceCooperativeProduction\PublicAPI\TimeTrackerPolicy;
 use OCA\LibreFinanceCooperativeProduction\PublicAPI\WorkHoursSource;
-use OCA\LibreFinanceCooperativeProduction\Service\Hours\KimaiHoursSource;
-use OCA\LibreFinanceCooperativeProduction\Service\Production\Model\RevenueDistributionModel;
 use OCP\EventDispatcher\IEventDispatcher;
 
 /**
@@ -24,15 +23,15 @@ use OCP\EventDispatcher\IEventDispatcher;
  * written for another ProductionModel::CONTRACT_VERSION is not offered: a
  * workspace using it blocks its runs (production_model_unavailable) instead
  * of calculating with a contract it does not know. The module's own
- * providers are registered before the event, so they keep their ids; only
- * its kimai hours source and its revenue_distribution model are registered
- * after it, as fallbacks for when the Kimai connector app or the LibreCode
- * app is not installed. revenue_distribution is accepted only from the
- * LibreCode app (or the module itself): another app cannot take it.
+ * providers (valued_entries, the csv source) are registered before the
+ * event, so they keep their ids. revenue_distribution is provided only by
+ * the LibreCode app: without it, a workspace using that model blocks its
+ * runs; another app cannot take the id. The kimai hours source comes from
+ * the Kimai connector app.
  */
 final class ProviderRegistry {
 	private const SOURCE_ID = '/^[a-z0-9_]{1,8}$/';
-	/** Namespace of the LibreCode app, the only other owner of revenue_distribution. */
+	/** Namespace of the LibreCode app, the only owner of revenue_distribution. */
 	public const LIBRECODE_NAMESPACE = 'OCA\\LibreFinanceCoopLibreCode\\';
 
 	private ?RegisterProductionProvidersEvent $event = null;
@@ -81,38 +80,23 @@ final class ProviderRegistry {
 			ARRAY_FILTER_USE_BOTH);
 	}
 
-	/**
-	 * Whether the kimai hours source comes from another app (the Kimai
-	 * connector), which then owns the Kimai connection, user links and
-	 * customer mappings.
-	 */
-	public function kimaiFromConnector(): bool {
-		$source = $this->event()->hoursSources()[KimaiHoursSource::ID] ?? null;
-		return $source !== null && !$source instanceof KimaiHoursSource;
-	}
-
-	/**
-	 * Whether the revenue_distribution model comes from the LibreCode app,
-	 * which then owns the overrides and sector contacts.
-	 */
-	public function revenueFromApp(): bool {
-		$model = $this->event()->models()[ModuleSettings::REVENUE_DISTRIBUTION] ?? null;
-		return $model !== null && str_starts_with($model::class, self::LIBRECODE_NAMESPACE);
-	}
-
 	/** @return array<string, SettingsContribution> */
 	public function settingsContributions(): array {
 		return $this->event()->settingsContributions();
 	}
 
+	/** The time tracker rules an app registered, if any ({@see TimeTrackerPolicy}). */
+	public function timeTrackerPolicy(): ?TimeTrackerPolicy {
+		return $this->event()->timeTrackerPolicy();
+	}
+
 	private function event(): RegisterProductionProvidersEvent {
 		if ($this->event === null) {
 			$this->event = new RegisterProductionProvidersEvent([
-				ModuleSettings::REVENUE_DISTRIBUTION => [self::LIBRECODE_NAMESPACE, RevenueDistributionModel::class],
+				ModuleSettings::REVENUE_DISTRIBUTION => [self::LIBRECODE_NAMESPACE],
 			]);
 			$this->own?->handle($this->event);
 			$this->dispatcher->dispatchTyped($this->event);
-			$this->own?->registerFallbacks($this->event);
 		}
 		return $this->event;
 	}
