@@ -13,11 +13,11 @@ import NcNoteCard from '@nextcloud/vue/components/NcNoteCard'
 import NcTextField from '@nextcloud/vue/components/NcTextField'
 import NcEmptyContent from '@nextcloud/vue/components/NcEmptyContent'
 import LfSelect from '../shared/LfSelect.vue'
-import { coopProductionError, isCompetence } from '../api.js'
+import { COOP_KIMAI_APP, coopProductionError, isCompetence } from '../api.js'
 import { formatMinorUnits, parseMinorUnits } from '../shared/money.js'
 
 const props = defineProps({ competence: { type: String, default: '' } })
-const { api, contactName, money } = inject('lfCoop')
+const { api, routing, contactName, money } = inject('lfCoop')
 const w = inject('lfWorkspace')
 const members = ref([])
 const links = ref({})
@@ -31,15 +31,18 @@ const dialog = ref(null) // 'member' | 'version'
 const form = ref({})
 let generation = 0
 const contactOptions = computed(() => w.contacts.value.map(c => ({ value: Number(c.id), label: c.name })))
+// The Kimai user links belong to the Kimai connector app.
+const kimaiLinks = computed(() => routing.value.kimaiLinks === COOP_KIMAI_APP)
 
 function emptyTerms() {
   return { effectiveFrom: props.competence, weight: '1', contractedHours: '160', activeFrom: props.competence,
     activeThrough: '', dependents: '0', capital: '0' }
 }
-async function load() {
+// keepError: a refresh after a refused change keeps its explanation.
+async function load(keepError = false) {
   const token = ++generation
   busy.value = true
-  error.value = ''
+  if (!keepError) error.value = ''
   try {
     const [list, kimai] = await Promise.all([api.members(props.competence || null), api.kimaiLinks()])
     if (token !== generation) return
@@ -75,7 +78,7 @@ async function act(work, message) {
     return false
   } finally {
     busy.value = false
-    await load()
+    await load(true)
   }
 }
 function terms() {
@@ -162,8 +165,8 @@ onBeforeUnmount(() => { ++generation })
         <NcTextField v-model="account" :label="t('librefinance_coop_production', 'Nextcloud account (empty removes the link)')" maxlength="64" />
         <div class="lf-form-actions"><NcButton type="submit" :disabled="busy">{{ t('librefinance_coop_production', 'Save Nextcloud account') }}</NcButton></div>
       </form>
-      <h3>{{ t('librefinance_coop_production', 'Kimai user') }}</h3>
-      <form class="lf-form-grid" @submit.prevent="saveKimai">
+      <h3 v-if="kimaiLinks">{{ t('librefinance_coop_production', 'Kimai user') }}</h3>
+      <form v-if="kimaiLinks" class="lf-form-grid" @submit.prevent="saveKimai">
         <NcTextField v-model="kimaiUser" :label="t('librefinance_coop_production', 'Kimai user (empty removes the link)')" maxlength="190" />
         <div class="lf-form-actions"><NcButton type="submit" :disabled="busy">{{ t('librefinance_coop_production', 'Save Kimai link') }}</NcButton></div>
       </form>

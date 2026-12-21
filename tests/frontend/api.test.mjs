@@ -20,7 +20,7 @@ register('data:text/javascript,' + encodeURIComponent(`
 const {
   coopProductionApi, coopProductionError, importErrorRows, closingsImportBody, formatSeconds, parseHours,
   groupRunLines, lineDocument, runActions, runMembersCsv, statementCsv, isCompetence, previousCompetence,
-  coopRouting, hoursSourceLabel, membersWithoutDestination, allPages, setFallbackError, SCREEN_APPS,
+  coopRouting, hoursSourceLabel, membersWithoutDestination, allPages, setFallbackError, SCREEN_APPS, formatEditableSeconds,
 } = await import('../../src/api.js')
 
 const M = 'librefinance_coop_production'
@@ -57,7 +57,6 @@ test('the client calls the module routes through the shell context', async () =>
   await api.importHoursCsv('2026-03', 'member_id,seconds\n1,3600')
   await api.importHoursKimai('2026-03', false)
   await api.saveContracted('2026-03', [{ contactId: 3, seconds: 7200 }])
-  await api.linkKimai(4, '')
   await api.linkMemberUser(4, ' ana ')
   await api.linkMemberUser(4, '')
   await api.customerMappings('kimai')
@@ -72,7 +71,6 @@ test('the client calls the module routes through the shell context', async () =>
     ['POST', '/hours/2026-03/csv', { csv: 'member_id,seconds\n1,3600' }],
     ['POST', '/hours/2026-03/kimai', { contracted: false }],
     ['PUT', '/hours/2026-03/contracted', { contracts: [{ contactId: 3, seconds: 7200 }] }],
-    ['PUT', '/members/4/kimai', { kimaiUser: null }],
     ['PUT', '/members/4/user', { userId: 'ana' }],
     ['PUT', '/members/4/user', { userId: null }],
     ['GET', '/customer-mappings?source=kimai', undefined],
@@ -135,6 +133,17 @@ test('hours are shown and parsed as h:mm or decimal hours', () => {
   assert.equal(parseHours(''), null)
   assert.equal(parseHours('1:75'), null)
   assert.equal(parseHours('-1'), null)
+  // The contracts' inclusive maximum (100000 hours) in both forms.
+  assert.equal(parseHours('100000:00'), 360000000)
+  assert.equal(parseHours('100000'), 360000000)
+  assert.equal(parseHours('1000000'), null)
+  // Editable text keeps every second, and parses back to the same value.
+  for (const seconds of [0, 3600, 3601, 5430, 360000000]) {
+    assert.equal(parseHours(formatEditableSeconds(seconds)), seconds)
+  }
+  assert.equal(formatEditableSeconds(3601), '1:00:01')
+  assert.equal(formatEditableSeconds(5400), '1:30')
+  assert.equal(formatEditableSeconds(-1), '')
 })
 
 test('memory lines are grouped by kind in a stable order, with document links by direction', () => {
@@ -294,13 +303,16 @@ test('without the optional apps the module serves sector contacts and Kimai', as
   await api.sectorContacts()
   await api.saveSectorContacts([])
   await api.customerMappings('kimai')
-  await api.kimai()
+  // The Kimai connection and user links exist only in the Kimai connector app.
+  assert.equal(await api.kimai(), null)
+  assert.deepEqual(await api.kimaiLinks(), { links: [] })
+  assert.throws(() => api.saveKimai({ baseUrl: 'https://kimai.example', userField: 'id' }), /Invalid financial request/)
+  assert.throws(() => api.linkKimai(4, 'user'), /Invalid financial request/)
   assert.ok(requests.every(([app]) => app === M))
   assert.deepEqual(routes(requests), [
     ['GET', '/settings/sector-contacts', undefined],
     ['PUT', '/settings/sector-contacts', { sectorContacts: [] }],
     ['GET', '/customer-mappings?source=kimai', undefined],
-    ['GET', '/kimai', undefined],
   ])
   assert.throws(() => api.saveSectorContacts([{ taxId: '1', sector: 's', contactId: 0 }]), /Invalid financial request/)
   assert.throws(() => api.saveSectorContacts('x'), /Invalid financial request/)

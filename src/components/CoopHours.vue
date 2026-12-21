@@ -17,7 +17,7 @@ import NcEmptyContent from '@nextcloud/vue/components/NcEmptyContent'
 import LfSelect from '../shared/LfSelect.vue'
 import CoopImportErrors from './CoopImportErrors.vue'
 import {
-  coopProductionError, formatSeconds, hoursSourceLabel, importErrorRows, parseHours,
+  coopProductionError, formatEditableSeconds, formatSeconds, hoursSourceLabel, importErrorRows, parseHours,
 } from '../api.js'
 
 const props = defineProps({ competence: { type: String, default: '' } })
@@ -36,6 +36,8 @@ const contracts = ref({})
 const newContractContact = ref('')
 const mapping = ref({ source: 'csv', externalId: '', contactId: '', externalName: '' })
 let generation = 0
+// Competence whose hours and contracts are shown: contracts save only into it.
+const loaded = ref('')
 
 const contactOptions = computed(() => w.contacts.value.map(c => ({ value: Number(c.id), label: c.name })))
 // Customer mappings exist for the CSV and Kimai sources the module offers.
@@ -46,8 +48,14 @@ const memberName = id => memberContacts.value[id] ? contactName(memberContacts.v
 const contractRows = computed(() => Object.keys(contracts.value).map(Number))
 
 async function load() {
-  if (!props.competence) return
   const token = ++generation
+  if (loaded.value !== props.competence) {
+    // Another month: nothing of the previous one stays editable.
+    loaded.value = ''
+    summary.value = null
+    contracts.value = {}
+  }
+  if (!props.competence) return
   busy.value = true
   error.value = ''
   try {
@@ -59,7 +67,8 @@ async function load() {
     memberContacts.value = Object.fromEntries(members.members.map(e => [e.member.id, e.member.contactId]))
     mappings.value = maps.mappings
     contracts.value = Object.fromEntries(hours.customers.filter(c => c.contractSource === 'manual')
-      .map(c => [c.contactId, formatSeconds(c.contractedSeconds)]))
+      .map(c => [c.contactId, formatEditableSeconds(c.contractedSeconds)]))
+    loaded.value = props.competence
   } catch (cause) {
     if (token === generation) error.value = coopProductionError(cause)
   } finally {
@@ -107,6 +116,7 @@ function addContract(value) {
   newContractContact.value = ''
 }
 function saveContracts() {
+  if (!props.competence || loaded.value !== props.competence) return
   const list = []
   for (const [contactId, text] of Object.entries(contracts.value)) {
     if (String(text).trim() === '') continue

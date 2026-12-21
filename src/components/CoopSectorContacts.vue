@@ -22,6 +22,8 @@ const draft = ref({ taxId: '', sector: '', contactId: '' })
 const busy = ref(false)
 const error = ref('')
 const success = ref('')
+// The list replaces every row on save: it is saved only after it was read.
+const loaded = ref(false)
 let alive = true
 const contactOptions = computed(() => w.contacts.value.map(c => ({ value: Number(c.id), label: c.name })))
 
@@ -29,7 +31,10 @@ async function load() {
   busy.value = true
   try {
     const result = await api.sectorContacts()
-    if (alive) rows.value = result.sectorContacts
+    if (alive) {
+      rows.value = result.sectorContacts
+      loaded.value = true
+    }
   } catch (cause) {
     if (alive) error.value = coopProductionError(cause)
   } finally {
@@ -37,7 +42,7 @@ async function load() {
   }
 }
 async function save(next, message) {
-  if (busy.value) return
+  if (busy.value || !loaded.value) return
   busy.value = true
   error.value = ''
   success.value = ''
@@ -84,7 +89,7 @@ onBeforeUnmount(() => { alive = false })
         <NcTextField v-model="draft.sector" :label="t('librefinance_coop_production', 'Sector')" required maxlength="120" />
         <LfSelect id="lf-coop-sector-contact" v-model="draft.contactId" :options="contactOptions" :label="t('librefinance_coop_production', 'Contact')" />
         <div class="lf-form-actions">
-          <NcButton type="submit" :disabled="busy || !draft.taxId.trim() || !draft.sector.trim() || !draft.contactId">
+          <NcButton type="submit" :disabled="busy || !loaded || !draft.taxId.trim() || !draft.sector.trim() || !draft.contactId">
             {{ t('librefinance_coop_production', 'Save sector contact') }}
           </NcButton>
         </div>

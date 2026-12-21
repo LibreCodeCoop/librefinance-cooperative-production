@@ -10,6 +10,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 import { computed, onBeforeUnmount, provide, ref } from 'vue'
 import { t } from '@nextcloud/l10n'
 import NcButton from '@nextcloud/vue/components/NcButton'
+import NcNoteCard from '@nextcloud/vue/components/NcNoteCard'
 import LfPageHeader from './shared/LfPageHeader.vue'
 import CoopRuns from './components/CoopRuns.vue'
 import CoopHours from './components/CoopHours.vue'
@@ -24,8 +25,9 @@ import { setBusinessTimeZone } from './shared/date.js'
 const props = defineProps({ context: { type: Object, required: true } })
 const context = props.context
 setFallbackError(context.errorMessage)
-// Business dates follow the workspace calendar when the shell gives its zone.
-setBusinessTimeZone(context.space?.timezone)
+// Business dates follow the workspace calendar when the shell gives its zone,
+// otherwise Brasília's (the payment time is entered in Brasília time).
+setBusinessTimeZone(context.space?.timezone || 'America/Sao_Paulo')
 const spaceId = Number(context.spaceId)
 // The module's capabilities say which optional app serves which screen. A
 // module without them (or a failed read) keeps its own routes and every tab.
@@ -48,10 +50,17 @@ api.capabilities()
   .then(capabilities => { if (alive) routing.value = coopRouting(capabilities) })
   .catch(() => {})
   .finally(() => { if (alive) ready.value = true })
-// A failed read leaves the list empty: the screens then show ids, as for a missing record.
-allPages(after => api.contacts(after), 'contacts').then(rows => { if (alive) contacts.value = rows }).catch(() => {})
-allPages(after => api.categories(after), 'categories').then(rows => { if (alive) categoryRecords.value = rows }).catch(() => {})
-api.accounts().then(data => { if (alive) accounts.value = Array.isArray(data?.accounts) ? data.accounts : [] }).catch(() => {})
+// Contacts, categories and accounts name records and fill the form choices: a
+// failed read is shown, with a retry, instead of leaving the choices silently empty.
+const lookupFailed = ref(false)
+function loadLookups() {
+  lookupFailed.value = false
+  const failed = () => { if (alive) lookupFailed.value = true }
+  allPages(after => api.contacts(after), 'contacts').then(rows => { if (alive) contacts.value = rows }).catch(failed)
+  allPages(after => api.categories(after), 'categories').then(rows => { if (alive) categoryRecords.value = rows }).catch(failed)
+  api.accounts().then(data => { if (alive) accounts.value = Array.isArray(data?.accounts) ? data.accounts : [] }).catch(failed)
+}
+loadLookups()
 onBeforeUnmount(() => { alive = false })
 const w = { contacts, categoryRecords, money: (minor, record) => context.formatMoney(minor, record?.currency || 'BRL') }
 const tabs = computed(() => [
@@ -104,6 +113,10 @@ provide('lfCoop', { api, spaceId, routing, contactName, categoryName, money: w.m
         <input v-model="competence" type="month" required data-testid="coop-competence">
       </label>
     </div>
+    <NcNoteCard v-if="lookupFailed" type="warning">
+      {{ t('librefinance_coop_production', 'Contacts, categories or accounts could not be read: names and choices may be missing.') }}
+      <NcButton variant="tertiary" @click="loadLookups">{{ t('librefinance_coop_production', 'Try again') }}</NcButton>
+    </NcNoteCard>
     <p v-if="!ready" class="lf-muted" role="status">{{ t('librefinance_coop_production', 'Loading…') }}</p>
     <CoopRuns v-else-if="tab === 'runs'" :competence="validCompetence" />
     <CoopHours v-else-if="tab === 'hours'" :competence="validCompetence" />

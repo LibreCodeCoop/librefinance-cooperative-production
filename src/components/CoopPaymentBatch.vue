@@ -18,6 +18,7 @@ import LfDateField from '../shared/LfDateField.vue'
 import LfSelect from '../shared/LfSelect.vue'
 import { coopProductionError, membersWithoutDestination } from '../api.js'
 import { methodLabel, scheduleParts, scheduleSeconds } from '../shared/paymentBatches.js'
+import { businessTimeZone } from '../shared/date.js'
 
 const props = defineProps({ run: { type: Object, required: true } })
 const emit = defineEmits(['close'])
@@ -51,6 +52,8 @@ const members = computed(() => preview.value?.members ?? [])
 const withoutDestination = computed(() => members.value.filter(m => m.payable && !m.destination))
 const existing = computed(() => preview.value?.batch?.status === 'created' ? preview.value.batch : null)
 const scheduledAt = computed(() => scheduleSeconds(date.value, time.value))
+// The time is entered in the workspace calendar's zone.
+const timeZone = businessTimeZone()
 const valid = computed(() => !busy.value && preview.value && connectionId.value && counterAccountId.value
   && scheduledAt.value > 0 && preview.value.totalCents > 0
   && (withoutDestination.value.length === 0 || exclude.value) && (!existing.value || again.value))
@@ -206,7 +209,7 @@ onBeforeUnmount(() => { ++generation })
             :label="t('librefinance_coop_production', 'Expense account used to settle the payables')" :disabled="busy" />
           <LfDateField id="lf-coop-pay-date" v-model="date" :label="t('librefinance_coop_production', 'Payment date')" :disabled="busy" />
           <div class="lf-field">
-            <label class="lf-field-label" for="lf-coop-pay-time">{{ t('librefinance_coop_production', 'Time (Brasília)') }}</label>
+            <label class="lf-field-label" for="lf-coop-pay-time">{{ t('librefinance_coop_production', 'Time ({zone})', { zone: timeZone }) }}</label>
             <input id="lf-coop-pay-time" v-model="time" type="time" required :disabled="busy">
           </div>
           <NcTextField id="lf-coop-pay-description" v-model="description" maxlength="140" :disabled="busy"

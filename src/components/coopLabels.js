@@ -79,10 +79,13 @@ export const memberFields = () => ({
   frraCents: t('librefinance_coop_production', 'FRRA'),
   allowanceCents: t('librefinance_coop_production', 'Allowance'),
   grossCents: t('librefinance_coop_production', 'Gross'),
+  annualFrraCents: t('librefinance_coop_production', 'Annual FRRA'),
   taxableCents: t('librefinance_coop_production', 'Taxable gross'),
   inssCents: t('librefinance_coop_production', 'INSS'),
   irpfBaseCents: t('librefinance_coop_production', 'IRPF base'),
   irpfCents: t('librefinance_coop_production', 'IRPF'),
+  liquidDiscountCents: t('librefinance_coop_production', 'Liquid discount'),
+  advancesCents: t('librefinance_coop_production', 'Advances'),
   otherDiscountsCents: t('librefinance_coop_production', 'Other discounts'),
   capitalCents: t('librefinance_coop_production', 'Capital (quota)'),
   discountsCents: t('librefinance_coop_production', 'Discounts'),
@@ -92,6 +95,7 @@ export const memberFields = () => ({
 // Formula keys of the member statement (memberFormulas) by statement field.
 export const memberFormulaKeys = {
   productionCents: 'production', frraCents: 'frra', allowanceCents: 'allowance', grossCents: 'gross',
+  annualFrraCents: 'annual_frra', taxableCents: 'taxable', liquidDiscountCents: 'liquid_discount', advancesCents: 'advances',
   inssCents: 'inss', irpfCents: 'irpf', otherDiscountsCents: 'other_discounts', capitalCents: 'capital',
   netCents: 'net', discountsCents: 'discounts', transferCents: 'transfer',
 }

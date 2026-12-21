@@ -135,15 +135,17 @@ export function coopProductionApi(context, routing = () => coopRouting(null)) {
     saveSettings: body => call('/settings', 'PUT', body),
     publicationSettings: () => call('/settings/publication'),
     savePublicationSettings: body => call('/settings/publication', 'PUT', body),
-    kimai: () => viaKimai('kimaiConnection') ? callApp(COOP_KIMAI_APP, '/connection') : call('/kimai'),
-    saveKimai: body => viaKimai('kimaiConnection')
-      ? callApp(COOP_KIMAI_APP, '/connection', 'PUT', body) : call('/kimai', 'PUT', body),
-    kimaiLinks: () => viaKimai('kimaiLinks') ? callApp(COOP_KIMAI_APP, '/links') : call('/kimai/links'),
+    // The Kimai connection and user links live in the Kimai connector app: without
+    // it there is nothing to read (null, no links) and nothing to save.
+    kimai: () => viaKimai('kimaiConnection') ? callApp(COOP_KIMAI_APP, '/connection') : Promise.resolve(null),
+    saveKimai: body => {
+      if (!viaKimai('kimaiConnection')) throw invalid()
+      return callApp(COOP_KIMAI_APP, '/connection', 'PUT', body)
+    },
+    kimaiLinks: () => viaKimai('kimaiLinks') ? callApp(COOP_KIMAI_APP, '/links') : Promise.resolve({ links: [] }),
     linkKimai: (memberId, kimaiUser) => {
-      const body = { kimaiUser: kimaiUser === '' ? null : kimaiUser }
-      return viaKimai('kimaiLinks')
-        ? callApp(COOP_KIMAI_APP, '/members/' + id(memberId) + '/link', 'PUT', body)
-        : call('/members/' + id(memberId) + '/kimai', 'PUT', body)
+      if (!viaKimai('kimaiLinks')) throw invalid()
+      return callApp(COOP_KIMAI_APP, '/members/' + id(memberId) + '/link', 'PUT', { kimaiUser: kimaiUser === '' ? null : kimaiUser })
     },
     members: (month = null) => call('/members' + query(month)),
     member: memberId => call('/members/' + id(memberId)),
@@ -366,13 +368,22 @@ export function formatSeconds(seconds) {
   return sign + Math.floor(minutes / 60) + ':' + String(minutes % 60).padStart(2, '0')
 }
 
+/** Seconds as editable text that parseHours reads back exactly: h:mm, or h:mm:ss when seconds remain. */
+export function formatEditableSeconds(seconds) {
+  const value = Number(seconds)
+  if (!Number.isSafeInteger(value) || value < 0) return ''
+  const rest = value % 60
+  const text = Math.floor(value / 3600) + ':' + String(Math.floor(value / 60) % 60).padStart(2, '0')
+  return rest === 0 ? text : text + ':' + String(rest).padStart(2, '0')
+}
+
 /** h:mm[:ss] or decimal hours to seconds; null when not a valid duration. */
 export function parseHours(text) {
   const value = String(text ?? '').trim().replace(',', '.')
   if (value === '') return null
-  const clock = /^([0-9]{1,5}):([0-5][0-9])(?::([0-5][0-9]))?$/.exec(value)
+  const clock = /^([0-9]{1,6}):([0-5][0-9])(?::([0-5][0-9]))?$/.exec(value)
   if (clock) return Number(clock[1]) * 3600 + Number(clock[2]) * 60 + Number(clock[3] || 0)
-  if (/^[0-9]{1,5}(\.[0-9]{1,4})?$/.test(value)) return Math.round(Number(value) * 3600)
+  if (/^[0-9]{1,6}(\.[0-9]{1,4})?$/.test(value)) return Math.round(Number(value) * 3600)
   return null
 }
 

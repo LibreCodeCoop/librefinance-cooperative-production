@@ -86,7 +86,8 @@ async function save() {
     discountPercent: String(f.discountPercent).trim().replace(',', '.') || null, treatment: f.treatment || null,
     customerContactId: f.customerContactId === '' ? null : Number(f.customerContactId),
   }
-  if (await act(() => api.saveOverride(body), t('librefinance_coop_production', 'Override saved.'))) editing.value = null
+  // Close only the editor this save came from: another one may be open by now.
+  if (await act(() => api.saveOverride(body), t('librefinance_coop_production', 'Override saved.')) && editing.value === f) editing.value = null
 }
 async function remove() {
   const row = removing.value

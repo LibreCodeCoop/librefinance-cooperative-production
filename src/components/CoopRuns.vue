@@ -47,10 +47,11 @@ function when(seconds) {
   return seconds ? formatInstant(seconds) : '—'
 }
 
-async function load() {
+// keepError: a refresh after a refused action keeps its explanation.
+async function load(keepError = false) {
   const token = ++generation
   busy.value = true
-  error.value = ''
+  if (!keepError) error.value = ''
   try {
     const result = await api.runs(props.competence || null)
     if (token !== generation) return
@@ -86,13 +87,15 @@ async function act(work, message) {
   } finally {
     if (token === generation) busy.value = false
   }
-  await load()
+  await load(true)
 }
 function calculate() {
   if (!props.competence) return
+  const month = props.competence
   act(async () => {
-    const result = await api.calculate(props.competence)
-    selectedRun.value = result.run?.id ?? null
+    const result = await api.calculate(month)
+    // A late answer for a month the user already left selects nothing.
+    if (props.competence === month) selectedRun.value = result.run?.id ?? null
   }, t('librefinance_coop_production', 'Competence calculated. Review the calculation memory before approving.'))
 }
 function ask(kind, run) {

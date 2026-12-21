@@ -104,6 +104,9 @@ export function zonedDateTimeToSeconds(date, time, zone) {
     const shown = Date.parse(p.date + 'T' + p.time + ':' + p.second + 'Z') / 1000
     guess += wall - shown
   }
+  // A wall time the zone skips (a daylight-saving gap) does not exist: refuse it.
+  const result = zonedParts(guess, zone)
+  if (result.date !== date || result.time !== time) return 0
   return Math.floor(guess)
 }
 

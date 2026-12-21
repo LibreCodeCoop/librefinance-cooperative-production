@@ -43,11 +43,14 @@ const roles = computed(() => [
   { key: 'internalExpenseCategoryIds', label: t('librefinance_coop_production', 'Internal expense categories'), kind: 'expense' },
   { key: 'surplusCategoryIds', label: t('librefinance_coop_production', 'Surplus distribution categories'), kind: 'income' },
   { key: 'capitalCategoryIds', label: t('librefinance_coop_production', 'Capital categories'), kind: 'income' },
+  { key: 'liquidDiscountCategoryIds', label: t('librefinance_coop_production', 'Liquid discount categories'), kind: 'expense' },
+  { key: 'memberAdvanceCategoryIds', label: t('librefinance_coop_production', 'Member advance categories'), kind: 'expense' },
 ])
 
-async function load() {
+// keepError: a refresh after a refused save keeps its explanation.
+async function load(keepError = false) {
   busy.value = true
-  error.value = ''
+  if (!keepError) error.value = ''
   try {
     const [s, p, k] = await Promise.all([api.settings(), api.publicationSettings(), api.kimai()])
     if (!alive) return
@@ -55,7 +58,8 @@ async function load() {
     // Text fields and selects edit strings; empty means none.
     publication.value = Object.fromEntries(Object.entries(p).map(([key, value]) =>
       [key, typeof value === 'number' ? String(value) : value ?? '']))
-    kimai.value = { ...k, baseUrl: k.baseUrl ?? '' }
+    // Without the Kimai connector app there is no Kimai connection to edit.
+    kimai.value = k ? { ...k, baseUrl: k.baseUrl ?? '' } : null
   } catch (cause) {
     if (alive) error.value = coopProductionError(cause)
   } finally {
@@ -67,15 +71,18 @@ async function act(work, message) {
   busy.value = true
   error.value = ''
   success.value = ''
+  let ok = false
   try {
     await work()
     if (alive) success.value = message
+    ok = true
   } catch (cause) {
     if (alive) error.value = coopProductionError(cause)
   } finally {
     if (alive) busy.value = false
   }
-  if (alive) await load()
+  // A refused save keeps the typed values and the reason; a saved one shows what was stored.
+  if (alive && ok) await load(true)
 }
 const decimal = value => String(value).trim().replace(',', '.')
 const idOrNull = value => value === '' || value === null ? null : Number(value)
@@ -88,6 +95,9 @@ function saveSettings() {
     paymentDay: s.paymentDay === '' ? null : Number(s.paymentDay),
     customerCostCategoryIds: s.customerCostCategoryIds, internalExpenseCategoryIds: s.internalExpenseCategoryIds,
     surplusCategoryIds: s.surplusCategoryIds, capitalCategoryIds: s.capitalCategoryIds,
+    // The endpoint replaces the settings: values without a field here are sent back unchanged.
+    productionModel: s.productionModel,
+    liquidDiscountCategoryIds: s.liquidDiscountCategoryIds ?? [], memberAdvanceCategoryIds: s.memberAdvanceCategoryIds ?? [],
   }), t('librefinance_coop_production', 'Production settings saved.'))
 }
 function savePublication() {

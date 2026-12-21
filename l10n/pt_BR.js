@@ -205,7 +205,7 @@ OC.L10N.register(
     "Remove override" : "Remover ajuste",
     "The entry will count again by its default rules." : "O lançamento voltará a contar pelas regras padrão.",
     "Partially paid" : "Pago em parte",
-    "Open" : "Abrir",
+    "Open" : "Em aberto",
     "Paid" : "Pago",
     "Cancelled" : "Cancelada",
     "Not payable" : "Não pagável",
@@ -228,7 +228,7 @@ OC.L10N.register(
     "Pay from (bank connection)" : "Pagar a partir de (conexão bancária)",
     "Expense account used to settle the payables" : "Conta de despesa usada para baixar as contas a pagar",
     "Payment date" : "Data do pagamento",
-    "Time (Brasília)" : "Hora (Brasília)",
+    "Time ({zone})" : "Hora ({zone})",
     "Description" : "Descrição",
     "Schedule at the bank when the date is a future day (the time is then ignored)" : "Agendar no banco quando a data for um dia futuro (o horário é então ignorado)",
     "Connect a bank account that can make payments before preparing a batch." : "Conecte uma conta bancária que faça pagamentos antes de preparar um lote.",
@@ -427,6 +427,13 @@ OC.L10N.register(
     "Pix key" : "Chave Pix",
     "Pix to bank account" : "Pix para conta bancária",
     "Bank transfer (TED)" : "Transferência bancária (TED)",
-    "Transfer within the same bank" : "Transferência no mesmo banco"
+    "Transfer within the same bank" : "Transferência no mesmo banco",
+    "Annual FRRA" : "FRRA anual",
+    "Liquid discount" : "Desconto líquido",
+    "Advances" : "Adiantamentos",
+    "Liquid discount categories" : "Categorias de desconto líquido",
+    "Member advance categories" : "Categorias de adiantamento a cooperados",
+    "Contacts, categories or accounts could not be read: names and choices may be missing." : "Não foi possível ler contatos, categorias ou contas: nomes e opções podem faltar.",
+    "Try again" : "Tentar de novo"
 },
 "nplurals=2; plural=(n > 1);");

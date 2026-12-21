@@ -84,6 +84,9 @@ test('business dates follow the workspace calendar, not the browser', async () =
   // Wall clock to instant across a summer-time change (Lisbon, 2026-03-29 01:00 -> 02:00).
   assert.equal(zonedDateTimeToSeconds('2026-03-28', '12:00', 'Europe/Lisbon'), Date.UTC(2026, 2, 28, 12, 0) / 1000)
   assert.equal(zonedDateTimeToSeconds('2026-03-30', '12:00', 'Europe/Lisbon'), Date.UTC(2026, 2, 30, 11, 0) / 1000)
+  // 01:30 does not exist in Lisbon on 29/03/2026 (clocks jump from 01:00 to 02:00).
+  assert.equal(zonedDateTimeToSeconds('2026-03-29', '01:30', 'Europe/Lisbon'), 0)
+  assert.equal(zonedDateTimeToSeconds('2026-03-29', '02:30', 'Europe/Lisbon'), Date.UTC(2026, 2, 29, 1, 30) / 1000)
   assert.equal(zonedDateTimeToSeconds('2026-02-30', '12:00', 'UTC'), 0)
 })
 
