@@ -52,6 +52,7 @@ namespace OCA\LibreFinanceCooperativeProduction;
  *     contactId: int,
  *     taxId: string,
  *     taxIdKind: 'cpf'|'cnpj',
+ *     userId: ?string,
  *     createdBy: string,
  *     createdAt: int,
  * }

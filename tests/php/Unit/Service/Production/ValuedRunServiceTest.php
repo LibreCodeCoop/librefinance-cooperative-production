@@ -87,7 +87,7 @@ final class ValuedRunServiceTest extends DatabaseTestCase {
 		$time = $this->createStub(ITimeFactory::class);
 		$time->method('getTime')->willReturn(1775000000);
 		$time->method('getDateTime')->willReturn(new DateTime('2026-04-15'));
-		$members = new MemberService($db, $finance, $time);
+		$members = new MemberService($db, $finance, $time, $this->createStub(\OCP\IUserManager::class));
 		$settings = new SettingsService($db, $finance, $time);
 		$this->repository = new RunRepository($db);
 		$hours = new HoursService($db, $finance, $time, new ActiveMembers($members), $settings, $this->repository);

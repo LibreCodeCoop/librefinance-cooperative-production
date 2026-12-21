@@ -136,6 +136,27 @@ $t->checkModule('register alphanumeric CNPJ member', $a, $app, 'POST', $base . '
 	static fn (array $v): bool => ($v['member']['taxId'] ?? null) === $alphaCnpj
 		&& ($v['member']['taxIdKind'] ?? null) === 'cnpj' && ($v['versions'][0]['effectiveFrom'] ?? null) === '2026-01');
 $member = $base . '/members/' . $memberId;
+// Optional link of a member to a Nextcloud account (synthetic test accounts).
+$t->checkModule('a member starts without a Nextcloud account', $a, $app, 'GET', $member, null, 200,
+	static fn (array $v): bool => array_key_exists('userId', $v['member'] ?? []) && $v['member']['userId'] === null);
+$t->checkModule('an unknown Nextcloud account is refused', $a, $app, 'PUT', $member . '/user',
+	['userId' => 'lf-synthetic-nobody-' . $tag], 404, static fn (array $v): bool => ($v['error'] ?? null) === 'user_not_found');
+$t->checkModule('link the member to a Nextcloud account', $a, $app, 'PUT', $member . '/user', ['userId' => $b], 200,
+	static fn (array $v): bool => ($v['member']['userId'] ?? null) === $b && count($v['versions'] ?? []) === 1);
+$t->checkModule('an account links at most one member of the workspace', $a, $app, 'PUT',
+	$base . '/members/' . (int)($cnpjMember['member']['id'] ?? 0) . '/user', ['userId' => $b], 409,
+	static fn (array $v): bool => ($v['error'] ?? null) === 'member_user_conflict');
+$t->checkModule('the list shows the account link', $a, $app, 'GET', $base . '/members', null, 200,
+	static fn (array $v): bool => in_array($b, array_map(static fn (array $e): ?string => $e['member']['userId'] ?? null,
+		$v['members'] ?? []), true));
+$t->checkModule('unlink the member', $a, $app, 'PUT', $member . '/user', ['userId' => null], 200,
+	static fn (array $v): bool => array_key_exists('userId', $v['member'] ?? []) && $v['member']['userId'] === null);
+$t->checkModule('the account can then link another member', $a, $app, 'PUT',
+	$base . '/members/' . (int)($cnpjMember['member']['id'] ?? 0) . '/user', ['userId' => $b], 200,
+	static fn (array $v): bool => ($v['member']['userId'] ?? null) === $b);
+$t->checkModule('and be unlinked again', $a, $app, 'PUT',
+	$base . '/members/' . (int)($cnpjMember['member']['id'] ?? 0) . '/user', ['userId' => ''], 200,
+	static fn (array $v): bool => array_key_exists('userId', $v['member'] ?? []) && $v['member']['userId'] === null);
 $t->checkModule('new version from June', $a, $app, 'POST', $member . '/versions',
 	['effectiveFrom' => '2026-06', 'weight' => '1.5', 'contractedHours' => 120, 'activeFrom' => '2026-01',
 		'activeThrough' => '2026-10', 'dependents' => 2, 'capitalDeductionMinor' => 0], 201,
@@ -1035,7 +1056,8 @@ $mdContact = (int)($t->check('create synthetic member with deductions', $a, 'POS
 	['name' => 'Synthetic deductions member ' . $tag, 'kind' => 'vendor'], 201)['id'] ?? 0);
 $mdMember = (int)($t->checkModule('register the member with deductions', $a, $app, 'POST', $base . '/members',
 	['contactId' => $mdContact, 'taxId' => $mdCpf, 'weight' => '1', 'contractedHours' => 160, 'activeFrom' => '2026-09',
-		'dependents' => 0, 'capitalDeductionMinor' => 0], 201)['member']['id'] ?? 0);
+		'dependents' => 0, 'capitalDeductionMinor' => 0, 'userId' => $a], 201,
+	static fn (array $v): bool => ($v['member']['userId'] ?? null) === $a)['member']['id'] ?? 0);
 $mdSupplier = (int)($t->check('create synthetic health plan supplier', $a, 'POST', $base . '/contacts',
 	['name' => 'Synthetic health plan ' . $tag, 'kind' => 'vendor'], 201)['id'] ?? 0);
 $mdCategory = static fn (string $code, string $name): int => (int)($t->check('create synthetic ' . $name . ' category', $a,
