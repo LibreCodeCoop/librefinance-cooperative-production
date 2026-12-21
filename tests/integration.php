@@ -351,6 +351,15 @@ $t->checkModule('unknown role category refused', $a, $app, 'PUT', $base . '/sett
 $t->checkModule('roles kept after refused saves', $a, $app, 'GET', $base . '/settings', null, 200,
 	static fn (array $v): bool => ($v['customerCostCategoryIds'] ?? null) === [(int)$custCost['id']]);
 
+// Screens of this app on the LibreFinance page (a core with LoadModuleScreensEvent dispatches it).
+$screensEvent = 'OCA\\LibreFinance\\PublicAPI\\LoadModuleScreensEvent';
+if (class_exists($screensEvent)) {
+	$event = new $screensEvent();
+	\OCP\Server::get(\OCP\EventDispatcher\IEventDispatcher::class)->dispatchTyped($event);
+	$t->record('the screens script is added to the LibreFinance page',
+		($event->scripts()[$app] ?? null) === 'librefinance_coop_production-screens', 'screens', $event->scripts());
+}
+
 if (!$withLibreCode) {
 	$t->checkModule('without the LibreCode app a revenue workspace blocks its runs', $a, $app, 'POST',
 		$base . '/competences/2026-06/runs', [], 201,

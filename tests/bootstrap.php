@@ -10,3 +10,4 @@ require_once __DIR__ . '/stubs/ocp-http-client.php';
 require_once __DIR__ . '/stubs/ocp-db.php';
 require_once __DIR__ . '/stubs/ocp-setupcheck.php';
 require_once __DIR__ . '/stubs/ocp-user.php';
+require_once __DIR__ . '/stubs/ocp-event.php';

@@ -6,7 +6,7 @@ SPDX-PackageSupplier = "LibreCode <contact@librecode.coop>"
 SPDX-PackageDownloadLocation = "https://github.com/LibreCodeCoop/librefinance-cooperative-production/"
 
 [[annotations]]
-path = ["composer.json", "composer.lock", "openapi.json", "vendor-bin/*/composer.json", "vendor-bin/*/composer.lock", "tests/fixtures/**"]
+path = ["composer.json", "composer.lock", "package.json", "package-lock.json", "l10n/*.js", "l10n/*.json", "openapi.json", "vendor-bin/*/composer.json", "vendor-bin/*/composer.lock", "tests/fixtures/**"]
 precedence = "aggregate"
 SPDX-FileCopyrightText = "2026 LibreCode Coop and contributors"
 SPDX-License-Identifier = "AGPL-3.0-or-later"

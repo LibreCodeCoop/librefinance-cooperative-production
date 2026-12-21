@@ -7,3 +7,5 @@
 /.phpunit.result.cache
 /vendor-bin/*/vendor/
 /build/
+/js/
+/css/
