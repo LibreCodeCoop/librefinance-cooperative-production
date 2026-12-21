@@ -5,10 +5,16 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 
 # Cooperative production calculation
 
-The kernel (`lib/Domain`) is pure: no database, HTTP or financial writes. It
-receives classified inputs for one competence and returns the calculation
-memory. The rules are those of the LibreCode `producao-cooperativista` ETL and
-are checked against its golden vectors and its `Values` class.
+The rules below are those of the LibreCode `producao-cooperativista` ETL.
+Since 0.9 the revenue distribution kernel, the classification of the
+LibreFinance inputs, the entry overrides, the sector contacts and the
+legacy time tracker rules are implemented by the LibreCode app
+(`librefinance_coop_librecode`, model `revenue_distribution`, checked against
+the legacy golden vectors); the module keeps the member settlement (FRRA,
+allowance, INSS, IRPF, deductions, annual FRRA, checked against the legacy
+`Values` class), the runs, the calculation memory, the publication and the
+valued entries model. The kernel is pure: no database, HTTP or financial
+writes.
 
 ## Competences
 
@@ -130,9 +136,9 @@ external in the legacy. Select the contacts of the entries before the
 comment only. A Kimai customer whose `vat_id` is `<cnpj>|<sector>` (the
 legacy's sector customer) is its own customer, not the contact of the
 tax id: map each one to its own contact, its hours through the
-customer mappings (`PUT /customer-mappings`, source `kimai`, by Kimai
-customer ID) and its receipts and costs through the sector contacts
-(`PUT /settings/sector-contacts`, the same tax id and sector), so that the
+customer mappings (the Kimai connector's, by Kimai customer ID) and its
+receipts and costs through the sector contacts (the LibreCode app's
+`PUT /sector-contacts`, the same tax id and sector), so that the
 hours and the money of one sector meet on one contact, as the legacy's
 `<cnpj>|<sector>` reference made them meet.
 
@@ -197,7 +203,8 @@ and member advance (`AKAUNTING_ADIANTAMENTO_CATEGORY_ID`), see "Member
 deductions". Each configured id is the root of a subtree: the category and
 every descendant carry the role. Roles never overlap.
 
-Overrides (`lfcp_overrides`, `PUT /overrides`) adjust entries of the
+Overrides (the LibreCode app's `PUT /overrides`; until 0.8 the module's
+`lfcp_overrides`) adjust entries of the
 legacy kind, keyed by core ids: a cash event key (`alloc:`, `hist:`,
 `journal:`) or a document id. Fields: competence (`transaction_of_month`),
 fixed discount percent (`discount_percentage`), treatment
@@ -229,7 +236,7 @@ reads the legacy system. The field keys are fixed
 | `production_treatment` | select | `Automático (quando recebido)` or `automatico` → none, `Incluir mesmo sem pagamento` or `incluir_pendente` → `include_pending`, `Ignorar na produção` or `ignorar` → `ignore` (option labels or keys, compared trimmed, case-insensitive) |
 | `customer_cnpj` | text (CNPJ or CPF, punctuation ignored, alphanumeric CNPJ accepted) | contract customer: the LibreFinance contact with that tax id (`FinanceApi::contactsByTaxIds`, inactive contacts included) |
 | `archive` | boolean | legacy archived flag: `ignore` when `production_treatment` is empty; a filled treatment supersedes it (legacy `Transactions.php:251-255`) |
-| `sector` | text | with `customer_cnpj`, the legacy customer identity was `<cnpj>\|<sector>` (`Transactions.php:229-236`, sector lower-cased), which no contact tax id can name (one tax id can be several customers, e.g. departments of one public body): the contract customer is the contact mapped to that tax id and sector in the workspace's sector contacts (`/settings/sector-contacts`; sector compared trimmed and case-insensitive), never the contacts of the tax id; without a mapping, `customer_sector_unresolved` |
+| `sector` | text | with `customer_cnpj`, the legacy customer identity was `<cnpj>\|<sector>` (`Transactions.php:229-236`, sector lower-cased), which no contact tax id can name (one tax id can be several customers, e.g. departments of one public body): the contract customer is the contact mapped to that tax id and sector in the workspace's sector contacts (the LibreCode app's `/sector-contacts`; sector compared trimmed and case-insensitive), never the contacts of the tax id; without a mapping, `customer_sector_unresolved` |
 | `nfse` | — | not used by the production |
 
 Precedence, per field: an explicit module override wins; else the entry's
@@ -283,8 +290,8 @@ matter:
 An explicit override naming the customer resolves the three customer
 blockers and wins over a sector contact.
 
-Sector contacts (version 0.7.2, `lfcp_sector_contacts`, `GET`, `PUT`,
-`DELETE /settings/sector-contacts`): the workspace's list of (tax id,
+Sector contacts (version 0.7.2; since 0.9 the LibreCode app's `GET`, `PUT`,
+`DELETE /sector-contacts`, until 0.8 the module's `lfcp_sector_contacts`): the workspace's list of (tax id,
 sector) → contact, replaced whole by `PUT` (at most 1000 rows; tax id
 normalized as `contactsByTaxIds` does, sector trimmed and lower case, a
 contact of the workspace, archived ones included; since 0.7.3 the current

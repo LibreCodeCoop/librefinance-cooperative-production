@@ -21,13 +21,10 @@ use OCA\LibreFinanceCooperativeProduction\Service\Hours\ActiveMembers;
 use OCA\LibreFinanceCooperativeProduction\Service\HoursService;
 use OCA\LibreFinanceCooperativeProduction\Service\MemberService;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\InputAssembler;
-use OCA\LibreFinanceCooperativeProduction\Service\Production\Model\RevenueDistributionModel;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\Model\ValuedEntriesModel;
-use OCA\LibreFinanceCooperativeProduction\Service\Production\OverrideService;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\ProductionEntryService;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\RunRepository;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\RunService;
-use OCA\LibreFinanceCooperativeProduction\Service\SectorContactService;
 use OCA\LibreFinanceCooperativeProduction\Service\SettingsService;
 use OCA\LibreFinanceCooperativeProduction\Tests\Unit\Domain\Production\ValuedEntriesTest;
 use OCA\LibreFinanceCooperativeProduction\Tests\Unit\Service\DatabaseTestCase;
@@ -94,12 +91,9 @@ final class ValuedRunServiceTest extends DatabaseTestCase {
 		$settings = new SettingsService($db, $finance, $time);
 		$this->repository = new RunRepository($db);
 		$hours = new HoursService($db, $finance, $time, new ActiveMembers($members), $settings, $this->repository);
-		$overrides = new OverrideService($db, $finance, $time, $this->repository);
 		$this->entries = new ProductionEntryService($db, $finance, $time, $settings, $this->repository);
-		$revenue = new RevenueDistributionModel($finance, $settings, $overrides, $members, $hours, $this->repository,
-			new SectorContactService($db, $finance, $time, new RunRepository($db)));
 		$assembler = new InputAssembler($finance, $settings, $members, $hours, $this->repository,
-			ProviderRegistryTest::registry($revenue,
+			ProviderRegistryTest::registry(
 				...($this->withProvider ? [$this->model ?? new ValuedEntriesModel($this->entries)] : [])));
 		return new RunService($db, $time, $assembler, $this->repository);
 	}
@@ -236,16 +230,14 @@ final class ValuedRunServiceTest extends DatabaseTestCase {
 		self::assertSame(['entry_member_not_found:2'], self::codes($service->calculate(self::SPACE, self::WORKED, 'x')['run']));
 	}
 
-	public function testTheRevenueModelIgnoresTheEntries(): void {
+	public function testARevenueWorkspaceWithoutTheLibreCodeAppIsBlocked(): void {
 		$service = $this->service();
 		$this->post(self::batch());
 		$this->tables['lfcp_settings'][0]['production_model'] = 'revenue_distribution';
-		try {
-			$service->calculate(self::SPACE, self::WORKED, 'synthetic-manager');
-			self::fail('expected the revenue model to read the revenue');
-		} catch (\LogicException $e) {
-			self::assertSame('revenue read in the valued model', $e->getMessage());
-		}
+		$run = $service->calculate(self::SPACE, self::WORKED, 'synthetic-manager')['run'];
+		self::assertSame('blocked', $run['run']['status']);
+		self::assertSame(['production_model_unavailable:revenue_distribution'], self::codes($run));
+		self::assertSame([], $run['members']);
 	}
 
 	/**

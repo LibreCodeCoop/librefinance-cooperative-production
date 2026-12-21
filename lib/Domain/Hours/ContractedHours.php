@@ -13,7 +13,7 @@ namespace OCA\LibreFinanceCooperativeProduction\Domain\Hours;
  *
  * A customer can have one contract per source: `manual` (entered by a
  * manager) and one per hours source that derives contracts, such as `kimai`
- * ({@see LegacyHoursRules::contracts}). The manual one takes precedence (then
+ * (derived by the workspace's time tracker policy, {@see \OCA\LibreFinanceCooperativeProduction\PublicAPI\TimeTrackerPolicy}). The manual one takes precedence (then
  * the source with the lowest id); the others are kept underneath, so
  * clearing the manual contract brings the Kimai one back without a new import.
  */
@@ -54,7 +54,7 @@ final class ContractedHours {
 	 * Contracted seconds per contact for the calculation kernel: the effective
 	 * contracts, and for an internal contact with hours but no stored contract
 	 * its own worked seconds, so the internal work is contracted once
-	 * ({@see LegacyHoursRules::internalContracts}).
+	 * (legacy parity: each internal contact's worked time is its contract).
 	 *
 	 * @param array<int, array{seconds: int, source: string}> $effective from {@see self::effective}
 	 * @param array<int, int> $secondsByContact contact ID → worked seconds of the competence
@@ -63,6 +63,6 @@ final class ContractedHours {
 	 */
 	public static function forKernel(array $effective, array $secondsByContact, array $internal): array {
 		$contracts = array_map(static fn (array $c): int => $c['seconds'], $effective);
-		return $contracts + LegacyHoursRules::internalContracts($secondsByContact, $internal);
+		return $contracts + array_filter(array_intersect_key($secondsByContact, $internal), static fn (int $s): bool => $s > 0);
 	}
 }

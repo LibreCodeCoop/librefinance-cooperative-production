@@ -13,7 +13,6 @@ use OCA\LibreFinance\PublicAPI\FinanceApi;
 use OCA\LibreFinanceCooperativeProduction\Domain\Hours\ImportErrors;
 use OCA\LibreFinanceCooperativeProduction\Service\MemberService;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\HistoricalClosingService;
-use OCA\LibreFinanceCooperativeProduction\Service\Production\OverrideService;
 use OCA\LibreFinanceCooperativeProduction\Service\Production\RunRepository;
 use OCA\LibreFinanceCooperativeProduction\Tests\Unit\Service\DatabaseTestCase;
 use OCP\AppFramework\Utility\ITimeFactory;
@@ -337,38 +336,5 @@ final class HistoricalClosingServiceTest extends DatabaseTestCase {
 	public function testInvalidSource(): void {
 		$this->expectExceptionMessage('invalid_import_source');
 		$this->service()->import(self::SPACE, 'Coop Na Mão', null, self::CSV, null, null, 'x');
-	}
-
-	public function testOverrideValidation(): void {
-		$db = $this->db();
-		$finance = $this->createStub(FinanceApi::class);
-		$overrides = new OverrideService($db, $finance, $this->time(), new RunRepository($db));
-		$saved = $overrides->save(self::SPACE, 'event', 'journal:12', '2026-04', '010.50', 'ignore', 300, 'x');
-		self::assertSame(['event', 'journal:12', '2026-04', '10.5', 'ignore', 300],
-			[$saved['entityKind'], $saved['entityKey'], $saved['competence'], $saved['discountPercent'], $saved['treatment'],
-				$saved['customerContactId']]);
-		$replaced = $overrides->save(self::SPACE, 'event', 'journal:12', null, null, null, 301, 'x');
-		self::assertSame([$saved['id'], null, 301], [$replaced['id'], $replaced['competence'], $replaced['customerContactId']]);
-		self::assertSame(['event:journal:12' => ['competence' => null, 'discountPercent' => null, 'treatment' => null,
-			'customerContactId' => 301]], $overrides->forClassifier(self::SPACE));
-		foreach ([
-			['doc', '1', null, null, null, 'invalid_entity_kind'],
-			['event', 'journal:x', null, null, null, 'invalid_entity_key'],
-			['document', '5', null, '0', null, 'invalid_discount_percent'],
-			['document', '5', null, '100.5', null, 'invalid_discount_percent'],
-			['event', 'alloc:5', null, null, 'include_pending', 'invalid_treatment'],
-			['document', '5', null, null, null, 'empty_override'],
-			['document', '5', '2026-13', null, null, 'invalid_competence'],
-		] as [$kind, $key, $competence, $discount, $treatment, $code]) {
-			try {
-				$overrides->save(self::SPACE, $kind, $key, $competence, $discount, $treatment, null, 'x');
-				self::fail('expected ' . $code);
-			} catch (DomainException $e) {
-				self::assertSame($code, $e->getMessage());
-			}
-		}
-		$overrides->delete(self::SPACE, $saved['id']);
-		$this->expectExceptionMessage('override_not_found');
-		$overrides->delete(self::SPACE, $saved['id']);
 	}
 }

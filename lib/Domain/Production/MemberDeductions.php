@@ -59,7 +59,7 @@ final class MemberDeductions {
 	 * @param list<array<string, mixed>> $documents FinanceApi::documents read for the window (by id or due date)
 	 * @param array<int, array{kind: string, parentId: ?int}> $categories category tree by id
 	 * @param array{liquidDiscount: list<int>, memberAdvance: list<int>} $roots role roots
-	 * @param array<string, array<string, mixed>> $overrides merged overrides (LegacyFields::merge)
+	 * @param array<string, array<string, mixed>> $overrides merged overrides of the production model ({@see InputRules})
 	 * @param array<int, int> $memberOfContact LibreFinance contact id → member id
 	 * @param array<string, int> $memberOfTaxId member tax id (digits) → member id
 	 * @param array<int, mixed> $settled members with a statement in the run, by member id
@@ -70,8 +70,8 @@ final class MemberDeductions {
 	public function select(string $competence, array $events, array $documents, array $categories, array $roots,
 		array $overrides, array $memberOfContact, array $memberOfTaxId, array $settled): array {
 		$roles = [
-			self::KIND_LIQUID_DISCOUNT => InputClassifier::withRole($categories, $roots['liquidDiscount'] ?? []),
-			self::KIND_ADVANCE => InputClassifier::withRole($categories, $roots['memberAdvance'] ?? []),
+			self::KIND_LIQUID_DISCOUNT => InputRules::withRole($categories, $roots['liquidDiscount'] ?? []),
+			self::KIND_ADVANCE => InputRules::withRole($categories, $roots['memberAdvance'] ?? []),
 		];
 		$out = ['lines' => [], 'blockers' => [], 'warnings' => [], 'members' => []];
 		if (($roots['liquidDiscount'] ?? []) === [] && ($roots['memberAdvance'] ?? []) === []) {
@@ -98,7 +98,7 @@ final class MemberDeductions {
 				continue;
 			}
 			$override = $overrides['document:' . $id] ?? null;
-			if (InputClassifier::documentMonthOf($document, $override) !== $competence) {
+			if (InputRules::documentMonthOf($document, $override) !== $competence) {
 				continue;
 			}
 			$status = (string)$document['status'];
@@ -145,7 +145,7 @@ final class MemberDeductions {
 			}
 			$category = $event['categoryId'] === null ? null : (int)$event['categoryId'];
 			$kind = $role($category);
-			if ($kind === null || InputClassifier::eventMonthOf($event, $overrides) !== $competence) {
+			if ($kind === null || InputRules::eventMonthOf($event, $overrides) !== $competence) {
 				continue;
 			}
 			$eventKey = (string)$event['eventKey'];
@@ -198,7 +198,7 @@ final class MemberDeductions {
 		foreach ($line['eventKeys'] as $eventKey) {
 			$keys[] = 'event:' . $eventKey;
 		}
-		$adjustments = LegacyFields::adjustments($keys, $overrides);
+		$adjustments = InputRules::adjustments($keys, $overrides);
 		if ($adjustments !== []) {
 			$line['adjustments'] = $adjustments;
 		}
@@ -218,7 +218,7 @@ final class MemberDeductions {
 			$warn('deduction_member_without_production');
 		}
 		if ($reason !== null) {
-			$line['kind'] = InputClassifier::KIND_EXCLUDED;
+			$line['kind'] = InputRules::KIND_EXCLUDED;
 			$line['reason'] = $reason;
 			$out['lines'][] = $line;
 			return;
@@ -245,7 +245,7 @@ final class MemberDeductions {
 			return null;
 		}
 		foreach ($matches[1] as $taxId) {
-			$normalized = LegacyFields::taxId($taxId);
+			$normalized = InputRules::taxId($taxId);
 			if ($normalized !== null && isset($memberOfTaxId[$normalized])) {
 				return $memberOfTaxId[$normalized];
 			}

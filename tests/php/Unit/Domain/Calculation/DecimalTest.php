@@ -8,7 +8,6 @@ declare(strict_types=1);
 namespace OCA\LibreFinanceCooperativeProduction\Tests\Unit\Domain\Calculation;
 
 use InvalidArgumentException;
-use OCA\LibreFinanceCooperativeProduction\Domain\Calculation\CentAllocator;
 use OCA\LibreFinanceCooperativeProduction\Domain\Calculation\Decimal;
 use PHPUnit\Framework\Attributes\TestWith;
 use PHPUnit\Framework\TestCase;
@@ -32,19 +31,6 @@ final class DecimalTest extends TestCase {
 		Decimal::of($value);
 	}
 
-	public function testAllocationAlwaysClosesTheTotal(): void {
-		mt_srand(42);
-		$allocator = new CentAllocator();
-		for ($i = 0; $i < 200; $i++) {
-			$weights = [];
-			for ($m = mt_rand(1, 12); $m > 0; $m--) {
-				$weights['m' . $m] = (string)mt_rand(0, 900000);
-			}
-			$weights['anchor'] = '1';
-			$cents = mt_rand(0, 10000000);
-			self::assertSame($cents, array_sum($allocator->allocateCents($cents, $weights)));
-		}
-	}
 
 	#[TestWith(['0', '0'])]
 	#[TestWith(['000', '0'])]
