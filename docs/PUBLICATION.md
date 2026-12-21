@@ -140,6 +140,34 @@ still inside the core call, it finds its row voided after recording the bills an
 competence (the same run again, or a superseding run) takes the next revision and every number gets
 `-R<revision>` (`PDC_<taxId>-2026-07-R2`); revision 1 has no suffix.
 
+## Payment batch
+
+`GET /runs/{runId}/payment-batch/preview` lists, for the run's **published** publication (`409
+run_not_published` otherwise), each member's production (PDC) bill with its current status and open
+amount read from LibreFinance (`FinanceApi::documents`) and the member's preferred payment destination,
+masked (`FinanceApi::payeeDestinationStatus`). A bill is payable while it is `issued` or `partially_paid`
+with an open amount.
+
+`POST /runs/{runId}/payment-batch` `{connectionId, counterAccountId, scheduledAt, description?,
+bankScheduling?, excludeWithoutDestination?, again?}` creates a **draft** batch with
+`FinanceApi::createPaymentBatchFromPayables`: one item per payable bill (`invoiceId`, no amount, so
+LibreFinance pays the open amount it computes), the member's preferred destination, the chosen counter
+account and, for a Pix key, the member's CPF/CNPJ as the expected payee. Nothing is submitted, approved
+or sent: a person submits the batch on the payments screen and the approval rule decides who approves
+it.
+
+- Members with a payable bill and no active destination refuse the request (`422
+  members_without_destination`, listing them) unless `excludeWithoutDestination` is true; the batch then
+  records who was left out. Nothing payable is `422 payment_batch_empty`.
+- The full destination is read only when the caller may read payment destinations (`payees.read`);
+  otherwise the request is `403 payees_read_required`.
+- A request is stored as pending (`lfcp_payment_batches`) under the competence's guard row, then gets the
+  batch id. A second request returns that batch (`200`) unless `again` is true (after the batch was
+  cancelled in LibreFinance). A pending request blocks another one (`409 payment_batch_in_progress`) for
+  10 minutes; after that it is discarded. LibreFinance refuses a bill that is already in a live batch
+  (`409 payable_in_other_batch`), so a lost or repeated request never pays a member twice.
+- A core refusal (bank connection, counter account, capability, schedule) leaves nothing stored.
+
 ## Deviations from the legacy
 
 | Legacy | Here |
