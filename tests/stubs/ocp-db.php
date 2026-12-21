@@ -276,6 +276,23 @@ namespace OCA\LibreFinance\PublicAPI {
 			public function voidModuleJournals(int $spaceId, string $moduleId, string $idempotencyKey, string $reason): array {
 				throw new \LogicException('stub: use a test double');
 			}
+
+			/**
+			 * @param list<int> $ids
+			 * @return array{contacts: list<array<string, mixed>>}
+			 */
+			public function payeeDestinationStatus(int $spaceId, string $moduleId, array $ids): array {
+				throw new \LogicException('stub: use a test double');
+			}
+
+			/**
+			 * @param list<array<string, mixed>> $items
+			 * @return array<string, mixed>
+			 */
+			public function createPaymentBatchFromPayables(int $spaceId, string $moduleId, int $connectionId,
+				string $description, int $scheduledAt, array $items, bool $bankScheduling = false): array {
+				throw new \LogicException('stub: use a test double');
+			}
 		}
 	}
 }
