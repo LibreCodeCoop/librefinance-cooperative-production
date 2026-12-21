@@ -130,19 +130,24 @@ The runs need the LibreFinance core read API for modules (`FinanceApi::cashEvent
 
 - Category roles may no longer overlap: saving the settings refuses a category that is given two roles, or that sits inside the subtree of another role's root (`422 overlapping_category_roles`). Settings saved before this check keep working until the next save, which has to remove the overlap first.
 
+## Screens
+
+The cooperative production screen (closings, hours, members, overrides and sector contacts with the LibreCode app, historical closings, settings, statements and the payment batch dialog) is part of this app. The LibreFinance page loads it through `LoadModuleScreensEvent` (LibreFinance docs/MODULE_SCREENS.md): the app adds `js/librefinance_coop_production-screens.js` and its style, and the shell shows the screen to workspace managers where the module is enabled. Every call goes through the shell's context to this app's routes, to the Kimai and LibreCode apps when their capabilities take over a tab, and to the core routes for contacts, categories, accounts and bank connections. A draft payment batch opens on LibreFinance's payments screen. With a core older than the event the screen is not shown; the API is unchanged.
+
 ## Requirements
 
 Nextcloud 35–36, PHP 8.3–8.5 with `bcmath`, and the LibreFinance core app.
 
 ## Installation
 
-The app needs its PHP dependencies (`librecodecoop/impostos`, the INSS and IRPF tables) in its `vendor/` directory. A release package already contains them; build one with `make appstore` (`build/artifacts/librefinance_coop_production.tar.gz`: the app with `composer install --no-dev`, without tests and development tools) and extract it into a Nextcloud apps directory.
+The app needs its PHP dependencies (`librecodecoop/impostos`, the INSS and IRPF tables) in its `vendor/` directory. A release package already contains them and the built screens; build one with `make appstore` (`build/artifacts/librefinance_coop_production.tar.gz`: the screens built with `npm ci` and `npm run build`, then the app with `composer install --no-dev`, without sources, tests and development tools; needs Node.js 22.12 or later) and extract it into a Nextcloud apps directory.
 
-From a git checkout, install the dependencies before enabling the app:
+From a git checkout, install the dependencies and build the screens before enabling the app:
 
 ```sh
 cd apps/librefinance_coop_production   # or custom_apps/
 composer install --no-dev
+npm ci --include=dev && npm run build
 occ app:enable librefinance_coop_production
 ```
 
@@ -157,6 +162,9 @@ composer run test:unit
 composer install --working-dir=vendor-bin/openapi-extractor
 composer run openapi        # regenerate openapi.json with the official extractor
 composer run openapi:check  # fail when openapi.json is stale
+npm ci --include=dev
+npm test                    # client, routing, dates, money and translations of the screens
+npm run build               # js/ and css/ of the screens
 ```
 
 The unit suite includes 400 member statements computed by the legacy `Values` class (`tests/fixtures/settlement-legacy-v1.json`, regenerated with `tools/generate-legacy-settlement-vectors.php`). Expected values are never edited by hand.
