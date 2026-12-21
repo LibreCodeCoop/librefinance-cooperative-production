@@ -10,6 +10,7 @@ namespace OCA\LibreFinanceCooperativeProduction\AppInfo;
 use OCA\LibreFinance\PublicAPI\RegisterModulesEvent;
 use OCA\LibreFinanceCooperativeProduction\Listener\ModuleRegistrationListener;
 use OCA\LibreFinanceCooperativeProduction\Listener\ProductionProvidersListener;
+use OCA\LibreFinanceCooperativeProduction\Listener\ScreensListener;
 use OCA\LibreFinanceCooperativeProduction\PublicAPI\RegisterProductionProvidersEvent;
 use OCA\LibreFinanceCooperativeProduction\SetupCheck\DependenciesSetupCheck;
 use OCA\LibreFinanceCooperativeProduction\SetupCheck\ProductionModelsSetupCheck;
@@ -37,6 +38,8 @@ final class Application extends App implements IBootstrap {
 		$context->registerSetupCheck(ProductionModelsSetupCheck::class);
 		$context->registerEventListener(RegisterModulesEvent::class, ModuleRegistrationListener::class);
 		$context->registerEventListener(RegisterProductionProvidersEvent::class, ProductionProvidersListener::class);
+		// The screens of this app on the LibreFinance page (a core without the event never dispatches it).
+		$context->registerEventListener('OCA\\LibreFinance\\PublicAPI\\LoadModuleScreensEvent', ScreensListener::class);
 	}
 
 	public function boot(IBootContext $context): void {
