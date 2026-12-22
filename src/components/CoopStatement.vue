@@ -10,6 +10,7 @@ import { t } from '@nextcloud/l10n'
 import NcButton from '@nextcloud/vue/components/NcButton'
 import NcNoteCard from '@nextcloud/vue/components/NcNoteCard'
 import NcLoadingIcon from '@nextcloud/vue/components/NcLoadingIcon'
+import CoopContact from './CoopContact.vue'
 import { coopProductionError, downloadText, formatSeconds, statementCsv } from '../api.js'
 import { memberFields, memberFormulaKeys, statusLabel } from './coopLabels.js'
 
@@ -72,7 +73,7 @@ onBeforeUnmount(() => { alive = false })
     <section v-if="statement" class="lf-surface">
       <h2>{{ t('librefinance_coop_production', 'Production statement') }}</h2>
       <dl class="lf-detail-list">
-        <dt>{{ t('librefinance_coop_production', 'Cooperative member') }}</dt><dd><strong>{{ name }}</strong></dd>
+        <dt>{{ t('librefinance_coop_production', 'Cooperative member') }}</dt><dd><strong><CoopContact :id="contactId" :name="name" /></strong></dd>
         <dt>{{ t('librefinance_coop_production', 'CPF/CNPJ') }}</dt><dd class="lf-code">{{ statement.member.taxId }}</dd>
         <dt>{{ t('librefinance_coop_production', 'Worked month') }}</dt><dd>{{ statement.run.competence }}</dd>
         <dt>{{ t('librefinance_coop_production', 'Revenue month') }}</dt><dd>{{ statement.run.revenueCompetence }}</dd>
@@ -96,7 +97,7 @@ onBeforeUnmount(() => { alive = false })
           <thead><tr><th>{{ t('librefinance_coop_production', 'Customer') }}</th><th class="lf-numeric">{{ t('librefinance_coop_production', 'Hours') }}</th>
             <th class="lf-numeric">{{ t('librefinance_coop_production', 'Contracted') }}</th></tr></thead>
           <tbody><tr v-for="line in statement.work" :key="line.lineNo">
-            <td>{{ contactName(line.contactId) }}</td>
+            <td><CoopContact :id="line.contactId" /></td>
             <td class="lf-numeric">{{ formatSeconds(line.detail?.seconds) }}</td>
             <td class="lf-numeric">{{ Number.isSafeInteger(line.detail?.contractedSeconds) ? formatSeconds(line.detail.contractedSeconds) : '—' }}</td>
           </tr></tbody>

@@ -11,6 +11,7 @@ import { t } from '@nextcloud/l10n'
 import NcButton from '@nextcloud/vue/components/NcButton'
 import NcNoteCard from '@nextcloud/vue/components/NcNoteCard'
 import NcLoadingIcon from '@nextcloud/vue/components/NcLoadingIcon'
+import CoopContact from './CoopContact.vue'
 import {
   coopProductionError, downloadText, formatSeconds, groupRunLines, lineDocument, runMembersCsv,
 } from '../api.js'
@@ -133,7 +134,7 @@ onBeforeUnmount(() => { alive = false })
           <thead><tr><th>{{ t('librefinance_coop_production', 'Cooperative member') }}</th><th class="lf-numeric">{{ t('librefinance_coop_production', 'Hours') }}</th>
             <th v-for="key in columns" :key="key" class="lf-numeric">{{ fields[key] }}</th><th /></tr></thead>
           <tbody><tr v-for="m in detail.members" :key="m.memberId">
-            <td><strong>{{ memberName(m.memberId) }}</strong><br><span class="lf-code lf-muted">{{ m.taxId }}</span></td>
+            <td><strong><CoopContact :id="members[m.memberId]" :name="memberName(m.memberId)" /></strong><br><span class="lf-code lf-muted">{{ m.taxId }}</span></td>
             <td class="lf-numeric">{{ formatSeconds(m.seconds) }}</td>
             <td v-for="key in columns" :key="key" class="lf-numeric">{{ amount(m[key]) }}</td>
             <td><NcButton variant="tertiary" @click="emit('statement', m.memberId)">{{ t('librefinance_coop_production', 'Statement') }}</NcButton></td>
@@ -157,9 +158,9 @@ onBeforeUnmount(() => { alive = false })
                   {{ t('librefinance_coop_production', 'Document #{id}', { id: line.documentId }) }}
                 </NcButton>
                 <span v-else class="lf-code">{{ line.key }}</span>
-                <span v-if="line.memberId" class="lf-muted"> · {{ memberName(line.memberId) }}</span>
+                <span v-if="line.memberId" class="lf-muted"> · <CoopContact :id="members[line.memberId]" :name="memberName(line.memberId)" /></span>
               </td>
-              <td>{{ line.contactId ? contactName(line.contactId) : '—' }}</td>
+              <td><CoopContact :id="line.contactId || null" /></td>
               <td>{{ line.categoryId ? categoryName(line.categoryId) : '—' }}</td>
               <td>{{ lineFacts(line) }}</td>
               <td class="lf-numeric">{{ money(line.amountCents) }}</td>
@@ -183,7 +184,7 @@ onBeforeUnmount(() => { alive = false })
                 <NcButton v-if="bill.invoiceId" variant="tertiary" @click="openDocument({ id: bill.invoiceId, kind: 'bill' })">{{ bill.number }}</NcButton>
                 <span v-else class="lf-code">{{ bill.number }}</span>
               </td>
-              <td>{{ contactName(bill.contactId) }}</td>
+              <td><CoopContact :id="bill.contactId" /></td>
               <td>{{ bill.dueOn }}</td>
               <td class="lf-numeric">{{ money(bill.withheldCents) }}</td>
               <td class="lf-numeric">{{ money(bill.totalCents) }}</td>

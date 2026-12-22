@@ -14,6 +14,7 @@ import NcNoteCard from '@nextcloud/vue/components/NcNoteCard'
 import NcTextField from '@nextcloud/vue/components/NcTextField'
 import NcCheckboxRadioSwitch from '@nextcloud/vue/components/NcCheckboxRadioSwitch'
 import NcEmptyContent from '@nextcloud/vue/components/NcEmptyContent'
+import CoopContact from './CoopContact.vue'
 import LfSelect from '../shared/LfSelect.vue'
 import CoopImportErrors from './CoopImportErrors.vue'
 import {
@@ -39,12 +40,11 @@ let generation = 0
 // Competence whose hours and contracts are shown: contracts save only into it.
 const loaded = ref('')
 
-const contactOptions = computed(() => w.contacts.value.map(c => ({ value: Number(c.id), label: c.name })))
+const contactOptions = computed(() => w.contacts.value.map(c => ({ value: Number(c.id), label: c.name, contact: c })))
 // Customer mappings exist for the CSV and Kimai sources the module offers.
 const sourceOptions = computed(() => ['csv', 'kimai'].filter(source => routing.value.hoursSources.includes(source))
   .map(source => ({ value: source, label: hoursSourceLabel(source) })))
 const kimaiSource = computed(() => routing.value.hoursSources.includes('kimai'))
-const memberName = id => memberContacts.value[id] ? contactName(memberContacts.value[id]) : '#' + id
 const contractRows = computed(() => Object.keys(contracts.value).map(Number))
 
 async function load() {
@@ -186,7 +186,7 @@ onBeforeUnmount(() => { ++generation })
         <div v-if="summary.members.length" class="lf-table-scroll"><table class="lf-data-table">
           <thead><tr><th>{{ t('librefinance_coop_production', 'Cooperative member') }}</th><th class="lf-numeric">{{ t('librefinance_coop_production', 'Hours') }}</th></tr></thead>
           <tbody><tr v-for="m in summary.members" :key="m.memberId">
-            <td>{{ memberName(m.memberId) }}</td><td class="lf-numeric">{{ formatSeconds(m.seconds) }}</td>
+            <td><CoopContact :id="memberContacts[m.memberId]" :name="memberContacts[m.memberId] ? '' : '#' + m.memberId" /></td><td class="lf-numeric">{{ formatSeconds(m.seconds) }}</td>
           </tr></tbody>
         </table></div>
         <NcEmptyContent v-else :name="t('librefinance_coop_production', 'No hours in this competence')" />
@@ -208,7 +208,7 @@ onBeforeUnmount(() => { ++generation })
             <th>{{ t('librefinance_coop_production', 'Manual contract (h:mm)') }}</th></tr></thead>
           <tbody>
             <tr v-for="c in summary.customers" :key="c.contactId">
-              <td>{{ contactName(c.contactId) }}</td>
+              <td><CoopContact :id="c.contactId" /></td>
               <td class="lf-numeric">{{ formatSeconds(c.seconds) }}</td>
               <td class="lf-numeric">{{ c.contractedSeconds === null ? '—' : formatSeconds(c.contractedSeconds) }}</td>
               <td>{{ hoursSourceLabel(c.contractSource) }}</td>
@@ -216,7 +216,7 @@ onBeforeUnmount(() => { ++generation })
                 :aria-label="t('librefinance_coop_production', 'Manual contract of {name}', { name: contactName(c.contactId) }, { escape: false, sanitize: false })"></td>
             </tr>
             <tr v-for="id in contractRows.filter(id => !summary.customers.some(c => c.contactId === id))" :key="'n' + id">
-              <td>{{ contactName(id) }}</td><td class="lf-numeric">0:00</td><td>—</td><td>—</td>
+              <td><CoopContact :id="Number(id)" /></td><td class="lf-numeric">0:00</td><td>—</td><td>—</td>
               <td><input v-model="contracts[id]" type="text" inputmode="decimal"></td>
             </tr>
           </tbody>
@@ -237,7 +237,7 @@ onBeforeUnmount(() => { ++generation })
             <th>{{ t('librefinance_coop_production', 'Source') }}</th><th class="lf-numeric">{{ t('librefinance_coop_production', 'Entries') }}</th>
             <th class="lf-numeric">{{ t('librefinance_coop_production', 'Hours') }}</th></tr></thead>
           <tbody><tr v-for="(r, i) in summary.rows" :key="i">
-            <td>{{ memberName(r.memberId) }}</td><td>{{ contactName(r.contactId) }}</td>
+            <td><CoopContact :id="memberContacts[r.memberId]" :name="memberContacts[r.memberId] ? '' : '#' + r.memberId" /></td><td><CoopContact :id="r.contactId" /></td>
             <td>{{ hoursSourceLabel(r.source) }}</td><td class="lf-numeric">{{ r.entryCount }}</td>
             <td class="lf-numeric">{{ formatSeconds(r.seconds) }}</td>
           </tr></tbody>
@@ -253,7 +253,7 @@ onBeforeUnmount(() => { ++generation })
           <th>{{ t('librefinance_coop_production', 'External name') }}</th><th>{{ t('librefinance_coop_production', 'Contact') }}</th><th /></tr></thead>
         <tbody><tr v-for="m in mappings" :key="m.source + ':' + m.id">
           <td>{{ hoursSourceLabel(m.source) }}</td><td class="lf-code">{{ m.externalId }}</td><td>{{ m.externalName || '—' }}</td>
-          <td>{{ contactName(m.contactId) }}</td>
+          <td><CoopContact :id="m.contactId" /></td>
           <td><NcButton variant="tertiary" :disabled="busy" @click="removeMapping(m)">{{ t('librefinance_coop_production', 'Remove') }}</NcButton></td>
         </tr></tbody>
       </table></div>

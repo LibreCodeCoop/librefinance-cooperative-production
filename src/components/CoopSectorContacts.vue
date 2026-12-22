@@ -12,10 +12,11 @@ import NcButton from '@nextcloud/vue/components/NcButton'
 import NcNoteCard from '@nextcloud/vue/components/NcNoteCard'
 import NcTextField from '@nextcloud/vue/components/NcTextField'
 import NcEmptyContent from '@nextcloud/vue/components/NcEmptyContent'
+import CoopContact from './CoopContact.vue'
 import LfSelect from '../shared/LfSelect.vue'
 import { coopProductionError } from '../api.js'
 
-const { api, contactName } = inject('lfCoop')
+const { api } = inject('lfCoop')
 const w = inject('lfWorkspace')
 const rows = ref([])
 const draft = ref({ taxId: '', sector: '', contactId: '' })
@@ -25,7 +26,7 @@ const success = ref('')
 // The list replaces every row on save: it is saved only after it was read.
 const loaded = ref(false)
 let alive = true
-const contactOptions = computed(() => w.contacts.value.map(c => ({ value: Number(c.id), label: c.name })))
+const contactOptions = computed(() => w.contacts.value.map(c => ({ value: Number(c.id), label: c.name, contact: c })))
 
 async function load() {
   busy.value = true
@@ -78,7 +79,7 @@ onBeforeUnmount(() => { alive = false })
         <thead><tr><th>{{ t('librefinance_coop_production', 'Tax ID') }}</th><th>{{ t('librefinance_coop_production', 'Sector') }}</th>
           <th>{{ t('librefinance_coop_production', 'Contact') }}</th><th>{{ t('librefinance_coop_production', 'Changed by') }}</th><th /></tr></thead>
         <tbody><tr v-for="row in rows" :key="row.taxId + '|' + row.sector">
-          <td class="lf-code">{{ row.taxId }}</td><td>{{ row.sector }}</td><td>{{ contactName(row.contactId) }}</td>
+          <td class="lf-code">{{ row.taxId }}</td><td>{{ row.sector }}</td><td><CoopContact :id="row.contactId" /></td>
           <td>{{ row.updatedBy }}</td>
           <td><NcButton variant="tertiary" :disabled="busy" @click="remove(row)">{{ t('librefinance_coop_production', 'Remove') }}</NcButton></td>
         </tr></tbody>
