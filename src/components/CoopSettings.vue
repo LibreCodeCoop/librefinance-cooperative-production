@@ -27,7 +27,7 @@ const error = ref('')
 const success = ref('')
 let alive = true
 
-const contactOptions = computed(() => w.contacts.value.map(c => ({ value: Number(c.id), label: c.name })))
+const contactOptions = computed(() => w.contacts.value.map(c => ({ value: Number(c.id), label: c.name, contact: c })))
 const categoryOptions = kind => w.categoryRecords.value
   .filter(c => !kind || c.kind === kind)
   .map(c => ({ value: Number(c.id), label: [c.code, c.name].filter(Boolean).join(' · ') }))

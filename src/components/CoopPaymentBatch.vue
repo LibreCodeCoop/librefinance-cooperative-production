@@ -14,6 +14,7 @@ import NcCheckboxRadioSwitch from '@nextcloud/vue/components/NcCheckboxRadioSwit
 import NcDialog from '@nextcloud/vue/components/NcDialog'
 import NcNoteCard from '@nextcloud/vue/components/NcNoteCard'
 import NcTextField from '@nextcloud/vue/components/NcTextField'
+import CoopContact from './CoopContact.vue'
 import LfDateField from '../shared/LfDateField.vue'
 import LfSelect from '../shared/LfSelect.vue'
 import { coopProductionError, membersWithoutDestination } from '../api.js'
@@ -147,7 +148,7 @@ onBeforeUnmount(() => { ++generation })
       <NcNoteCard v-if="error" type="error" role="alert">
         {{ error }}
         <ul v-if="refused.length">
-          <li v-for="m in refused" :key="m.memberId">{{ memberName(m) }}</li>
+          <li v-for="m in refused" :key="m.memberId"><CoopContact :id="m.contactId" :name="memberName(m)" /></li>
         </ul>
       </NcNoteCard>
 
@@ -183,7 +184,7 @@ onBeforeUnmount(() => { ++generation })
             </tr></thead>
             <tbody>
               <tr v-for="m in members" :key="m.invoiceId" :class="{ 'lf-muted': !m.payable }">
-                <td>{{ memberName(m) }}</td>
+                <td><CoopContact :id="m.contactId" :name="memberName(m)" /></td>
                 <td class="lf-code">{{ m.number }}</td>
                 <td>{{ billStatus(m) }}</td>
                 <td class="lf-num">{{ m.payable ? money(m.openCents) : '—' }}</td>

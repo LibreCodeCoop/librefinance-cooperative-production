@@ -13,10 +13,11 @@ import NcDialog from '@nextcloud/vue/components/NcDialog'
 import NcNoteCard from '@nextcloud/vue/components/NcNoteCard'
 import NcTextField from '@nextcloud/vue/components/NcTextField'
 import NcEmptyContent from '@nextcloud/vue/components/NcEmptyContent'
+import CoopContact from './CoopContact.vue'
 import LfSelect from '../shared/LfSelect.vue'
 import { coopProductionError, isCompetence } from '../api.js'
 
-const { api, contactName } = inject('lfCoop')
+const { api } = inject('lfCoop')
 const w = inject('lfWorkspace')
 const overrides = ref([])
 const busy = ref(false)
@@ -36,7 +37,7 @@ const kinds = [
   { value: 'document', label: t('librefinance_coop_production', 'Document') },
 ]
 const contactOptions = computed(() => [{ value: '', label: '—' },
-  ...w.contacts.value.map(c => ({ value: Number(c.id), label: c.name }))])
+  ...w.contacts.value.map(c => ({ value: Number(c.id), label: c.name, contact: c }))])
 const treatmentLabel = value => treatments.value.find(o => o.value === (value ?? ''))?.label ?? value
 
 async function load() {
@@ -119,7 +120,7 @@ onBeforeUnmount(() => { alive = false })
           <td>{{ o.competence || '—' }}</td>
           <td>{{ o.discountPercent ? o.discountPercent + ' %' : '—' }}</td>
           <td>{{ o.treatment ? treatmentLabel(o.treatment) : '—' }}</td>
-          <td>{{ o.customerContactId ? contactName(o.customerContactId) : '—' }}</td>
+          <td><CoopContact :id="o.customerContactId" /></td>
           <td>{{ o.updatedBy }}</td>
           <td>
             <NcButton variant="tertiary" @click="edit(o)">{{ t('librefinance_coop_production', 'Edit') }}</NcButton>

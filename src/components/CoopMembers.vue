@@ -12,12 +12,13 @@ import NcDialog from '@nextcloud/vue/components/NcDialog'
 import NcNoteCard from '@nextcloud/vue/components/NcNoteCard'
 import NcTextField from '@nextcloud/vue/components/NcTextField'
 import NcEmptyContent from '@nextcloud/vue/components/NcEmptyContent'
+import CoopContact from './CoopContact.vue'
 import LfSelect from '../shared/LfSelect.vue'
 import { COOP_KIMAI_APP, coopProductionError, isCompetence } from '../api.js'
 import { formatMinorUnits, parseMinorUnits } from '../shared/money.js'
 
 const props = defineProps({ competence: { type: String, default: '' } })
-const { api, routing, contactName, money } = inject('lfCoop')
+const { api, routing, money } = inject('lfCoop')
 const w = inject('lfWorkspace')
 const members = ref([])
 const links = ref({})
@@ -26,11 +27,12 @@ const error = ref('')
 const success = ref('')
 const selected = ref(null)
 const kimaiUser = ref('')
-const account = ref('')
 const dialog = ref(null) // 'member' | 'version'
 const form = ref({})
 let generation = 0
-const contactOptions = computed(() => w.contacts.value.map(c => ({ value: Number(c.id), label: c.name })))
+const contactOptions = computed(() => w.contacts.value.map(c => ({ value: Number(c.id), label: c.name, contact: c })))
+// The account comes from the contact record, which also gives the member's photo.
+const accountOf = member => w.contacts.value.find(c => Number(c.id) === Number(member.contactId))?.user_id
 // The Kimai user links belong to the Kimai connector app.
 const kimaiLinks = computed(() => routing.value.kimaiLinks === COOP_KIMAI_APP)
 
@@ -59,7 +61,6 @@ async function open(memberId) {
   try {
     selected.value = await api.member(memberId)
     kimaiUser.value = links.value[memberId] || ''
-    account.value = selected.value.member.userId || ''
   } catch (cause) {
     error.value = coopProductionError(cause)
   }
@@ -95,7 +96,7 @@ function terms() {
   }
 }
 function newMember() {
-  form.value = { contactId: '', taxId: '', userId: '', ...emptyTerms() }
+  form.value = { contactId: '', taxId: '', ...emptyTerms() }
   dialog.value = 'member'
 }
 function newVersion() {
@@ -115,8 +116,7 @@ async function save() {
   }
   const memberId = selected.value?.member.id
   const ok = dialog.value === 'member'
-    ? await act(() => api.createMember({ ...body, contactId: Number(form.value.contactId), taxId: form.value.taxId.trim(),
-      userId: form.value.userId.trim() || null }),
+    ? await act(() => api.createMember({ ...body, contactId: Number(form.value.contactId), taxId: form.value.taxId.trim() }),
       t('librefinance_coop_production', 'Member registered.'))
     : await act(() => api.addMemberVersion(memberId, body), t('librefinance_coop_production', 'New terms recorded.'))
   if (ok) {
@@ -128,10 +128,6 @@ async function saveKimai() {
   const memberId = selected.value.member.id
   if (await act(() => api.linkKimai(memberId, kimaiUser.value.trim()), t('librefinance_coop_production', 'Kimai link saved.'))) await open(memberId)
 }
-async function saveAccount() {
-  const memberId = selected.value.member.id
-  if (await act(() => api.linkMemberUser(memberId, account.value.trim()), t('librefinance_coop_production', 'Nextcloud account saved.'))) await open(memberId)
-}
 watch(() => props.competence, () => { selected.value = null; load() }, { immediate: true })
 onBeforeUnmount(() => { ++generation })
 </script>
@@ -141,7 +137,7 @@ onBeforeUnmount(() => { ++generation })
     <NcNoteCard v-if="success" type="success" role="status">{{ success }}</NcNoteCard>
     <section v-if="selected" class="lf-surface">
       <div class="lf-section-heading">
-        <h2>{{ contactName(selected.member.contactId) }} <span class="lf-code lf-muted">{{ selected.member.taxId }}</span></h2>
+        <h2><CoopContact :id="selected.member.contactId" /> <span class="lf-code lf-muted">{{ selected.member.taxId }}</span></h2>
         <div class="lf-form-actions">
           <NcButton variant="tertiary" @click="selected = null">{{ t('librefinance_coop_production', 'Back to members') }}</NcButton>
           <NcButton variant="primary" @click="newVersion">{{ t('librefinance_coop_production', 'New terms') }}</NcButton>
@@ -160,11 +156,8 @@ onBeforeUnmount(() => { ++generation })
         </tr></tbody>
       </table></div>
       <h3>{{ t('librefinance_coop_production', 'Nextcloud account') }}</h3>
-      <p class="lf-muted">{{ t('librefinance_coop_production', 'Optional. Links the member to their Nextcloud account; it does not change any calculation.') }}</p>
-      <form class="lf-form-grid" @submit.prevent="saveAccount">
-        <NcTextField v-model="account" :label="t('librefinance_coop_production', 'Nextcloud account (empty removes the link)')" maxlength="64" />
-        <div class="lf-form-actions"><NcButton type="submit" :disabled="busy">{{ t('librefinance_coop_production', 'Save Nextcloud account') }}</NcButton></div>
-      </form>
+      <p>{{ accountOf(selected.member) || '—' }}</p>
+      <p class="lf-muted">{{ t('librefinance_coop_production', 'Set in the contact record, in Customers and suppliers. It also gives the photo.') }}</p>
       <h3 v-if="kimaiLinks">{{ t('librefinance_coop_production', 'Kimai user') }}</h3>
       <form v-if="kimaiLinks" class="lf-form-grid" @submit.prevent="saveKimai">
         <NcTextField v-model="kimaiUser" :label="t('librefinance_coop_production', 'Kimai user (empty removes the link)')" maxlength="190" />
@@ -184,12 +177,12 @@ onBeforeUnmount(() => { ++generation })
           <th>{{ t('librefinance_coop_production', 'Nextcloud account') }}</th>
           <th>{{ t('librefinance_coop_production', 'Kimai user') }}</th><th>{{ t('librefinance_coop_production', 'Status') }}</th><th /></tr></thead>
         <tbody><tr v-for="e in members" :key="e.member.id">
-          <td><strong>{{ contactName(e.member.contactId) }}</strong></td>
+          <td><strong><CoopContact :id="e.member.contactId" /></strong></td>
           <td class="lf-code">{{ e.member.taxId }}</td>
           <td>{{ e.version?.weight ?? '—' }}</td><td>{{ e.version?.contractedHours ?? '—' }}</td>
           <td>{{ e.version?.dependents ?? '—' }}</td>
           <td class="lf-numeric">{{ e.version ? money(e.version.capitalDeductionMinor) : '—' }}</td>
-          <td>{{ e.member.userId || '—' }}</td>
+          <td>{{ accountOf(e.member) || '—' }}</td>
           <td>{{ links[e.member.id] || '—' }}</td>
           <td><span :class="e.active ? 'lf-state lf-state-good' : 'lf-state'">{{ e.active ? t('librefinance_coop_production', 'Active') : t('librefinance_coop_production', 'Inactive') }}</span></td>
           <td><NcButton variant="tertiary" @click="open(e.member.id)">{{ t('librefinance_coop_production', 'Details') }}</NcButton></td>
@@ -205,7 +198,6 @@ onBeforeUnmount(() => { ++generation })
         <template v-if="dialog === 'member'">
           <LfSelect id="lf-coop-member-contact" v-model="form.contactId" :options="contactOptions" :label="t('librefinance_coop_production', 'Contact')" />
           <NcTextField v-model="form.taxId" :label="t('librefinance_coop_production', 'CPF/CNPJ')" required maxlength="20" />
-          <NcTextField v-model="form.userId" :label="t('librefinance_coop_production', 'Nextcloud account (optional)')" maxlength="64" />
         </template>
         <NcTextField v-model="form.effectiveFrom" :label="t('librefinance_coop_production', 'Effective from (YYYY-MM)')" required maxlength="7" />
         <NcTextField v-model="form.weight" :label="t('librefinance_coop_production', 'Weight')" inputmode="decimal" required />

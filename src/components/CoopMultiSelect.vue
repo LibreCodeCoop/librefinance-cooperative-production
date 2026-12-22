@@ -6,6 +6,7 @@ SPDX-License-Identifier: AGPL-3.0-or-later
 // Multiple choice of known options by value (contacts, categories).
 import { computed } from 'vue'
 import NcSelect from '@nextcloud/vue/components/NcSelect'
+import ContactAvatar from '../shared/ContactAvatar.vue'
 
 const props = defineProps({
   modelValue: { type: Array, default: () => [] },
@@ -23,6 +24,13 @@ const selected = computed(() => props.modelValue.map(value => props.options.find
     <label class="lf-field-label" :for="id">{{ label }}</label>
     <NcSelect :input-id="id" :model-value="selected" :options="options" label="label" :multiple="true"
       :close-on-select="false" :aria-label="label" :label-outside="true"
-      @update:model-value="emit('update:modelValue', ($event || []).map(o => o.value))" />
+      @update:model-value="emit('update:modelValue', ($event || []).map(o => o.value))">
+      <template #option="option">
+        <span class="lf-select-contact"><ContactAvatar v-if="option.contact" :contact="option.contact" :size="24" /><span>{{ option.label }}</span></span>
+      </template>
+      <template #selected-option="option">
+        <span class="lf-select-contact"><ContactAvatar v-if="option.contact" :contact="option.contact" :size="20" /><span>{{ option.label }}</span></span>
+      </template>
+    </NcSelect>
   </div>
 </template>
